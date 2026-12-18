@@ -114,9 +114,11 @@ interface ChatState {
   temporary: boolean;
   /** Chat settings picked before the chat exists. */
   draft: Draft;
+  /** Text the new chat's message box starts with ("Continue in a new chat"). */
+  prefill: string | null;
 
   open: (chatId: string) => Promise<void>;
-  newChat: (opts?: { temporary?: boolean }) => void;
+  newChat: (opts?: { temporary?: boolean; prefill?: string; draft?: Draft }) => void;
   setTemporary: (on: boolean) => void;
   send: (text: string, selection: Selection, files?: PendingFile[]) => Promise<void>;
   edit: (messageId: string, text: string, selection: Selection) => Promise<void>;
@@ -144,6 +146,7 @@ const blank = () => ({
   loading: false,
   loadError: null,
   draft: emptyDraft(),
+  prefill: null,
 });
 
 let controller: AbortController | null = null;
@@ -553,7 +556,7 @@ export const useChat = create<ChatState>()((set, get) => {
       ...(Object.keys(draft.params).length ? { params: draft.params } : {}),
       ...(draft.tools ? { tools: draft.tools } : {}),
     });
-    set({ chat, draft: emptyDraft() });
+    set({ chat, draft: emptyDraft(), prefill: null });
     if (!chat.temporary) {
       useUi.getState().navigate({ view: "chat", chatId: chat.id });
       void refreshChatList();
@@ -595,7 +598,12 @@ export const useChat = create<ChatState>()((set, get) => {
 
     newChat(opts) {
       leave();
-      set({ ...blank(), temporary: opts?.temporary ?? false });
+      set({
+        ...blank(),
+        temporary: opts?.temporary ?? false,
+        prefill: opts?.prefill ?? null,
+        draft: opts?.draft ?? emptyDraft(),
+      });
     },
 
     setTemporary(on) {

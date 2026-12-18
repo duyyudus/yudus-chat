@@ -15,6 +15,7 @@ import { attachmentUrl } from "@/lib/api";
 import type { Sources } from "@/lib/citations";
 import { formatBytes } from "@/lib/files";
 import { contextNotes, replyText, waitLabel } from "./derive";
+import { continueInNewChat, useContinue } from "./continue";
 import { useChat, type Attached, type Msg, type Round } from "./store";
 import { ToolCard } from "./ToolCards";
 
@@ -297,6 +298,23 @@ function RoundView({ round, sources }: { round: Round; sources?: Sources }) {
   );
 }
 
+/** Under a context-full error: carry the chat on from a summary. */
+function ContinueLink() {
+  const chat = useChat((s) => s.chat);
+  const busy = useContinue((s) => s.busy);
+  if (!chat) return null;
+  return (
+    <button
+      type="button"
+      disabled={!!busy}
+      onClick={() => void continueInNewChat(chat)}
+      className="mt-2 block text-link hover:underline disabled:opacity-50"
+    >
+      {busy === chat.id ? "Summarising…" : "Continue in a new chat from a summary"}
+    </button>
+  );
+}
+
 /** The dots before the first token (and between tool rounds), with the time waited so far. */
 function WaitingForModel() {
   const [seconds, setSeconds] = useState(0);
@@ -381,6 +399,7 @@ export function AssistantReply({
           className="rounded-xl border border-danger/40 bg-danger/10 px-4 py-3 text-sm text-text"
         >
           {message.error ?? "Something went wrong."}
+          {message.error?.includes("no longer fits") && <ContinueLink />}
         </div>
       )}
       {!streaming && (

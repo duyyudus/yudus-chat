@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from .. import endpoint_store, model_store, settings_store
+from .. import endpoint_store, model_store, settings_store, summary
 from ..chat_store import Attachment, Chat, Chats, Message, new_id, now
 from ..generation import (
     THINK_MODES,
@@ -22,6 +22,7 @@ from ..generation import (
     provisional_title,
     run_reply,
 )
+from ..llm.client import UpstreamError
 from .endpoints import model_info
 
 router = APIRouter()
@@ -371,6 +372,31 @@ async def _start_reply(
         )
 
     return _stream(_gens(request).start(gen, run))
+
+
+@router.post("/chats/{chat_id}/summary")
+async def summarize_chat(request: Request, chat_id: str) -> dict[str, Any]:
+    """A summary of the active branch, to start a new chat from ("Continue in a new chat")."""
+    store, chat = await _find(request, chat_id)
+    if not chat.active_leaf_id:
+        raise HTTPException(422, "There's nothing to summarise yet")
+    ep, model = await _endpoint_and_model(request, chat, None, None)
+    history = await history_for(store, chat.id, chat.active_leaf_id)
+    info = await model_info(request, ep, model) or {}
+    settings = await settings_store.get_all(request.app.state.db)
+    seconds = float((settings.get("timeouts") or {}).get("first_token") or 600)
+    try:
+        text = await summary.summarize(
+            request.app.state.http,
+            ep,
+            model,
+            history,
+            context_len=info.get("context_len"),
+            seconds=seconds,
+        )
+    except UpstreamError as exc:
+        raise HTTPException(502, f"Couldn't write the summary: {exc}") from exc
+    return {"summary": text, "title": chat.title}
 
 
 @router.post("/chats/{chat_id}/messages")

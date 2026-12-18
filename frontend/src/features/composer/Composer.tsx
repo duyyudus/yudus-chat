@@ -44,6 +44,8 @@ interface Props {
   /** The Think control; leave `onThink` out to hide it (models known not to reason). */
   think?: ThinkMode;
   onThink?: (mode: ThinkMode) => void;
+  /** Text the box starts with (it's read once, when the composer mounts). */
+  initialText?: string | null;
 }
 
 const THINK_NEXT: Record<ThinkMode, ThinkMode> = { auto: "on", on: "off", off: "auto" };
@@ -190,8 +192,9 @@ export function Composer({
   vision = null,
   think = "auto",
   onThink,
+  initialText,
 }: Props) {
-  const [text, setText] = useState("");
+  const [text, setText] = useState(initialText ?? "");
   const [files, setFiles] = useState<PendingFile[]>([]);
   const [fileErr, setFileErr] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -235,7 +238,13 @@ export function Composer({
   }, [text]);
 
   useEffect(() => {
-    if (autoFocus) ref.current?.focus();
+    const el = ref.current;
+    if (!autoFocus || !el) return;
+    el.focus();
+    // Prefilled text: the caret goes after it, ready to add the next question.
+    const end = el.value.length;
+    el.setSelectionRange(end, end);
+    el.scrollTop = el.scrollHeight;
   }, [autoFocus]);
 
   const canSend = !disabled && !streaming && (text.trim().length > 0 || files.length > 0);

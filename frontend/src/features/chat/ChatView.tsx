@@ -3,6 +3,7 @@ import { useUi } from "@/app/ui";
 import { Menu, MenuItem, Modal, buttonPrimary, buttonSecondary } from "@/components/Dialog";
 import {
   ArrowDownIcon,
+  ChatBubbleIcon,
   DashedBubbleIcon,
   DotsIcon,
   DownloadIcon,
@@ -30,6 +31,7 @@ import { ModelPicker } from "./ModelPicker";
 import { useChat, useSelection } from "./store";
 import { childrenIndex, pathTo } from "./tree";
 import { CONTEXT_WARN, contextUsed } from "./derive";
+import { continueInNewChat, useContinue } from "./continue";
 
 const BOTTOM_SLACK = 80;
 
@@ -103,27 +105,49 @@ function RenameDialog({
   );
 }
 
-function ContextWarning({
+/** Above the composer: the chat is nearly full, or "Continue in a new chat" is under way. */
+function ContextBar({
   used,
   size,
   onNewChat,
 }: {
-  used: number;
-  size: number;
+  used: number | null;
+  size: number | null;
   onNewChat: () => void;
 }) {
+  const chat = useChat((s) => s.chat);
+  const { busy, error, errorFor } = useContinue();
+  const full = used !== null && !!size && used >= size * CONTEXT_WARN;
+  const mine = (id: string | null) => !!chat && id === chat.id;
+  if (!chat || (!full && !mine(busy) && !mine(errorFor))) return null;
+
+  let text;
+  if (mine(busy)) text = "Summarising this chat for a new one. This can take a minute…";
+  else if (mine(errorFor)) text = error;
+  else
+    text = `This chat is nearly full: ${formatTokens(used!)} of ${formatTokens(size!)} tokens. Replies may fail or be cut short.`;
+  const tone =
+    mine(errorFor) && !mine(busy) ? "border-danger/40 bg-danger/10" : "border-warn/40 bg-warn/10";
   return (
     <div
       role="status"
-      className="pointer-events-auto mx-auto mb-2 flex max-w-[760px] items-center gap-3 rounded-xl border border-warn/40 bg-warn/10 px-4 py-2 text-[12.5px] text-text-soft"
+      className={`pointer-events-auto mx-auto mb-2 flex max-w-[760px] items-center gap-3 rounded-xl border px-4 py-2 text-[12.5px] text-text-soft ${tone}`}
     >
-      <span className="flex-1">
-        This chat is nearly full: {formatTokens(used)} of {formatTokens(size)} tokens. Replies may
-        fail or be cut short.
-      </span>
-      <button type="button" onClick={onNewChat} className="shrink-0 text-link hover:underline">
-        New chat
-      </button>
+      <span className="flex-1">{text}</span>
+      {!mine(busy) && (
+        <>
+          <button
+            type="button"
+            onClick={() => void continueInNewChat(chat)}
+            className="shrink-0 text-link hover:underline"
+          >
+            {mine(errorFor) ? "Try again" : "Continue in a new chat"}
+          </button>
+          <button type="button" onClick={onNewChat} className="shrink-0 text-link hover:underline">
+            New chat
+          </button>
+        </>
+      )}
     </div>
   );
 }
@@ -189,6 +213,7 @@ function HeaderActions({
   const temporary = useChat((s) => s.temporary);
   const hasMessages = useChat((s) => Object.keys(s.messages).length > 0);
   const streaming = useChat((s) => s.streaming);
+  const continuing = useContinue((s) => s.busy);
   const setTemporary = useChat((s) => s.setTemporary);
   const keep = useChat((s) => s.keep);
   const [menu, setMenu] = useState(false);
@@ -271,6 +296,15 @@ function HeaderActions({
               <DownloadIcon size={15} /> Export as Markdown
             </MenuItem>
             <MenuItem
+              disabled={streaming || !!continuing}
+              onClick={() => {
+                setMenu(false);
+                void continueInNewChat(chat);
+              }}
+            >
+              <ChatBubbleIcon size={15} /> Continue in a new chat
+            </MenuItem>
+            <MenuItem
               danger
               onClick={() => {
                 setMenu(false);
@@ -297,6 +331,7 @@ function HeaderActions({
 export function ChatView() {
   useRouteSync();
   const chat = useChat((s) => s.chat);
+  const prefill = useChat((s) => s.prefill);
   const messages = useChat((s) => s.messages);
   const leafId = useChat((s) => s.leafId);
   const streaming = useChat((s) => s.streaming);
@@ -427,6 +462,7 @@ export function ChatView() {
       onSend={onSend}
       onStop={stop}
       autoFocus
+      initialText={prefill}
       tools={composerTools}
       onToggleTools={toggleTools}
       toolsOffReason={
@@ -535,9 +571,7 @@ export function ChatView() {
               <ArrowDownIcon size={13} /> Jump to latest
             </button>
           )}
-          {used !== null && model?.context_len && used >= model.context_len * CONTEXT_WARN && (
-            <ContextWarning used={used} size={model.context_len} onNewChat={() => goNewChat()} />
-          )}
+          <ContextBar used={used} size={model?.context_len ?? null} onNewChat={() => goNewChat()} />
           <div className="pointer-events-auto">{composer}</div>
         </div>
       </>

@@ -376,7 +376,9 @@ async def complete(
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise UpstreamError(describe_error(exc)) from exc
     if r.status_code >= 400:
-        raise UpstreamError(f"HTTP {r.status_code}: {error_message(r.text)}")
+        raise context_full_error(r.text) or UpstreamError(
+            f"HTTP {r.status_code}: {error_message(r.text)}"
+        )
     try:
         content = r.json()["choices"][0]["message"].get("content") or ""
     except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:

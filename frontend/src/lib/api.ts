@@ -392,6 +392,9 @@ export const deleteChats = (ids: string[]) =>
 export const deleteAllChats = () =>
   request<{ deleted: number }>("DELETE", "/chats", { confirm: "delete all" });
 export const keepChat = (id: string) => apiPost<ChatMeta>(`/chats/${id}/keep`);
+/** A summary of the chat's active branch, to start a new chat from. Can take a while. */
+export const summarizeChat = (id: string) =>
+  apiPost<{ summary: string; title: string }>(`/chats/${id}/summary`);
 export const stopChat = (id: string) => apiPost<{ stopped: boolean }>(`/chats/${id}/stop`);
 
 export const listTools = () => apiGet<ToolInfo[]>("/tools");

@@ -161,10 +161,12 @@ export function Menu({
 export function MenuItem({
   onClick,
   danger,
+  disabled,
   children,
 }: {
   onClick: () => void;
   danger?: boolean;
+  disabled?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -172,7 +174,8 @@ export function MenuItem({
       type="button"
       role="menuitem"
       onClick={onClick}
-      className={`flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px] hover:bg-surface-2 ${
+      disabled={disabled}
+      className={`flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px] hover:bg-surface-2 disabled:pointer-events-none disabled:opacity-40 ${
         danger ? "text-[#e0796a]" : "text-text-soft"
       }`}
     >
