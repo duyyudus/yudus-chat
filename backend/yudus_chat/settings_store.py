@@ -31,6 +31,9 @@ DEFAULTS: dict[str, Any] = {
     "tool_approval": {},
     # run_python: time limit in seconds, and packages for its venv (space-separated).
     "run_python": {"timeout": 30, "packages": ""},
+    # Seconds to wait for a model's first token (it may be loading, or reading a long prompt),
+    # and then between chunks of its reply before giving up.
+    "timeouts": {"first_token": 600, "between_tokens": 180},
     # Connect to the MCP servers (each server also has its own switch).
     "mcp_enabled": False,
 }

@@ -20,3 +20,14 @@ export function contextUsed(path: Msg[]): number | null {
   }
   return null;
 }
+
+/** Seconds before the wait gets a label, and before it gets the hint about slow servers. */
+const WAIT_LABEL_AFTER = 3;
+const WAIT_HINT_AFTER = 20;
+
+export function waitLabel(seconds: number): { label: string | null; hint: boolean } {
+  if (seconds < WAIT_LABEL_AFTER) return { label: null, hint: false };
+  const m = Math.floor(seconds / 60);
+  const time = m ? `${m}m ${String(seconds % 60).padStart(2, "0")}s` : `${seconds}s`;
+  return { label: `Waiting for the model · ${time}`, hint: seconds >= WAIT_HINT_AFTER };
+}

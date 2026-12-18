@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import secrets
@@ -16,8 +17,12 @@ from ..endpoint_store import Endpoint
 from .discovery import api_base, auth_headers, describe_error
 from .reasoning import ThinkSplitter
 
-# Read timeout is per chunk; a long prompt can take a while before the first token.
-CHAT_TIMEOUT = httpx.Timeout(10.0, read=600.0)
+# Local servers can be slow to start a reply (loading the model, reading a long prompt), and
+# then stream steadily; a server that goes quiet mid-reply has usually hung. So there are two
+# limits, in seconds: until the first token, and between chunks after it (settings `timeouts`).
+FIRST_TOKEN_TIMEOUT = 600.0
+IDLE_TIMEOUT = 180.0
+CONNECT_TIMEOUT = 10.0
 
 Event = tuple[str, dict[str, Any]]
 
@@ -204,30 +209,84 @@ class _Turn:
             self.first_token = time.perf_counter()
 
 
+def duration(seconds: float) -> str:
+    """600 → "10 minutes", 90 → "90 seconds"."""
+    if seconds >= 120 and seconds % 60 == 0:
+        return f"{int(seconds // 60)} minutes"
+    return f"{seconds:g} seconds"
+
+
+def timeout_message(first: bool, seconds: float) -> str:
+    if first:
+        return (
+            f"The model server sent nothing for {duration(seconds)}. It may still be loading the "
+            "model or reading a long prompt: try again, or allow more time in "
+            "Settings > Chat defaults."
+        )
+    return (
+        f"The model server stopped sending for {duration(seconds)} in the middle of the reply. "
+        "It may have hung or run out of memory; check its log, then regenerate."
+    )
+
+
 async def stream_chat(
-    client: httpx.AsyncClient, ep: Endpoint, body: dict[str, Any], *, text_tools: bool = False
+    client: httpx.AsyncClient,
+    ep: Endpoint,
+    body: dict[str, Any],
+    *,
+    text_tools: bool = False,
+    first_token_timeout: float = FIRST_TOKEN_TIMEOUT,
+    idle_timeout: float = IDLE_TIMEOUT,
 ) -> AsyncIterator[Event]:
     """POST a streaming completion and yield `(event, data)` pairs. Raises UpstreamError.
 
     Tool calls come as one `tool_calls` event, complete, just before `usage` and `done`.
     `text_tools` also reads calls the model wrote as `<tool_call>` text.
+    The reply fails if no token arrives within `first_token_timeout` seconds of the request,
+    or if the server then sends nothing for `idle_timeout` seconds.
     """
     body = {**body, "stream": True, "stream_options": {"include_usage": True}}
     url = f"{api_base(ep.base_url)}/chat/completions"
     turn = _Turn(text_tools)
+    loop = asyncio.get_running_loop()
+    first_deadline = loop.time() + first_token_timeout
+
+    def time_left() -> float:
+        if turn.first_token is None:
+            return max(first_deadline - loop.time(), 0.0)
+        return idle_timeout
+
+    async def within(aw: Any) -> Any:
+        # No `yield` happens inside the timeout, so it can only cancel the read itself.
+        try:
+            return await asyncio.wait_for(aw, time_left())
+        except TimeoutError:
+            first = turn.first_token is None
+            raise UpstreamError(
+                timeout_message(first, first_token_timeout if first else idle_timeout)
+            ) from None
+
     try:
+        # httpx's read timeout covers the wait for the response headers; after them, each read
+        # gets the time left (`within`).
+        timeout = httpx.Timeout(CONNECT_TIMEOUT, read=max(first_token_timeout, idle_timeout))
         async with client.stream(
-            "POST", url, json=body, headers=auth_headers(ep), timeout=CHAT_TIMEOUT
+            "POST", url, json=body, headers=auth_headers(ep), timeout=timeout
         ) as r:
             if r.status_code >= 400:
-                text = (await r.aread()).decode(errors="replace")
+                text = (await within(r.aread())).decode(errors="replace")
                 raise UpstreamError(f"HTTP {r.status_code}: {error_message(text)}")
             if r.headers.get("content-type", "").startswith("application/json"):
                 # The server ignored `stream: true` and sent the whole completion at once.
-                for ev in turn.chunk(json.loads(await r.aread())):
+                for ev in turn.chunk(json.loads(await within(r.aread()))):
                     yield ev
             else:
-                async for line in r.aiter_lines():
+                lines = r.aiter_lines()
+                while True:
+                    try:
+                        line = await within(anext(lines))
+                    except StopAsyncIteration:
+                        break
                     if not line.startswith("data:"):
                         continue
                     data = line[5:].strip()
@@ -239,6 +298,11 @@ async def stream_chat(
                         continue
                     for ev in turn.chunk(chunk):
                         yield ev
+    except httpx.ReadTimeout as exc:
+        first = turn.first_token is None
+        raise UpstreamError(
+            timeout_message(first, first_token_timeout if first else idle_timeout)
+        ) from exc
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise UpstreamError(describe_error(exc)) from exc
     for ev in turn.finish():

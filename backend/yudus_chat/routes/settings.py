@@ -24,6 +24,11 @@ class PythonSettings(BaseModel):
     packages: str = Field(default="", max_length=2000)
 
 
+class TimeoutSettings(BaseModel):
+    first_token: int = Field(default=600, ge=10, le=3600)
+    between_tokens: int = Field(default=180, ge=10, le=1800)
+
+
 class SettingsPatch(BaseModel):
     system_prompt: str | None = None
     params: dict[str, Any] | None = None
@@ -36,6 +41,7 @@ class SettingsPatch(BaseModel):
     text_tool_calls: bool | None = None
     tool_approval: dict[str, Literal["ask", "auto"]] | None = None
     run_python: PythonSettings | None = None
+    timeouts: TimeoutSettings | None = None
     mcp_enabled: bool | None = None
 
 

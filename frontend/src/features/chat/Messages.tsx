@@ -14,7 +14,7 @@ import { Markdown } from "@/components/Markdown";
 import { attachmentUrl } from "@/lib/api";
 import type { Sources } from "@/lib/citations";
 import { formatBytes } from "@/lib/files";
-import { replyText } from "./derive";
+import { replyText, waitLabel } from "./derive";
 import { useChat, type Attached, type Msg, type Round } from "./store";
 import { ToolCard } from "./ToolCards";
 
@@ -297,6 +297,32 @@ function RoundView({ round, sources }: { round: Round; sources?: Sources }) {
   );
 }
 
+/** The dots before the first token (and between tool rounds), with the time waited so far. */
+function WaitingForModel() {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const started = Date.now();
+    const id = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const { label, hint } = waitLabel(seconds);
+  return (
+    <div className="flex flex-col gap-1 py-2" aria-label="Waiting for the model">
+      <div className="flex items-center gap-1">
+        <span className="typing-dot" />
+        <span className="typing-dot [animation-delay:150ms]" />
+        <span className="typing-dot [animation-delay:300ms]" />
+        {label && <span className="ml-2 text-xs text-text-faint tabular-nums">{label}</span>}
+      </div>
+      {hint && (
+        <p className="text-xs text-text-faint">
+          Local servers can take a while to load a model or read a long prompt. Stop gives up.
+        </p>
+      )}
+    </div>
+  );
+}
+
 interface AssistantProps {
   message: Msg;
   branch: Branch;
@@ -338,13 +364,7 @@ export function AssistantReply({
           live={streaming}
         />
       )}
-      {waiting && (
-        <div className="flex items-center gap-1 py-2" aria-label="Waiting for the model">
-          <span className="typing-dot" />
-          <span className="typing-dot [animation-delay:150ms]" />
-          <span className="typing-dot [animation-delay:300ms]" />
-        </div>
-      )}
+      {waiting && <WaitingForModel />}
       {message.content && (
         <div className="reply">
           <Markdown streaming={streaming} sources={sources}>

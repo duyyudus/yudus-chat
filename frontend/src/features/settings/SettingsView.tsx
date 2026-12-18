@@ -804,6 +804,35 @@ function DefaultsSection() {
               onChange={(v) => save({ auto_title: v })}
             />
           </SettingRow>
+          <div className="rounded-xl border border-border bg-card px-4 py-3.5">
+            <div className="text-[14px]">Waiting for the model</div>
+            <div className="mt-0.5 mb-3 text-[12.5px] text-text-faint">
+              A reply fails if the server sends nothing for this long. The first token can be slow
+              while a model loads or reads a long prompt.
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className={field}>
+                Until the first token (seconds)
+                <CommitNumber
+                  label="Until the first token (seconds)"
+                  value={settings.timeouts.first_token}
+                  min={10}
+                  max={3600}
+                  onCommit={(v) => save({ timeouts: { ...settings.timeouts, first_token: v } })}
+                />
+              </label>
+              <label className={field}>
+                Between chunks after that (seconds)
+                <CommitNumber
+                  label="Between chunks after that (seconds)"
+                  value={settings.timeouts.between_tokens}
+                  min={10}
+                  max={1800}
+                  onCommit={(v) => save({ timeouts: { ...settings.timeouts, between_tokens: v } })}
+                />
+              </label>
+            </div>
+          </div>
         </>
       )}
       {err && <p className="text-sm text-danger">{err}</p>}

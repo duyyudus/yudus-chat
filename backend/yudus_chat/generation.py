@@ -462,6 +462,7 @@ async def run_reply(
                 think_fields(chat.params.get("think"), model, (model_info or {}).get("kind"))
             ),
             approvals=gen.approvals,
+            timeouts=settings.get("timeouts"),
         )
     except asyncio.CancelledError:
         status, finish_reason = "stopped", "cancelled"

@@ -308,6 +308,8 @@ export interface Settings {
   /** Built-in tools: ask before each run, or run automatically. Missing = the tool's default. */
   tool_approval: Record<string, "ask" | "auto">;
   run_python: PythonSettings;
+  /** Seconds to wait for the model: until its first token, then between chunks. */
+  timeouts: { first_token: number; between_tokens: number };
   mcp_enabled: boolean;
 }
 

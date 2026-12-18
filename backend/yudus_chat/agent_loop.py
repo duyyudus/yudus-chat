@@ -212,6 +212,16 @@ def display_arguments(raw: Any) -> Any:
 # --- the loop --------------------------------------------------------------------------
 
 
+def stream_timeouts(timeouts: dict[str, Any] | None) -> dict[str, float]:
+    """Settings `timeouts` → `stream_chat` keyword arguments (missing keys keep its defaults)."""
+    out: dict[str, float] = {}
+    for key, arg in (("first_token", "first_token_timeout"), ("between_tokens", "idle_timeout")):
+        value = (timeouts or {}).get(key)
+        if isinstance(value, int | float) and not isinstance(value, bool) and value > 0:
+            out[arg] = float(value)
+    return out
+
+
 async def run_loop(
     emit: Emit,
     *,
@@ -225,12 +235,14 @@ async def run_loop(
     text_tools: bool = False,
     approvals: Approvals | None = None,
     retry_without: list[str] | None = None,
+    timeouts: dict[str, Any] | None = None,
 ) -> str:
     """Stream the reply, running tool calls between rounds. Returns the finish reason.
 
     After `max_rounds` tool rounds the model is asked to answer without tools.
     `retry_without`: request keys to drop and try once more if the server rejects the request
     (HTTP 400 / 422) before streaming anything: optional switches some servers refuse.
+    `timeouts`: `{first_token, between_tokens}` in seconds, for each model request.
     Raises UpstreamError; cancelling stops the stream and any running tool.
     """
     body = dict(body)
@@ -273,7 +285,11 @@ async def run_loop(
         streamed = False
         try:
             async for event, data in stream_chat(
-                http, ep, request, text_tools=text_tools and bool(tools)
+                http,
+                ep,
+                request,
+                text_tools=text_tools and bool(tools),
+                **stream_timeouts(timeouts),
             ):
                 streamed = True
                 if event in ("reasoning_delta", "content_delta"):
