@@ -1,0 +1,255 @@
+"""The model ↔ tools loop for one reply.
+
+A reply is one assistant message, however many tool rounds it takes. Each round that ends in
+tool calls is kept in `message.tool_calls` as `{content, reasoning, think_ms, calls}`; the last
+round's text is the message's own content and reasoning. When the conversation goes back to the
+model, each kept round becomes an `assistant` message with `tool_calls` followed by one `tool`
+message per call, as the OpenAI API expects.
+
+Events, beyond the plain streaming ones:
+    tool_call    {round, call_id, name, arguments, think_ms}  # first call of a round closes it
+    tool_status  {call_id, status: "running"}
+    tool_result  {call_id, ok, summary, meta, duration_ms, cached}
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+
+from .endpoint_store import Endpoint
+from .llm.client import stream_chat
+from .tools.registry import ArgumentError, CallRunner, Tool, ToolContext, parse_arguments
+
+DEFAULT_MAX_ROUNDS = 8
+
+Emit = Callable[[str, dict[str, Any]], Awaitable[None]]
+
+
+@dataclass(slots=True)
+class Round:
+    content: str = ""
+    reasoning: str = ""
+    think_ms: int | None = None
+    calls: list[dict[str, Any]] = field(default_factory=list)
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "content": self.content,
+            "reasoning": self.reasoning or None,
+            "think_ms": self.think_ms,
+            "calls": self.calls,
+        }
+
+
+class ReplyState:
+    """What one reply has produced so far. Saved as it stands, even if the reply is cut short."""
+
+    def __init__(self) -> None:
+        self.rounds: list[Round] = []
+        self.content: list[str] = []
+        self.reasoning: list[str] = []
+        self.think_started: float | None = None
+        self.think_ms: int | None = None
+        self.completion_tokens = 0
+        self.usage: dict[str, Any] = {}
+
+    def add(self, event: str, text: str) -> None:
+        if event == "reasoning_delta":
+            if self.think_started is None:
+                self.think_started = time.perf_counter()
+            self.reasoning.append(text)
+        else:
+            self.end_thinking()
+            self.content.append(text)
+
+    def end_thinking(self) -> None:
+        if self.think_started is not None and self.think_ms is None:
+            self.think_ms = round((time.perf_counter() - self.think_started) * 1000)
+
+    def add_usage(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Totals across rounds: tokens written add up; the prompt size is the latest."""
+        if isinstance(data.get("completion_tokens"), int):
+            self.completion_tokens += data["completion_tokens"]
+            self.usage["completion_tokens"] = self.completion_tokens
+        for k in ("prompt_tokens", "tok_per_s"):
+            if data.get(k) is not None:
+                self.usage[k] = data[k]
+        return {
+            "prompt_tokens": self.usage.get("prompt_tokens"),
+            "completion_tokens": self.usage.get("completion_tokens"),
+            "tok_per_s": self.usage.get("tok_per_s"),
+        }
+
+    def close_round(self) -> Round:
+        """Move the text written so far into a new round (it ended in tool calls)."""
+        self.end_thinking()
+        r = Round("".join(self.content), "".join(self.reasoning), self.think_ms)
+        self.rounds.append(r)
+        self.content, self.reasoning = [], []
+        self.think_started = self.think_ms = None
+        return r
+
+    def finish_calls(self) -> None:
+        """Calls still running when the reply ended (stopped or failed)."""
+        for r in self.rounds:
+            for c in r.calls:
+                if c.get("status") == "running":
+                    c.update(status="cancelled", ok=False, summary="Cancelled")
+
+
+# --- conversation sent back to the model -----------------------------------------------
+
+
+def _args_json(arguments: Any) -> str:
+    return arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False)
+
+
+def round_messages(
+    rounds: list[dict[str, Any]], *, reasoning: bool = False
+) -> list[dict[str, Any]]:
+    """Kept rounds as `assistant(tool_calls)` + `tool` messages. Unfinished rounds are left out.
+
+    `reasoning`: send each round's reasoning back as `reasoning_content`. Thinking models
+    (Qwen3 and others) expect it for tool rounds of the reply in progress.
+    """
+    out: list[dict[str, Any]] = []
+    for r in rounds:
+        calls = r.get("calls") or []
+        if not calls or any("result" not in c for c in calls):
+            continue
+        msg: dict[str, Any] = {
+            "role": "assistant",
+            "content": r.get("content") or "",
+            "tool_calls": [
+                {
+                    "id": c["id"],
+                    "type": "function",
+                    "function": {"name": c["name"], "arguments": _args_json(c.get("arguments"))},
+                }
+                for c in calls
+            ],
+        }
+        if reasoning and r.get("reasoning"):
+            msg["reasoning_content"] = r["reasoning"]
+        out.append(msg)
+        out.extend({"role": "tool", "tool_call_id": c["id"], "content": c["result"]} for c in calls)
+    return out
+
+
+def display_arguments(raw: Any) -> Any:
+    try:
+        return parse_arguments(raw)
+    except ArgumentError:
+        return raw
+
+
+# --- the loop --------------------------------------------------------------------------
+
+
+async def run_loop(
+    emit: Emit,
+    *,
+    http: httpx.AsyncClient,
+    ep: Endpoint,
+    body: dict[str, Any],
+    tools: list[Tool],
+    ctx: ToolContext,
+    state: ReplyState,
+    max_rounds: int = DEFAULT_MAX_ROUNDS,
+    text_tools: bool = False,
+) -> str:
+    """Stream the reply, running tool calls between rounds. Returns the finish reason.
+
+    After `max_rounds` tool rounds the model is asked to answer without tools.
+    Raises UpstreamError; cancelling stops the stream and any running tool.
+    """
+    runner = CallRunner(tools, ctx)
+    base_messages = list(body["messages"])
+    finish_reason = "stop"
+    round_no = 0
+    while True:
+        last = round_no >= max_rounds
+        request = {
+            **body,
+            "messages": base_messages
+            + round_messages([r.to_json() for r in state.rounds], reasoning=True),
+        }
+        if tools:
+            request["tools"] = [t.spec() for t in tools]
+            if last:
+                request["tool_choice"] = "none"
+        calls: list[dict[str, Any]] = []
+        async for event, data in stream_chat(
+            http, ep, request, text_tools=text_tools and bool(tools)
+        ):
+            if event in ("reasoning_delta", "content_delta"):
+                state.add(event, data["text"])
+                await emit(event, data)
+            elif event == "tool_calls":
+                calls = data["calls"]
+            elif event == "usage":
+                await emit("usage", state.add_usage(data))
+            elif event == "done":
+                finish_reason = data.get("finish_reason") or "stop"
+        if not calls or not tools or last:
+            return "stop" if finish_reason == "tool_calls" else finish_reason
+
+        rnd = state.close_round()
+        index = len(state.rounds) - 1
+        for c in calls:
+            entry = {
+                "id": c["id"],
+                "name": c["name"],
+                "arguments": display_arguments(c["arguments"]),
+                "status": "running",
+            }
+            rnd.calls.append(entry)
+            await emit(
+                "tool_call",
+                {
+                    "round": index,
+                    "call_id": c["id"],
+                    "name": c["name"],
+                    "arguments": entry["arguments"],
+                    "think_ms": rnd.think_ms,
+                },
+            )
+        for c in calls:
+            await emit("tool_status", {"call_id": c["id"], "status": "running"})
+
+        async def one(entry: dict[str, Any], raw: Any) -> None:
+            outcome = await runner.run(entry["id"], entry["name"], raw)
+            res = outcome.result
+            entry.update(
+                arguments=outcome.arguments,
+                status="done" if res.ok else "error",
+                ok=res.ok,
+                summary=res.summary,
+                meta=res.meta,
+                result=res.text,
+                duration_ms=outcome.duration_ms,
+                cached=outcome.cached,
+            )
+            await emit(
+                "tool_result",
+                {
+                    "call_id": entry["id"],
+                    "ok": res.ok,
+                    "summary": res.summary,
+                    "meta": res.meta,
+                    "duration_ms": outcome.duration_ms,
+                    "cached": outcome.cached,
+                },
+            )
+
+        await asyncio.gather(
+            *(one(e, c["arguments"]) for e, c in zip(rnd.calls, calls, strict=True))
+        )
+        round_no += 1

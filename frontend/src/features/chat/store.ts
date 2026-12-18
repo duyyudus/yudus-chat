@@ -19,6 +19,8 @@ import {
   type ChatPatch,
   type Params,
   type ServerMessage,
+  type ServerRound,
+  type ToolSwitches,
 } from "@/lib/api";
 import { streamChat, type ChatEvent, type StreamRequest, type Usage } from "@/lib/chatStream";
 import { chatsKey, queryClient, refreshChatList } from "@/lib/queryClient";
@@ -41,6 +43,26 @@ export const useSelection = create<{
 
 export type MessageStatus = "streaming" | "done" | "stopped" | "error";
 
+export interface ToolCall {
+  id: string;
+  name: string;
+  arguments: unknown;
+  status: "running" | "done" | "error" | "cancelled";
+  ok?: boolean;
+  summary?: string;
+  meta?: Record<string, unknown>;
+  durationMs?: number;
+  cached?: boolean;
+}
+
+/** Text the model wrote before a batch of tool calls, and the calls. */
+export interface Round {
+  content: string;
+  reasoning: string;
+  thinkMs?: number;
+  calls: ToolCall[];
+}
+
 export interface Msg {
   id: string;
   parentId: string | null;
@@ -56,11 +78,14 @@ export interface Msg {
   /** When reasoning started streaming (client clock), and how long it took once it ended. */
   thinkStartedAt?: number;
   thinkMs?: number;
+  /** Tool rounds before the final text (`content` / `reasoning` above). */
+  rounds: Round[];
 }
 
 export interface Draft {
   system_prompt: string | null;
   params: Params;
+  tools: ToolSwitches | null;
 }
 
 interface ChatState {
@@ -85,13 +110,13 @@ interface ChatState {
   switchBranch: (messageId: string, dir: -1 | 1) => void;
   stop: () => void;
   /** System prompt, sampling or title; before the chat exists this edits the draft. */
-  update: (patch: Pick<ChatPatch, "title" | "system_prompt" | "params">) => Promise<void>;
+  update: (patch: Pick<ChatPatch, "title" | "system_prompt" | "params" | "tools">) => Promise<void>;
   keep: () => Promise<void>;
   /** Forget the open chat without touching the backend (it was deleted elsewhere). */
   dropIfOpen: (chatIds: string[]) => void;
 }
 
-const emptyDraft = (): Draft => ({ system_prompt: null, params: {} });
+const emptyDraft = (): Draft => ({ system_prompt: null, params: {}, tools: null });
 
 const blank = () => ({
   chat: null,
@@ -122,6 +147,25 @@ export function contentText(content: ServerMessage["content"]): string {
     .join("\n");
 }
 
+function roundFromServer(r: ServerRound): Round {
+  return {
+    content: r.content ?? "",
+    reasoning: r.reasoning ?? "",
+    ...(r.think_ms != null ? { thinkMs: r.think_ms } : {}),
+    calls: (r.calls ?? []).map((c) => ({
+      id: c.id,
+      name: c.name,
+      arguments: c.arguments,
+      status: c.status,
+      ok: c.ok,
+      summary: c.summary,
+      meta: c.meta,
+      durationMs: c.duration_ms,
+      cached: c.cached,
+    })),
+  };
+}
+
 export function fromServer(m: ServerMessage): Msg | null {
   if (m.role !== "user" && m.role !== "assistant") return null;
   const s = m.stats ?? {};
@@ -134,6 +178,7 @@ export function fromServer(m: ServerMessage): Msg | null {
     model: m.model_id,
     status: m.role === "user" ? "done" : (s.status ?? "done"),
     createdAt: m.created_at,
+    rounds: (m.tool_calls ?? []).map(roundFromServer),
   };
   if (s.error) msg.error = s.error;
   if (s.finish_reason) msg.finishReason = s.finish_reason;
@@ -205,7 +250,23 @@ export const useChat = create<ChatState>()((set, get) => {
     model,
     status: "streaming",
     createdAt: nowIso(),
+    rounds: [],
   });
+
+  /** Apply `fn` to one tool call of the reply. */
+  const patchCall = (
+    chatId: string,
+    msgId: string,
+    callId: string,
+    fn: (c: ToolCall) => Partial<ToolCall>,
+  ) =>
+    patchMsg(chatId, msgId, (m) => ({
+      rounds: m.rounds.map((r) =>
+        r.calls.some((c) => c.id === callId)
+          ? { ...r, calls: r.calls.map((c) => (c.id === callId ? { ...c, ...fn(c) } : c)) }
+          : r,
+      ),
+    }));
 
   /** Stream one reply into the open chat. `userId`/`replyId` are optimistic client ids. */
   async function run(req: StreamRequest, ids: { userId?: string; replyId?: string }) {
@@ -247,6 +308,16 @@ export const useChat = create<ChatState>()((set, get) => {
       if (!replyId) return;
       patchMsg(chatId, replyId, (m) => ({
         ...patch,
+        rounds: m.rounds.map((r) =>
+          r.calls.some((c) => c.status === "running")
+            ? {
+                ...r,
+                calls: r.calls.map((c) =>
+                  c.status === "running" ? { ...c, status: "cancelled" as const } : c,
+                ),
+              }
+            : r,
+        ),
         thinkMs:
           patch.thinkMs ??
           m.thinkMs ??
@@ -266,6 +337,8 @@ export const useChat = create<ChatState>()((set, get) => {
             } else if (!get().messages[real.id]) {
               set((s) => ({ messages: { ...s.messages, [real.id]: real } }));
             }
+            // The backend has given a new chat its provisional title by now.
+            void refreshChatList();
             break;
           }
           case "message_start": {
@@ -279,6 +352,7 @@ export const useChat = create<ChatState>()((set, get) => {
               patchMsg(chatId, ev.message_id, () => ({
                 content: "",
                 reasoning: "",
+                rounds: [],
                 status: "streaming",
                 thinkStartedAt: undefined,
                 thinkMs: undefined,
@@ -304,6 +378,60 @@ export const useChat = create<ChatState>()((set, get) => {
           case "content_delta":
             pendingContent += ev.text;
             schedule();
+            break;
+          case "tool_call": {
+            flush();
+            if (!replyId) break;
+            const call: ToolCall = {
+              id: ev.call_id,
+              name: ev.name,
+              arguments: ev.arguments,
+              status: "running",
+            };
+            patchMsg(chatId, replyId, (m) => {
+              const rounds = [...m.rounds];
+              if (rounds.length <= ev.round) {
+                // The first call of a round: the text so far belongs to this round.
+                const thinkMs =
+                  ev.think_ms ??
+                  m.thinkMs ??
+                  (m.thinkStartedAt !== undefined ? Date.now() - m.thinkStartedAt : undefined);
+                rounds.push({
+                  content: m.content,
+                  reasoning: m.reasoning,
+                  ...(thinkMs !== undefined ? { thinkMs } : {}),
+                  calls: [],
+                });
+                const last = rounds[rounds.length - 1]!;
+                rounds[rounds.length - 1] = { ...last, calls: [call] };
+                return {
+                  rounds,
+                  content: "",
+                  reasoning: "",
+                  thinkStartedAt: undefined,
+                  thinkMs: undefined,
+                };
+              }
+              const last = rounds[rounds.length - 1]!;
+              rounds[rounds.length - 1] = { ...last, calls: [...last.calls, call] };
+              return { rounds };
+            });
+            break;
+          }
+          case "tool_status":
+            if (replyId) patchCall(chatId, replyId, ev.call_id, () => ({ status: "running" }));
+            break;
+          case "tool_result":
+            if (replyId) {
+              patchCall(chatId, replyId, ev.call_id, () => ({
+                status: ev.ok ? "done" : "error",
+                ok: ev.ok,
+                summary: ev.summary,
+                meta: ev.meta,
+                durationMs: ev.duration_ms,
+                cached: ev.cached,
+              }));
+            }
             break;
           case "usage":
             if (replyId) {
@@ -376,6 +504,7 @@ export const useChat = create<ChatState>()((set, get) => {
       model_id: selection.modelId,
       ...(draft.system_prompt !== null ? { system_prompt: draft.system_prompt } : {}),
       ...(Object.keys(draft.params).length ? { params: draft.params } : {}),
+      ...(draft.tools ? { tools: draft.tools } : {}),
     });
     set({ chat, draft: emptyDraft() });
     if (!chat.temporary) {
@@ -438,6 +567,7 @@ export const useChat = create<ChatState>()((set, get) => {
         model: null,
         status: "done",
         createdAt: nowIso(),
+        rounds: [],
       };
       const reply = placeholder(user.id, selection.modelId);
       addMsgs(user, reply);
@@ -541,6 +671,7 @@ export const useChat = create<ChatState>()((set, get) => {
             system_prompt:
               patch.system_prompt !== undefined ? patch.system_prompt : s.draft.system_prompt,
             params: patch.params !== undefined ? (patch.params ?? {}) : s.draft.params,
+            tools: patch.tools !== undefined ? patch.tools : s.draft.tools,
           },
         }));
         return;

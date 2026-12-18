@@ -32,6 +32,8 @@ class ChatCreate(BaseModel):
     model_id: str | None = None
     system_prompt: str | None = None
     params: dict[str, Any] | None = None
+    # Tool name → on/off for this chat; tools not listed use their default.
+    tools: dict[str, bool] | None = None
 
 
 class ChatPatch(BaseModel):
@@ -41,6 +43,8 @@ class ChatPatch(BaseModel):
     # null resets to the app default.
     system_prompt: str | None = None
     params: dict[str, Any] | None = None
+    # Tool name → on/off; null resets every tool to its default.
+    tools: dict[str, bool] | None = None
     active_leaf_id: str | None = None
 
 
@@ -232,6 +236,9 @@ async def _start_reply(
     }
     await gen.emit("message_start", start)
 
+    settings = await settings_store.get_all(request.app.state.db)
+    tools = request.app.state.tools.enabled(settings, chat.tools)
+
     async def run(g: Generation) -> None:
         await run_reply(
             g,
@@ -242,8 +249,9 @@ async def _start_reply(
             ep=ep,
             model=model,
             http=request.app.state.http,
-            settings=await settings_store.get_all(request.app.state.db),
+            settings=settings,
             title_from=title_from,
+            tools=tools,
         )
 
     return _stream(_gens(request).start(gen, run))

@@ -280,8 +280,8 @@ Tools are plain OpenAI function definitions in a small registry. Each has `name`
 ```
 
 Implementation, following Unsloth Studio's approach:
-- `DDGS().text(query, max_results=N, region=..., safesearch=..., backend="brave, duckduckgo, mojeek, wikipedia")` in `asyncio.to_thread` with a ~10 s budget.
-- **Tiered engines**: if tier 1 returns fewer than N non-Wikipedia results, try tier 2 `"google, yahoo"` (startpage as an extra). Merge and dedupe by URL.
+- `DDGS().text(query, max_results=N, region=..., safesearch=..., backend="duckduckgo, mojeek, wikipedia")` in a daemon thread with a 15 s budget. (Brave was planned for tier 1 but ddgs returns cloaked Brave links; see M3 notes in §9.)
+- **Tiered engines**: if tier 1 returns fewer than N non-Wikipedia results, try tier 2 `"google, yahoo, startpage"`. Merge and dedupe by URL.
 - Short connect timeout per engine, so one blocked engine doesn't eat the whole budget.
 - Format results compactly for the model: `[1] Title — url\nsnippet`. The UI gets the structured list for the expandable "Searched the web" card and citation chips.
 - Cache identical queries for 10 minutes.
@@ -400,14 +400,27 @@ M2 is done (2026-12-18), tested against llama.cpp serving Qwen4-35B-A3B. What it
 - Tests: pytest 39 (tree, branching, edit, errors, search, delete cascade including deleted text gone from the DB file, temporary chats leave SQLite untouched, keep, stop saves partial, late subscribers, titles); Vitest 25 (store: create-on-first-message, branches, edit, stop, re-attach, temporary, drafts; tree helpers; grouping; export).
 - Not done, by plan: attachments in messages (M5), tools (M3). Per-model overrides and the context meter are still M5.
 
-Next: M3.
+M3 is done (2026-12-18), tested against llama.cpp serving Qwen4-35B-A3B (multi-round search → read → paged read → cited answer; follow-ups; stop mid-tool). What it delivered:
+- Backend: `tools/registry.py` (specs, JSON repair, alias mapping and type coercion, per-call timeout, result truncation, duplicate-call reuse within a reply), `tools/web_search.py`, `tools/fetch_page.py`, `agent_loop.py`; `GET /tools`; chat `tools` switches (`POST/PATCH /chats`); settings `tools_enabled`, `max_tool_rounds`, `tool_result_limit`, `search`, `text_tool_calls`. Tool calls stream in as deltas (`llm/client.py` accumulates them by index; Ollama-style whole calls and missing ids handled).
+- **A reply is still one assistant message**, however many tool rounds it takes: each round that ended in tool calls is kept in `tool_calls_json` as `{content, reasoning, think_ms, calls}` (calls with arguments, result text, summary, UI meta, timing, status); the last round's text is the message's content. Going back to the model, rounds expand to `assistant(tool_calls)` + `tool` messages (with `reasoning_content` for the reply in progress only). This keeps the tree, regenerate and branches exactly as in M2.
+- SSE adds `tool_call {round, call_id, name, arguments, think_ms}`, `tool_status`, `tool_result {call_id, ok, summary, meta, duration_ms, cached}`; there is one `message_start` per reply (not one per round, unlike §4's sketch). `usage` is totalled across rounds.
+- `web_search`: tiers `duckduckgo, mojeek, wikipedia` then `google, yahoo, startpage`. **Brave is left out**: ddgs 9.16 returns its results as cloaked `search.brave.com/go/…` links. Wikipedia is skipped when the region is `wt-wt` (ddgs would ask `wt.wikipedia.org`). Results without an absolute http(s) URL are dropped. Search runs in a daemon thread with a 15 s budget; cached 10 min. **Results are numbered across the conversation**, so `[n]` in any reply points at one source and follow-ups can cite earlier searches.
+- `fetch_page`: the SSRF guard is a custom httpcore network backend: every connection (first request and each redirect) resolves the host, refuses any non-public address (private, loopback, link-local, CGNAT, multicast, IPv4-mapped), and connects to the IP it checked, so DNS rebinding can't slip through; proxies are ignored. trafilatura Markdown with a plain-text fallback; pages end at a line break; untrusted-data note in each result.
+- When tools are on, the system prompt gets today's date and a short note on citing `[n]` and treating web text as untrusted.
+- Text tool-call fallback (`<tool_call>{json}</tool_call>`, held back from the streamed text): a global setting, off by default. Per-model comes with overrides in M5.
+- Frontend: rounds rendered as reasoning → text → tool cards (`WebSearchCard` with numbered results, `FetchPageCard` with page n of m, generic JSON card); citation chips link to the result; composer Web search pill (web_search + fetch_page) and Tools menu (per chat, also before the chat exists); Settings › Tools (availability, results per search, region, safe search, max rounds, result limit, text fallback).
+- Tests: pytest 88 (argument repair and aliases, streamed tool-call deltas, text fallback, search tiers/dedupe/numbering with a fake DDGS, SSRF guard incl. redirect to a private host, paging, loop: rounds, history, max-round cutoff, parallel/duplicate/unknown calls, chat switches, stop during a tool); Vitest 30 (rounds in the store, saved rounds, citation linking).
+- The page reader sends the headers a browser sends (Chrome user agent, `Accept-Language`, `Sec-Ch-Ua*`, `Sec-Fetch-*`) and nothing more: it doesn't fake a browser's TLS fingerprint. Sites whose bot protection still refuses it (seen: IGN, Wikipedia 403; Reuters 401) get a clear "the site refused automated access; use another source" result.
+- Known: on Windows, remote sites resetting connections log harmless `ConnectionResetError` noise from asyncio's proactor.
+
+Next: M4.
 
 | # | Milestone | Contents | Size | Status |
 |---|---|---|---|---|
 | M0 | Scaffold | uv project, FastAPI app serving a Vite build, dev proxy, lint/format (ruff, eslint, prettier), tests (checks run locally, no CI) | ½ day | ✅ Done (2026-12-18) |
 | M1 | Talk to a model | Endpoints CRUD, `/v1/models` detection, model picker, streaming chat (no persistence), Markdown + code | 1–2 days | ✅ Done (2026-12-18) |
 | M2 | Real chat app | SQLite, sidebar with history and search, rename, delete chat (single and multi-select, confirm, cascade, secure_delete), temporary chats, auto-title, regenerate, edit and resend, branches, stop, per-chat system prompt and sampling | 2–3 days | ✅ Done (2026-12-18) |
-| M3 | Tools + web search | Tool registry, agent loop, `web_search` (ddgs tiers), `fetch_page` (SSRF guard, trafilatura, paging), tool cards, citations, composer toggles, arg aliasing, text tool-call fallback | 2–3 days | Not started |
+| M3 | Tools + web search | Tool registry, agent loop, `web_search` (ddgs tiers), `fetch_page` (SSRF guard, trafilatura, paging), tool cards, citations, composer toggles, arg aliasing, text tool-call fallback | 2–3 days | ✅ Done (2026-12-18) |
 | M4 | More tools | Approval flow, `run_python`, MCP client and its Settings screen | 2 days | Not started |
 | M5 | Polish | Reasoning blocks + think control, server-specific detection (llama.cpp/LM Studio/Ollama), overrides, context meter, image and text attachments, endpoint scan, export/import, light theme, font setting, keyboard shortcuts | 2–3 days | Not started |
 | M6 | Desktop app | pywebview window (`--app`), external links, save dialogs, window state; optional PyInstaller build | 1 day | Not started |

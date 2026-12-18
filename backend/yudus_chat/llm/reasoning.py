@@ -10,10 +10,14 @@ class ThinkSplitter:
     """Feed content chunks; get back ("reasoning" | "content", text) pieces.
 
     Tags may be split across chunks, so a tail that could be the start of a tag is held
-    back until the next chunk (or `flush`) settles it.
+    back until the next chunk (or `flush`) settles it. Other tag pairs work the same way
+    (`<tool_call>` for models that write tool calls as text), with their own `inside` kind.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, open_tag: str = OPEN, close_tag: str = CLOSE, inside: str = "reasoning"):
+        self.open_tag = open_tag
+        self.close_tag = close_tag
+        self.inside = inside
         self.in_think = False
         self._buf = ""
 
@@ -21,7 +25,7 @@ class ThinkSplitter:
         self._buf += text
         out: list[tuple[str, str]] = []
         while True:
-            tag = CLOSE if self.in_think else OPEN
+            tag = self.close_tag if self.in_think else self.open_tag
             i = self._buf.find(tag)
             if i >= 0:
                 self._emit(out, self._buf[:i])
@@ -42,7 +46,7 @@ class ThinkSplitter:
     def _emit(self, out: list[tuple[str, str]], text: str) -> None:
         if not text:
             return
-        kind = "reasoning" if self.in_think else "content"
+        kind = self.inside if self.in_think else "content"
         if out and out[-1][0] == kind:
             out[-1] = (kind, out[-1][1] + text)
         else:

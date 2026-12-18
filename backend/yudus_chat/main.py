@@ -17,7 +17,9 @@ from platformdirs import user_data_dir
 from . import __version__, db
 from .chat_store import Chats
 from .generation import Generations
-from .routes import chats, endpoints, settings
+from .routes import chats, endpoints, settings, tools
+from .tools import default_registry
+from .tools.fetch_page import close_client
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -38,11 +40,13 @@ def create_app(static_dir: Path | None = STATIC_DIR, data_dir: Path | None = Non
         app.state.models = endpoints.ModelCache()
         app.state.chats = Chats(app.state.db)
         app.state.generations = Generations()
+        app.state.tools = default_registry()
         try:
             yield
         finally:
             await app.state.generations.stop_all()
             await app.state.http.aclose()
+            await close_client()
             await app.state.db.close()
 
     app = FastAPI(
@@ -63,6 +67,7 @@ def create_app(static_dir: Path | None = STATIC_DIR, data_dir: Path | None = Non
     api.include_router(endpoints.router)
     api.include_router(chats.router)
     api.include_router(settings.router)
+    api.include_router(tools.router)
 
     # Last, so it only catches paths no router above matched.
     @api.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])

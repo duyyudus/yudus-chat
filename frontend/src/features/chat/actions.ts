@@ -6,6 +6,7 @@ import {
   deleteChats,
   getChat,
   getSettings,
+  listTools,
   putSettings,
   type ChatSummary,
   type Settings,
@@ -23,6 +24,14 @@ export function useSettings() {
 
 export async function saveSettings(patch: Partial<Settings>) {
   queryClient.setQueryData(settingsKey, await putSettings(patch));
+  if (patch.tools_enabled) void queryClient.invalidateQueries({ queryKey: toolsKey });
+}
+
+export const toolsKey = ["tools"] as const;
+
+/** Every tool the backend has, with whether it is available app-wide. */
+export function useTools() {
+  return useQuery({ queryKey: toolsKey, queryFn: listTools, staleTime: Infinity });
 }
 
 /** Run `action` now, or after confirming that the open temporary chat will be lost. */

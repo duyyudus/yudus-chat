@@ -1,7 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useUi } from "@/app/ui";
-import { ChevronLeftIcon, SidebarIcon, TrashIcon } from "@/components/icons";
+import {
+  ChevronLeftIcon,
+  GlobeIcon,
+  PageIcon,
+  SidebarIcon,
+  TrashIcon,
+  WrenchIcon,
+} from "@/components/icons";
 import {
   createEndpoint,
   deleteEndpoint,
@@ -12,13 +19,14 @@ import {
 } from "@/lib/api";
 import { modelsKey, useModels } from "@/lib/models";
 import { StatusDot } from "@/features/chat/ModelPicker";
-import { forgetChats, saveSettings, useSettings } from "@/features/chat/actions";
+import { forgetChats, saveSettings, useSettings, useTools } from "@/features/chat/actions";
 import { CommitTextarea, SamplingFields } from "@/features/chat/ChatSettings";
-import { deleteAllChats, listChats } from "@/lib/api";
+import { deleteAllChats, listChats, type SearchSettings } from "@/lib/api";
 import { buttonDanger, buttonSecondary, Modal } from "@/components/Dialog";
 
 const SECTIONS = [
   { id: "endpoints", label: "Endpoints" },
+  { id: "tools", label: "Tools" },
   { id: "defaults", label: "Chat defaults" },
   { id: "data", label: "Appearance & data" },
 ] as const;
@@ -84,6 +92,7 @@ export function SettingsView() {
               ))}
             </div>
             {section === "endpoints" && <EndpointsSection />}
+            {section === "tools" && <ToolsSection />}
             {section === "defaults" && <DefaultsSection />}
             {section === "data" && <DataSection />}
           </div>
@@ -448,6 +457,222 @@ function SettingRow({
       </div>
       {children}
     </div>
+  );
+}
+
+const REGIONS: [string, string][] = [
+  ["wt-wt", "No region"],
+  ["us-en", "United States"],
+  ["uk-en", "United Kingdom"],
+  ["ca-en", "Canada"],
+  ["au-en", "Australia"],
+  ["in-en", "India"],
+  ["de-de", "Germany"],
+  ["fr-fr", "France"],
+  ["es-es", "Spain"],
+  ["it-it", "Italy"],
+  ["nl-nl", "Netherlands"],
+  ["br-pt", "Brazil"],
+  ["jp-jp", "Japan"],
+  ["kr-kr", "Korea"],
+  ["cn-zh", "China"],
+  ["tw-tzh", "Taiwan"],
+  ["vn-vi", "Vietnam"],
+  ["ru-ru", "Russia"],
+];
+
+const field = "flex flex-col gap-1.5 text-[12px] text-text-muted";
+const fieldInput =
+  "h-[38px] w-full rounded-lg border border-border bg-bg px-3 text-[13.5px] text-text outline-none focus:border-text-faint";
+
+/** A number input that saves on blur or Enter, clamped to [min, max]. */
+function CommitNumber({
+  value,
+  min,
+  max,
+  onCommit,
+  label,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  onCommit: (v: number) => void;
+  label: string;
+}) {
+  const [text, setText] = useState(String(value));
+  const [prev, setPrev] = useState(value);
+  if (prev !== value) {
+    setPrev(value);
+    setText(String(value));
+  }
+  const commit = () => {
+    const n = Math.round(Number(text));
+    if (!text.trim() || !Number.isFinite(n)) return setText(String(value));
+    const v = Math.min(max, Math.max(min, n));
+    setText(String(v));
+    if (v !== value) onCommit(v);
+  };
+  return (
+    <input
+      aria-label={label}
+      inputMode="numeric"
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => e.key === "Enter" && commit()}
+      className={fieldInput}
+    />
+  );
+}
+
+const TOOL_ICONS: Record<string, typeof GlobeIcon> = {
+  web_search: GlobeIcon,
+  fetch_page: PageIcon,
+};
+
+function ToolsSection() {
+  const { data: settings, error } = useSettings();
+  const { data: tools } = useTools();
+  const [err, setErr] = useState<string | null>(null);
+
+  const save = (patch: Parameters<typeof saveSettings>[0]) => {
+    setErr(null);
+    saveSettings(patch).catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)));
+  };
+
+  if (!settings) return error ? <p className="text-sm text-danger">{error.message}</p> : null;
+  const search = settings.search;
+  const saveSearch = (patch: Partial<SearchSettings>) => save({ search: { ...search, ...patch } });
+
+  return (
+    <section className="flex flex-col gap-4">
+      <SectionHeading
+        title="Tools"
+        sub="Sent to the model as OpenAI function definitions. The composer toggles which ones a chat can use."
+      />
+      {(tools ?? []).map((t) => {
+        const Icon = TOOL_ICONS[t.name] ?? WrenchIcon;
+        const available = settings.tools_enabled[t.name] ?? true;
+        return (
+          <div
+            key={t.name}
+            className="flex flex-col gap-3 rounded-xl border border-border bg-card px-4 py-3.5"
+          >
+            <div className="flex items-start gap-3">
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-[9px] bg-surface">
+                <Icon size={17} className="text-accent" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 text-[14.5px] font-semibold">
+                  {t.name}
+                  {t.name === "web_search" && (
+                    <span className="rounded-md bg-accent/14 px-1.5 py-0.5 text-[11.5px] font-medium text-[#F2C2AC]">
+                      keyless
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 text-[13px] leading-normal text-text-muted">
+                  {t.name === "fetch_page"
+                    ? "Reads a URL as clean Markdown, in pages of about 12k characters. Blocks private and loopback addresses."
+                    : t.name === "web_search"
+                      ? "Metasearch over public engines; returns titles, links and snippets the model can cite."
+                      : t.description}
+                </div>
+              </div>
+              <Toggle
+                label={`Enable ${t.name}`}
+                on={available}
+                onChange={(v) =>
+                  save({ tools_enabled: { ...settings.tools_enabled, [t.name]: v } })
+                }
+              />
+            </div>
+            {t.name === "web_search" && (
+              <>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <label className={field}>
+                    Results per search
+                    <CommitNumber
+                      label="Results per search"
+                      value={search.max_results}
+                      min={1}
+                      max={10}
+                      onCommit={(v) => saveSearch({ max_results: v })}
+                    />
+                  </label>
+                  <label className={field}>
+                    Region
+                    <select
+                      value={search.region}
+                      onChange={(e) => saveSearch({ region: e.target.value })}
+                      className={fieldInput}
+                    >
+                      {REGIONS.map(([code, name]) => (
+                        <option key={code} value={code}>
+                          {name} ({code})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className={field}>
+                    Safe search
+                    <select
+                      value={search.safesearch}
+                      onChange={(e) =>
+                        saveSearch({ safesearch: e.target.value as SearchSettings["safesearch"] })
+                      }
+                      className={fieldInput}
+                    >
+                      <option value="on">Strict</option>
+                      <option value="moderate">Moderate</option>
+                      <option value="off">Off</option>
+                    </select>
+                  </label>
+                </div>
+                <div className="text-[12.5px] text-text-muted">
+                  Engines, tried in order:{" "}
+                  <span className="text-text-soft">DuckDuckGo, Mojeek</span> and Wikipedia (when a
+                  region is set), then Google, Yahoo and Startpage as fallback. No API key.
+                </div>
+              </>
+            )}
+          </div>
+        );
+      })}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <label className={field}>
+          Max tool rounds per reply
+          <CommitNumber
+            label="Max tool rounds per reply"
+            value={settings.max_tool_rounds}
+            min={1}
+            max={50}
+            onCommit={(v) => save({ max_tool_rounds: v })}
+          />
+        </label>
+        <label className={field}>
+          Tool result limit (characters)
+          <CommitNumber
+            label="Tool result limit (characters)"
+            value={settings.tool_result_limit}
+            min={1000}
+            max={200000}
+            onCommit={(v) => save({ tool_result_limit: v })}
+          />
+        </label>
+      </div>
+      <SettingRow
+        title="Read tool calls written as text"
+        sub="For models or servers that write <tool_call>{…}</tool_call> in the reply instead of real tool calls. Leave off unless a model needs it."
+      >
+        <Toggle
+          label="Read tool calls written as text"
+          on={settings.text_tool_calls}
+          onChange={(v) => save({ text_tool_calls: v })}
+        />
+      </SettingRow>
+      {err && <p className="text-sm text-danger">{err}</p>}
+    </section>
   );
 }
 

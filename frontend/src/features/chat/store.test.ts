@@ -36,6 +36,7 @@ const meta = (over: Partial<ChatFull> = {}): ChatFull => ({
   model_id: "m1",
   system_prompt: null,
   params: {},
+  tools: null,
   active_leaf_id: null,
   temporary: false,
   created_at: "2026-12-18T10:00:00Z",
@@ -77,6 +78,98 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("chat store", () => {
+  it("splits a reply into tool rounds and fills in the calls", async () => {
+    mockFetch({
+      "POST /api/chats": () => Response.json(meta(), { status: 201 }),
+      "POST /api/chats/c1/messages": () =>
+        sse([
+          ["user_message", msg("u1", null, "user", "cats?", 1)],
+          ["message_start", { message_id: "a1", parent_id: "u1", model: "m1" }],
+          ["reasoning_delta", { text: "Search." }],
+          ["content_delta", { text: "Looking." }],
+          [
+            "tool_call",
+            {
+              round: 0,
+              call_id: "c1",
+              name: "web_search",
+              arguments: { query: "cats" },
+              think_ms: 800,
+            },
+          ],
+          [
+            "tool_call",
+            { round: 0, call_id: "c2", name: "fetch_page", arguments: { url: "https://a.org" } },
+          ],
+          ["tool_status", { call_id: "c1", status: "running" }],
+          [
+            "tool_result",
+            { call_id: "c2", ok: false, summary: "HTTP 404", meta: {}, duration_ms: 90 },
+          ],
+          [
+            "tool_result",
+            {
+              call_id: "c1",
+              ok: true,
+              summary: "1 results",
+              meta: {
+                query: "cats",
+                results: [{ n: 1, title: "A", url: "https://a.org", snippet: "" }],
+              },
+              duration_ms: 1200,
+            },
+          ],
+          ["content_delta", { text: "Cats [1]." }],
+          ["done", { finish_reason: "stop", think_ms: null }],
+        ]),
+      "GET /api/chats": () => Response.json([]),
+    });
+
+    await state().send("cats?", sel);
+    await settled();
+
+    const reply = path()[1]!;
+    expect(reply.content).toBe("Cats [1].");
+    expect(reply.reasoning).toBe("");
+    expect(reply.rounds).toHaveLength(1);
+    const round = reply.rounds[0]!;
+    expect(round).toMatchObject({ content: "Looking.", reasoning: "Search.", thinkMs: 800 });
+    expect(round.calls.map((c) => [c.id, c.status, c.summary])).toEqual([
+      ["c1", "done", "1 results"],
+      ["c2", "error", "HTTP 404"],
+    ]);
+  });
+
+  it("reads saved tool rounds", async () => {
+    const reply = {
+      ...msg("a1", "u1", "assistant", "Done.", 2),
+      tool_calls: [
+        {
+          content: "",
+          reasoning: "r",
+          think_ms: 300,
+          calls: [
+            {
+              id: "c1",
+              name: "web_search",
+              arguments: { query: "x" },
+              status: "cancelled" as const,
+            },
+          ],
+        },
+      ],
+    };
+    mockFetch({
+      "GET /api/chats/c1": () =>
+        Response.json(
+          meta({ active_leaf_id: "a1", messages: [msg("u1", null, "user", "x", 1), reply] }),
+        ),
+    });
+    await state().open("c1");
+    expect(path()[1]!.rounds[0]).toMatchObject({ reasoning: "r", thinkMs: 300 });
+    expect(path()[1]!.rounds[0]!.calls[0]!.status).toBe("cancelled");
+  });
+
   it("creates the chat with its first message and streams the reply", async () => {
     const calls = mockFetch({
       "POST /api/chats": () => Response.json(meta(), { status: 201 }),

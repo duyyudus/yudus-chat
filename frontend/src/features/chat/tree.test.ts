@@ -77,6 +77,7 @@ describe("export", () => {
       role,
       content,
       reasoning: "",
+      rounds: [],
       model: role === "assistant" ? "qwen" : null,
       status: "done",
       createdAt: "",

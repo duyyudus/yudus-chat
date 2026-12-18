@@ -20,6 +20,24 @@ export type ChatEvent =
     }
   | { type: "reasoning_delta"; text: string }
   | { type: "content_delta"; text: string }
+  | {
+      type: "tool_call";
+      round: number;
+      call_id: string;
+      name: string;
+      arguments: unknown;
+      think_ms?: number | null;
+    }
+  | { type: "tool_status"; call_id: string; status: "running" | "needs_approval" }
+  | {
+      type: "tool_result";
+      call_id: string;
+      ok: boolean;
+      summary: string;
+      meta: Record<string, unknown>;
+      duration_ms: number;
+      cached?: boolean;
+    }
   | ({ type: "usage" } & Usage)
   | { type: "done"; finish_reason: string; think_ms?: number | null }
   | { type: "error"; message: string }
@@ -30,6 +48,9 @@ const KNOWN = new Set([
   "message_start",
   "reasoning_delta",
   "content_delta",
+  "tool_call",
+  "tool_status",
+  "tool_result",
   "usage",
   "done",
   "error",

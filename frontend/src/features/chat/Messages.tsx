@@ -10,7 +10,9 @@ import {
   RetryIcon,
 } from "@/components/icons";
 import { Markdown } from "@/components/Markdown";
-import type { Msg } from "./store";
+import type { Sources } from "@/lib/citations";
+import type { Msg, Round } from "./store";
+import { ToolCard } from "./ToolCards";
 
 const iconBtn =
   "flex size-8 items-center justify-center rounded-lg text-text-faint hover:bg-surface hover:text-text disabled:pointer-events-none disabled:opacity-40";
@@ -177,11 +179,19 @@ function useNow(active: boolean) {
   return now;
 }
 
-function Reasoning({ message }: { message: Msg }) {
-  const thinking = message.status === "streaming" && message.thinkMs === undefined;
+interface ReasoningProps {
+  text: string;
+  thinkMs?: number;
+  thinkStartedAt?: number;
+  /** Still being written. */
+  live: boolean;
+}
+
+function Reasoning({ text, thinkMs, thinkStartedAt, live }: ReasoningProps) {
+  const thinking = live && thinkMs === undefined;
   const [open, setOpen] = useState(false);
   const now = useNow(thinking);
-  const ms = message.thinkMs ?? (message.thinkStartedAt ? now - message.thinkStartedAt : 0);
+  const ms = thinkMs ?? (thinkStartedAt ? now - thinkStartedAt : 0);
   const secs = Math.max(1, Math.round(ms / 1000));
   return (
     <div className="flex flex-col gap-2">
@@ -199,10 +209,28 @@ function Reasoning({ message }: { message: Msg }) {
       </button>
       {open && (
         <div className="border-l-2 border-border py-0.5 pl-3.5 text-[13.5px] leading-relaxed whitespace-pre-wrap text-text-muted">
-          {message.reasoning}
+          {text}
         </div>
       )}
     </div>
+  );
+}
+
+function RoundView({ round, sources }: { round: Round; sources?: Sources }) {
+  return (
+    <>
+      {round.reasoning && (
+        <Reasoning text={round.reasoning} thinkMs={round.thinkMs ?? 0} live={false} />
+      )}
+      {round.content.trim() && (
+        <div className="reply">
+          <Markdown sources={sources}>{round.content}</Markdown>
+        </div>
+      )}
+      {round.calls.map((c) => (
+        <ToolCard key={c.id} call={c} />
+      ))}
+    </>
   );
 }
 
@@ -211,11 +239,29 @@ interface AssistantProps {
   branch: Branch;
   canRegenerate: boolean;
   onRegenerate: () => void;
+  /** Search results on the conversation so far, for `[n]` citations. */
+  sources?: Sources;
 }
 
-export function AssistantReply({ message, branch, canRegenerate, onRegenerate }: AssistantProps) {
+/** Everything the reply wrote, for copying: each round's text and the final text. */
+function replyText(m: Msg): string {
+  return [...m.rounds.map((r) => r.content), m.content]
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+export function AssistantReply({
+  message,
+  branch,
+  canRegenerate,
+  onRegenerate,
+  sources,
+}: AssistantProps) {
   const streaming = message.status === "streaming";
-  const waiting = streaming && !message.content && !message.reasoning;
+  const toolRunning = message.rounds.some((r) => r.calls.some((c) => c.status === "running"));
+  const waiting = streaming && !message.content && !message.reasoning && !toolRunning;
+  const copyText = replyText(message);
   const stats: string[] = [];
   if (message.usage?.tok_per_s) stats.push(`${message.usage.tok_per_s} tok/s`);
   if (message.usage?.completion_tokens) stats.push(`${message.usage.completion_tokens} tokens`);
@@ -224,7 +270,17 @@ export function AssistantReply({ message, branch, canRegenerate, onRegenerate }:
 
   return (
     <article className="flex flex-col gap-3" aria-busy={streaming}>
-      {message.reasoning && <Reasoning message={message} />}
+      {message.rounds.map((r, i) => (
+        <RoundView key={i} round={r} sources={sources} />
+      ))}
+      {message.reasoning && (
+        <Reasoning
+          text={message.reasoning}
+          thinkMs={message.thinkMs}
+          thinkStartedAt={message.thinkStartedAt}
+          live={streaming}
+        />
+      )}
       {waiting && (
         <div className="flex items-center gap-1 py-2" aria-label="Waiting for the model">
           <span className="typing-dot" />
@@ -234,7 +290,9 @@ export function AssistantReply({ message, branch, canRegenerate, onRegenerate }:
       )}
       {message.content && (
         <div className="reply">
-          <Markdown streaming={streaming}>{message.content}</Markdown>
+          <Markdown streaming={streaming} sources={sources}>
+            {message.content}
+          </Markdown>
         </div>
       )}
       {message.status === "error" && (
@@ -247,7 +305,7 @@ export function AssistantReply({ message, branch, canRegenerate, onRegenerate }:
       )}
       {!streaming && (
         <div className="-ml-1.5 flex items-center gap-0.5 text-xs text-text-faint">
-          {message.content && <CopyButton text={message.content} label="Copy reply" />}
+          {copyText && <CopyButton text={copyText} label="Copy reply" />}
           <button
             type="button"
             aria-label="Regenerate"

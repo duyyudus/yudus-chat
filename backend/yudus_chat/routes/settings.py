@@ -5,11 +5,17 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .. import settings_store
 
 router = APIRouter()
+
+
+class SearchSettings(BaseModel):
+    max_results: int = Field(default=5, ge=1, le=10)
+    region: str = Field(default="wt-wt", pattern=r"^[a-z]{2}-[a-z]{2,3}$")
+    safesearch: str = Field(default="moderate", pattern=r"^(on|moderate|off)$")
 
 
 class SettingsPatch(BaseModel):
@@ -17,6 +23,11 @@ class SettingsPatch(BaseModel):
     params: dict[str, Any] | None = None
     auto_title: bool | None = None
     confirm_temp_leave: bool | None = None
+    tools_enabled: dict[str, bool] | None = None
+    max_tool_rounds: int | None = Field(default=None, ge=1, le=50)
+    tool_result_limit: int | None = Field(default=None, ge=1_000, le=200_000)
+    search: SearchSettings | None = None
+    text_tool_calls: bool | None = None
 
 
 @router.get("/settings")

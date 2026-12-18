@@ -16,6 +16,16 @@ DEFAULTS: dict[str, Any] = {
     "auto_title": True,
     # Ask before leaving a temporary chat that has messages.
     "confirm_temp_leave": True,
+    # Tools available app-wide, by name (missing = available). Chats switch them on and off.
+    "tools_enabled": {},
+    # Tool rounds per reply before the model must answer without tools.
+    "max_tool_rounds": 8,
+    # Tool results longer than this many characters are cut off.
+    "tool_result_limit": 12_000,
+    # web_search options.
+    "search": {"max_results": 5, "region": "wt-wt", "safesearch": "moderate"},
+    # Also read tool calls the model writes as `<tool_call>{json}</tool_call>` text.
+    "text_tool_calls": False,
 }
 
 

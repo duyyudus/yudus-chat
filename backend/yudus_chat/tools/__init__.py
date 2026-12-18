@@ -1,0 +1,10 @@
+"""Built-in tools. `default_registry()` has every tool the app ships with."""
+
+from __future__ import annotations
+
+from . import fetch_page, web_search
+from .registry import Registry
+
+
+def default_registry() -> Registry:
+    return Registry([web_search.TOOL, fetch_page.TOOL])

@@ -11,6 +11,8 @@ dependencies = [
     "platformdirs>=4.3",
     "httpx>=0.29.0",
     "aiosqlite>=0.22.1",
+    "ddgs>=9.16",
+    "trafilatura>=2.0",
 ]
 
 [project.scripts]

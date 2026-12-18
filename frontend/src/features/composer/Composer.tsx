@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUpIcon, StopIcon } from "@/components/icons";
+import { ArrowUpIcon, CheckIcon, GlobeIcon, StopIcon, WrenchIcon } from "@/components/icons";
+
+export interface ComposerTool {
+  name: string;
+  title: string;
+  description: string;
+  on: boolean;
+}
 
 interface Props {
   placeholder: string;
@@ -11,6 +18,90 @@ interface Props {
   onSend: (text: string) => void;
   onStop: () => void;
   autoFocus?: boolean;
+  /** Tools available app-wide, with whether this chat has each on. */
+  tools?: ComposerTool[];
+  onToggleTools?: (changes: Record<string, boolean>) => void;
+}
+
+const pill = "flex h-[34px] items-center gap-1.5 rounded-[10px] border px-3 text-[13px]";
+const pillOn = "border-accent bg-accent/14 text-[#F2C2AC]";
+const pillOff = "border-border text-text-muted hover:bg-surface-2 hover:text-text";
+
+const WEB_TOOLS = ["web_search", "fetch_page"];
+
+function ToolsMenu({
+  tools,
+  onToggle,
+}: {
+  tools: ComposerTool[];
+  onToggle: (changes: Record<string, boolean>) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const count = tools.filter((t) => t.on).length;
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className={`${pill} ${count > 0 ? pillOn : pillOff}`}
+      >
+        <WrenchIcon size={15} />
+        Tools{count > 0 ? ` · ${count}` : ""}
+      </button>
+      {open && (
+        <div
+          role="menu"
+          className="absolute bottom-[calc(100%+8px)] left-0 z-20 w-[300px] rounded-xl border border-border bg-surface p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.4)]"
+        >
+          {tools.map((t) => (
+            <button
+              key={t.name}
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={t.on}
+              onClick={() => onToggle({ [t.name]: !t.on })}
+              className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-surface-2"
+            >
+              <span
+                aria-hidden="true"
+                className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border ${
+                  t.on ? "border-accent bg-accent text-white" : "border-border"
+                }`}
+              >
+                {t.on && <CheckIcon size={11} strokeWidth={3} />}
+              </span>
+              <span className="min-w-0">
+                <span className="block font-mono text-[12.5px] text-text">{t.name}</span>
+                <span className="block text-[12px] leading-snug text-text-faint">
+                  {t.description}
+                </span>
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 const MAX_HEIGHT = 240;
@@ -24,6 +115,8 @@ export function Composer({
   onSend,
   onStop,
   autoFocus,
+  tools = [],
+  onToggleTools,
 }: Props) {
   const [text, setText] = useState("");
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -41,6 +134,8 @@ export function Composer({
   }, [autoFocus]);
 
   const canSend = !disabled && !streaming && text.trim().length > 0;
+  const webTools = tools.filter((t) => WEB_TOOLS.includes(t.name));
+  const webOn = webTools.some((t) => t.name === "web_search" && t.on);
 
   const submit = () => {
     if (!canSend) return;
@@ -73,7 +168,20 @@ export function Composer({
         aria-label="Message"
         className="block w-full resize-none bg-transparent text-[15px] leading-normal text-text outline-none placeholder:text-text-faint"
       />
-      <div className="mt-1.5 flex items-center gap-2">
+      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+        {onToggleTools && webTools.length > 0 && (
+          <button
+            type="button"
+            aria-pressed={webOn}
+            onClick={() => onToggleTools(Object.fromEntries(webTools.map((t) => [t.name, !webOn])))}
+            title={webOn ? "Web search is on for this chat" : "Turn on web search for this chat"}
+            className={`${pill} ${webOn ? pillOn : pillOff}`}
+          >
+            <GlobeIcon size={15} />
+            Web search
+          </button>
+        )}
+        {onToggleTools && tools.length > 0 && <ToolsMenu tools={tools} onToggle={onToggleTools} />}
         {disabledReason && <span className="text-xs text-text-faint">{disabledReason}</span>}
         {streaming ? (
           <button

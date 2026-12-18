@@ -151,12 +151,34 @@ export interface MessageStats {
   duration_ms?: number;
 }
 
+/** One finished (or cancelled) tool call, as saved with the reply. */
+export interface ServerToolCall {
+  id: string;
+  name: string;
+  arguments: unknown;
+  status: "running" | "done" | "error" | "cancelled";
+  ok?: boolean;
+  summary?: string;
+  meta?: Record<string, unknown>;
+  duration_ms?: number;
+  cached?: boolean;
+}
+
+/** A tool round of a reply: the text written before its calls, and the calls. */
+export interface ServerRound {
+  content: string;
+  reasoning: string | null;
+  think_ms: number | null;
+  calls: ServerToolCall[];
+}
+
 export interface ServerMessage {
   id: string;
   parent_id: string | null;
   role: "system" | "user" | "assistant" | "tool";
   content: string | { type: string; text?: string }[];
   reasoning: string | null;
+  tool_calls?: ServerRound[] | null;
   model_id: string | null;
   stats: MessageStats | null;
   created_at: string;
@@ -169,6 +191,8 @@ export interface ChatMeta {
   model_id: string | null;
   system_prompt: string | null;
   params: Params;
+  /** Tool name → on/off for this chat; null means every tool's default. */
+  tools: ToolSwitches | null;
   active_leaf_id: string | null;
   temporary: boolean;
   created_at: string;
@@ -187,7 +211,16 @@ export interface ChatPatch {
   /** null resets to the app default. */
   system_prompt?: string | null;
   params?: Params | null;
+  tools?: ToolSwitches | null;
   active_leaf_id?: string;
+}
+
+export type ToolSwitches = Record<string, boolean>;
+
+export interface SearchSettings {
+  max_results: number;
+  region: string;
+  safesearch: "on" | "moderate" | "off";
 }
 
 export interface Settings {
@@ -195,6 +228,21 @@ export interface Settings {
   params: Params;
   auto_title: boolean;
   confirm_temp_leave: boolean;
+  /** Tools available app-wide; missing means available. */
+  tools_enabled: ToolSwitches;
+  max_tool_rounds: number;
+  tool_result_limit: number;
+  search: SearchSettings;
+  text_tool_calls: boolean;
+}
+
+export interface ToolInfo {
+  name: string;
+  title: string;
+  description: string;
+  needs_approval: boolean;
+  default_on: boolean;
+  available: boolean;
 }
 
 export const listChats = (q = "") =>
@@ -204,7 +252,7 @@ export const createChat = (
     temporary?: boolean;
     endpoint_id?: string;
     model_id?: string;
-  } & Pick<ChatPatch, "system_prompt" | "params">,
+  } & Pick<ChatPatch, "system_prompt" | "params" | "tools">,
 ) => apiPost<ChatFull>("/chats", input);
 export const getChat = (id: string) => apiGet<ChatFull>(`/chats/${id}`);
 export const updateChat = (id: string, patch: ChatPatch) =>
@@ -216,6 +264,8 @@ export const deleteAllChats = () =>
   request<{ deleted: number }>("DELETE", "/chats", { confirm: "delete all" });
 export const keepChat = (id: string) => apiPost<ChatMeta>(`/chats/${id}/keep`);
 export const stopChat = (id: string) => apiPost<{ stopped: boolean }>(`/chats/${id}/stop`);
+
+export const listTools = () => apiGet<ToolInfo[]>("/tools");
 
 export const getSettings = () => apiGet<Settings>("/settings");
 export const putSettings = (patch: Partial<Settings>) =>

@@ -13,7 +13,15 @@ import {
 } from "@/components/icons";
 import { findModel, useModels, visibleModels } from "@/lib/models";
 import { Composer } from "@/features/composer/Composer";
-import { confirmDelete, exportMarkdown, goNewChat, renameChat, useSettings } from "./actions";
+import { collectSources } from "@/lib/citations";
+import {
+  confirmDelete,
+  exportMarkdown,
+  goNewChat,
+  renameChat,
+  useSettings,
+  useTools,
+} from "./actions";
 import { ChatSettingsPanel } from "./ChatSettings";
 import { AssistantReply, UserBubble, type Branch } from "./Messages";
 import { ModelPicker } from "./ModelPicker";
@@ -217,7 +225,9 @@ export function ChatView() {
   const loading = useChat((s) => s.loading);
   const loadError = useChat((s) => s.loadError);
   const temporary = useChat((s) => s.temporary);
-  const { send, edit, regenerate, switchBranch, stop } = useChat.getState();
+  const draftTools = useChat((s) => s.draft.tools);
+  const { send, edit, regenerate, switchBranch, stop, update } = useChat.getState();
+  const { data: toolList } = useTools();
   const selection = useSelection((s) => s.selection);
   const { data, isLoading } = useModels();
   useSettings(); // loaded early: leaving a temporary chat reads it
@@ -227,6 +237,23 @@ export function ChatView() {
   const current = findModel(data, selection?.endpointId, selection?.modelId);
   const path = useMemo(() => pathTo(messages, leafId), [messages, leafId]);
   const kids = useMemo(() => childrenIndex(messages), [messages]);
+  const sources = useMemo(
+    () => collectSources(path.flatMap((m) => (m.role === "assistant" ? m.rounds : []))),
+    [path],
+  );
+
+  // Tools for this chat: available app-wide, then this chat's switches over each default.
+  const switches = (chat ? chat.tools : draftTools) ?? {};
+  const composerTools = (toolList ?? [])
+    .filter((t) => t.available)
+    .map((t) => ({
+      name: t.name,
+      title: t.title,
+      description: t.description,
+      on: switches[t.name] ?? t.default_on,
+    }));
+  const toggleTools = (changes: Record<string, boolean>) =>
+    void update({ tools: { ...switches, ...changes } }).catch(() => {});
   const empty = path.length === 0;
   const isTemp = chat ? chat.temporary : temporary;
 
@@ -317,6 +344,8 @@ export function ChatView() {
       onSend={onSend}
       onStop={stop}
       autoFocus
+      tools={composerTools}
+      onToggleTools={toggleTools}
     />
   );
 
@@ -391,6 +420,7 @@ export function ChatView() {
                 <AssistantReply
                   key={m.id}
                   message={m}
+                  sources={sources}
                   branch={branchFor(m.id, m.parentId)}
                   canRegenerate={ready && !streaming && !m.id.startsWith("tmp-")}
                   onRegenerate={() => {
