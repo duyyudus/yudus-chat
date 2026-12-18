@@ -29,7 +29,7 @@ import { AssistantReply, UserBubble, type Branch } from "./Messages";
 import { ModelPicker } from "./ModelPicker";
 import { useChat, useSelection } from "./store";
 import { childrenIndex, pathTo } from "./tree";
-import { contextUsed } from "./derive";
+import { CONTEXT_WARN, contextUsed } from "./derive";
 
 const BOTTOM_SLACK = 80;
 
@@ -100,6 +100,31 @@ function RenameDialog({
         </div>
       </form>
     </Modal>
+  );
+}
+
+function ContextWarning({
+  used,
+  size,
+  onNewChat,
+}: {
+  used: number;
+  size: number;
+  onNewChat: () => void;
+}) {
+  return (
+    <div
+      role="status"
+      className="pointer-events-auto mx-auto mb-2 flex max-w-[760px] items-center gap-3 rounded-xl border border-warn/40 bg-warn/10 px-4 py-2 text-[12.5px] text-text-soft"
+    >
+      <span className="flex-1">
+        This chat is nearly full: {formatTokens(used)} of {formatTokens(size)} tokens. Replies may
+        fail or be cut short.
+      </span>
+      <button type="button" onClick={onNewChat} className="shrink-0 text-link hover:underline">
+        New chat
+      </button>
+    </div>
   );
 }
 
@@ -487,6 +512,7 @@ export function ChatView() {
                   key={m.id}
                   message={m}
                   sources={sources}
+                  contextSize={model?.context_len ?? null}
                   branch={branchFor(m.id, m.parentId)}
                   canRegenerate={ready && !streaming && !m.id.startsWith("tmp-")}
                   onRegenerate={() => {
@@ -508,6 +534,9 @@ export function ChatView() {
             >
               <ArrowDownIcon size={13} /> Jump to latest
             </button>
+          )}
+          {used !== null && model?.context_len && used >= model.context_len * CONTEXT_WARN && (
+            <ContextWarning used={used} size={model.context_len} onNewChat={() => goNewChat()} />
           )}
           <div className="pointer-events-auto">{composer}</div>
         </div>

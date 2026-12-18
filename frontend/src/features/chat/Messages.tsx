@@ -14,7 +14,7 @@ import { Markdown } from "@/components/Markdown";
 import { attachmentUrl } from "@/lib/api";
 import type { Sources } from "@/lib/citations";
 import { formatBytes } from "@/lib/files";
-import { replyText, waitLabel } from "./derive";
+import { contextNotes, replyText, waitLabel } from "./derive";
 import { useChat, type Attached, type Msg, type Round } from "./store";
 import { ToolCard } from "./ToolCards";
 
@@ -330,6 +330,8 @@ interface AssistantProps {
   onRegenerate: () => void;
   /** Search results on the conversation so far, for `[n]` citations. */
   sources?: Sources;
+  /** The model's context size, when known. */
+  contextSize?: number | null;
 }
 
 export function AssistantReply({
@@ -338,6 +340,7 @@ export function AssistantReply({
   canRegenerate,
   onRegenerate,
   sources,
+  contextSize,
 }: AssistantProps) {
   const streaming = message.status === "streaming";
   const toolRunning = message.rounds.some((r) =>
@@ -348,7 +351,7 @@ export function AssistantReply({
   const stats: string[] = [];
   if (message.usage?.tok_per_s) stats.push(`${message.usage.tok_per_s} tok/s`);
   if (message.usage?.completion_tokens) stats.push(`${message.usage.completion_tokens} tokens`);
-  if (message.finishReason === "length") stats.push("hit max tokens");
+  stats.push(...contextNotes(message, contextSize));
   if (message.status === "stopped") stats.push("stopped");
 
   return (

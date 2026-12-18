@@ -31,6 +31,57 @@ class UpstreamError(Exception):
     """The LLM server failed; the message is safe to show to the user."""
 
 
+class ContextFullError(UpstreamError):
+    """The server refused the request because the conversation doesn't fit its context."""
+
+    def __init__(self, message: str, prompt_tokens: int | None = None, n_ctx: int | None = None):
+        super().__init__(message)
+        self.prompt_tokens = prompt_tokens
+        self.n_ctx = n_ctx
+
+
+# How servers say the prompt is too long: llama.cpp (`exceed_context_size_error`), vLLM and
+# OpenAI ("maximum context length", `context_length_exceeded`), LM Studio ("context the
+# overflows", "context length of only"). Ollama cuts the prompt itself and says nothing.
+CONTEXT_FULL = re.compile(
+    r"exceed_context_size|exceeds? the available context|context_length_exceeded"
+    r"|maximum context length|context (?:the )?overflows?|context length of only"
+    r"|(?:prompt|input) is too long|too many tokens",
+    re.IGNORECASE,
+)
+
+
+def context_full_error(body: str) -> ContextFullError | None:
+    """A ContextFullError when an error body says the prompt didn't fit, else None."""
+    if not CONTEXT_FULL.search(body):
+        return None
+    prompt = n_ctx = None
+    try:
+        err = json.loads(body).get("error")
+        if isinstance(err, dict):
+            prompt, n_ctx = err.get("n_prompt_tokens"), err.get("n_ctx")
+    except (ValueError, AttributeError):
+        pass
+    if not isinstance(prompt, int) or not isinstance(n_ctx, int):
+        # vLLM: "maximum context length is 32768 tokens. However, you requested 33000 tokens"
+        m = re.search(r"context length is (\d+).*?requested (\d+)", body, re.DOTALL)
+        # LM Studio: "keep the first 34000 tokens … context length of only 32768 tokens"
+        m2 = re.search(r"first (\d+) tokens.*?context length of only (\d+)", body, re.DOTALL)
+        if m:
+            n_ctx, prompt = int(m.group(1)), int(m.group(2))
+        elif m2:
+            prompt, n_ctx = int(m2.group(1)), int(m2.group(2))
+        else:
+            prompt = n_ctx = None
+    size = f" ({prompt:,} tokens; the server allows {n_ctx:,})" if prompt and n_ctx else ""
+    return ContextFullError(
+        f"This conversation no longer fits in the model's context{size}. Start a new chat, "
+        "remove large attachments, or load the model with a larger context.",
+        prompt,
+        n_ctx,
+    )
+
+
 def error_message(body: str) -> str:
     """Best-effort message from an error response body (OpenAI, llama.cpp, FastAPI shapes)."""
     try:
@@ -97,7 +148,8 @@ class _Turn:
 
     def chunk(self, chunk: dict[str, Any]) -> list[Event]:
         if chunk.get("error"):
-            raise UpstreamError(error_message(json.dumps(chunk)))
+            raw = json.dumps(chunk)
+            raise context_full_error(raw) or UpstreamError(error_message(raw))
         if isinstance(chunk.get("usage"), dict):
             self.usage = chunk["usage"]
         if isinstance(chunk.get("timings"), dict):
@@ -275,6 +327,9 @@ async def stream_chat(
         ) as r:
             if r.status_code >= 400:
                 text = (await within(r.aread())).decode(errors="replace")
+                full = context_full_error(text)
+                if full is not None:
+                    raise full
                 raise UpstreamError(f"HTTP {r.status_code}: {error_message(text)}")
             if r.headers.get("content-type", "").startswith("application/json"):
                 # The server ignored `stream: true` and sent the whole completion at once.

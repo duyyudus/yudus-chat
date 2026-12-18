@@ -213,6 +213,8 @@ export interface MessageStats {
   context_tokens?: number;
   think_ms?: number | null;
   duration_ms?: number;
+  /** Older tool results left out of the request because the conversation didn't fit. */
+  context_trimmed?: number;
 }
 
 export type ToolCallStatus =

@@ -438,6 +438,7 @@ async def run_reply(
             "think_ms": state.think_ms,
             "duration_ms": round((time.perf_counter() - started) * 1000),
             **({"error": error} if error else {}),
+            **({"context_trimmed": state.context_trimmed} if state.context_trimmed else {}),
         }
         await store.save_message(reply)
 

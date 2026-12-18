@@ -21,6 +21,24 @@ export function contextUsed(path: Msg[]): number | null {
   return null;
 }
 
+/** Share of the context at which the composer warns that the chat is nearly full. */
+export const CONTEXT_WARN = 0.85;
+
+/** Notes for the reply's stats line about the context. `size` is the model's context. */
+export function contextNotes(m: Msg, size: number | null | undefined): string[] {
+  const notes: string[] = [];
+  if (m.finishReason === "length") {
+    const used = m.usage?.context_tokens;
+    // Stopped for length with the context (nearly) used up: it ran out of room, not max_tokens.
+    notes.push(size && used && used >= size * 0.97 ? "context full" : "hit max tokens");
+  }
+  if (m.contextTrimmed) {
+    const n = m.contextTrimmed;
+    notes.push(`${n} older tool result${n === 1 ? "" : "s"} left out to fit`);
+  }
+  return notes;
+}
+
 /** Seconds before the wait gets a label, and before it gets the hint about slow servers. */
 const WAIT_LABEL_AFTER = 3;
 const WAIT_HINT_AFTER = 20;

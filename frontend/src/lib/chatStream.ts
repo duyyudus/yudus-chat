@@ -49,6 +49,7 @@ export type ChatEvent =
   | ({ type: "usage" } & Usage)
   | { type: "done"; finish_reason: string; think_ms?: number | null }
   | { type: "error"; message: string }
+  | { type: "context_trimmed"; count: number }
   | { type: "title"; chat_id: string; title: string };
 
 const KNOWN = new Set([

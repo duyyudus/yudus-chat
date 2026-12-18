@@ -85,6 +85,8 @@ export interface Msg {
   error?: string;
   finishReason?: string;
   usage?: Usage;
+  /** Older tool results left out of the request to fit the context. */
+  contextTrimmed?: number;
   /** When reasoning started streaming (client clock), and how long it took once it ended. */
   thinkStartedAt?: number;
   thinkMs?: number;
@@ -206,6 +208,7 @@ export function fromServer(m: ServerMessage): Msg | null {
   };
   if (s.error) msg.error = s.error;
   if (s.finish_reason) msg.finishReason = s.finish_reason;
+  if (s.context_trimmed) msg.contextTrimmed = s.context_trimmed;
   if (s.think_ms != null) msg.thinkMs = s.think_ms;
   if (s.completion_tokens != null || s.tok_per_s != null) {
     msg.usage = {
@@ -492,6 +495,9 @@ export const useChat = create<ChatState>()((set, get) => {
             });
             // The title (if any) may still follow; the reply itself is over.
             if (controller === ctrl) set({ streaming: false });
+            break;
+          case "context_trimmed":
+            if (replyId) patchMsg(chatId, replyId, () => ({ contextTrimmed: ev.count }));
             break;
           case "error":
             finish({ status: "error", error: ev.message });

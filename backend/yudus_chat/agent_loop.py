@@ -28,7 +28,7 @@ from typing import Any
 import httpx
 
 from .endpoint_store import Endpoint
-from .llm.client import UpstreamError, stream_chat
+from .llm.client import ContextFullError, UpstreamError, stream_chat
 from .tools.registry import ArgumentError, CallRunner, Tool, ToolContext, parse_arguments
 
 DEFAULT_MAX_ROUNDS = 8
@@ -63,6 +63,8 @@ class ReplyState:
         self.think_ms: int | None = None
         self.completion_tokens = 0
         self.usage: dict[str, Any] = {}
+        # Tool results left out of the request because the conversation didn't fit.
+        self.context_trimmed = 0
 
     def add(self, event: str, text: str) -> None:
         if event == "reasoning_delta":
@@ -202,6 +204,35 @@ def round_messages(
     return out
 
 
+TRIMMED_RESULT = "[Result left out to fit the model's context. Call the tool again if needed.]"
+
+
+def trim_tool_results(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """Replace older tool results with a short note; returns the new list and how many.
+
+    The results at the very end (the round the model is answering now) are kept: the model
+    needs them. Short results aren't worth it and stay too.
+    """
+    keep_from = len(messages)
+    while keep_from > 0 and messages[keep_from - 1].get("role") == "tool":
+        keep_from -= 1
+    out: list[dict[str, Any]] = []
+    count = 0
+    for i, m in enumerate(messages):
+        content = m.get("content")
+        if (
+            i < keep_from
+            and m.get("role") == "tool"
+            and isinstance(content, str)
+            and len(content) > 2 * len(TRIMMED_RESULT)
+        ):
+            out.append({**m, "content": TRIMMED_RESULT})
+            count += 1
+        else:
+            out.append(m)
+    return out, count
+
+
 def display_arguments(raw: Any) -> Any:
     try:
         return parse_arguments(raw)
@@ -270,13 +301,16 @@ async def run_loop(
     base_messages = list(body["messages"])
     finish_reason = "stop"
     round_no = 0
+    trim = False  # set once the server said the conversation doesn't fit
     while True:
         last = round_no >= max_rounds
-        request = {
-            **body,
-            "messages": base_messages
-            + round_messages([r.to_json() for r in state.rounds], reasoning=True),
-        }
+        messages = base_messages + round_messages(
+            [r.to_json() for r in state.rounds], reasoning=True
+        )
+        trimmed = 0
+        if trim:
+            messages, trimmed = trim_tool_results(messages)
+        request = {**body, "messages": messages}
         if tools:
             request["tools"] = [t.spec() for t in tools]
             if last:
@@ -291,6 +325,10 @@ async def run_loop(
                 text_tools=text_tools and bool(tools),
                 **stream_timeouts(timeouts),
             ):
+                if not streamed and trimmed > state.context_trimmed:
+                    # The shorter request went through: say what was left out.
+                    state.context_trimmed = trimmed
+                    await emit("context_trimmed", {"count": trimmed})
                 streamed = True
                 if event in ("reasoning_delta", "content_delta"):
                     state.add(event, data["text"])
@@ -301,6 +339,12 @@ async def run_loop(
                     await emit("usage", state.add_usage(data))
                 elif event == "done":
                     finish_reason = data.get("finish_reason") or "stop"
+        except ContextFullError:
+            # Old tool results (web pages, mostly) are the usual bulk: try once without them.
+            if streamed or trim or not trim_tool_results(messages)[1]:
+                raise
+            trim = True
+            continue
         except UpstreamError as exc:
             droppable = [k for k in retry_without or [] if k in body]
             if streamed or not droppable or not str(exc).startswith(("HTTP 400", "HTTP 422")):
