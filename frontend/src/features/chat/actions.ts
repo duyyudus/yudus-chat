@@ -12,6 +12,7 @@ import {
   type Settings,
   updateChat,
 } from "@/lib/api";
+import { saveText } from "@/lib/desktop";
 import { chatsKey, queryClient } from "@/lib/queryClient";
 import { pathTo } from "./tree";
 import { fromServer, useChat, type Msg } from "./store";
@@ -149,12 +150,5 @@ export async function exportMarkdown(chatId: string) {
     (m) => m.content.trim() || m.attachments.length > 0,
   );
   const md = chatToMarkdown(full.title, path);
-  const url = URL.createObjectURL(new Blob([md], { type: "text/markdown;charset=utf-8" }));
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = safeFilename(full.title);
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  await saveText(safeFilename(full.title), md, "text/markdown");
 }

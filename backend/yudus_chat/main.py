@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import logging
+import sys
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -109,7 +113,28 @@ def _mount_spa(app: FastAPI, static_dir: Path) -> None:
         return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
 
-def cli(argv: list[str] | None = None) -> None:
+def _default_data_dir() -> Path:
+    return Path(user_data_dir("yudus-chat", appauthor=False))
+
+
+def _ensure_streams(log_dir: Path) -> None:
+    """A windowed build (no console) has no stdout/stderr; send them to a log file."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    log_dir.mkdir(parents=True, exist_ok=True)
+    path = log_dir / "yudus-chat.log"
+    with contextlib.suppress(OSError):
+        if path.stat().st_size > 1_000_000:
+            path.replace(path.with_suffix(".log.old"))
+    stream = open(path, "a", encoding="utf-8", buffering=1)  # noqa: SIM115 (lives with the app)
+    sys.stdout = sys.stdout or stream
+    sys.stderr = sys.stderr or stream
+
+
+def cli(argv: list[str] | None = None, *, default_app: bool = False) -> None:
+    """`yudus-chat` command. `default_app` makes the desktop window the default (`--browser`
+    then picks browser mode), for the windowed build."""
+    _ensure_streams(_default_data_dir())
     parser = argparse.ArgumentParser(prog="yudus-chat", description=__doc__)
     parser.add_argument(
         "--host", default=DEFAULT_HOST, help=f"bind address (default {DEFAULT_HOST})"
@@ -120,22 +145,49 @@ def cli(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--data-dir",
         type=Path,
-        default=Path(user_data_dir("yudus-chat", appauthor=False)),
+        default=_default_data_dir(),
         help="where chats and settings are stored",
     )
-    parser.add_argument(
-        "--app", action="store_true", help="open in a desktop window (not yet available)"
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--app", action="store_true", default=default_app, help="open in a desktop window"
     )
+    mode.add_argument(
+        "--browser", action="store_false", dest="app", help="serve for a browser tab (default)"
+    )
+    parser.add_argument(
+        "--open", action="store_true", help="browser mode: open the app in the default browser"
+    )
+    parser.add_argument("--debug", action="store_true", help="desktop window: allow DevTools")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     args = parser.parse_args(argv)
 
-    if args.app:
-        parser.error("--app (desktop window) arrives in milestone M6; run without it for now")
-
     args.data_dir.mkdir(parents=True, exist_ok=True)
-    app = create_app(data_dir=args.data_dir)
+    logging.basicConfig(format="%(levelname)s %(name)s: %(message)s")
+    logging.getLogger("yudus_chat").setLevel(logging.INFO)
     if not (STATIC_DIR / "index.html").is_file():
         print("Frontend not built: only the API is served. Run `npm run build` in frontend/.")
-    print(f"Yudus Chat running at http://{args.host}:{args.port}")
+
+    if args.app:
+        from . import desktop
+
+        desktop.run(
+            lambda: create_app(data_dir=args.data_dir),
+            args.host,
+            args.port,
+            args.data_dir,
+            debug=args.debug,
+        )
+        return
+
+    app = create_app(data_dir=args.data_dir)
+    url = f"http://{args.host}:{args.port}"
+    print(f"Yudus Chat running at {url}", flush=True)
+    if args.open:
+        import webbrowser
+
+        host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
+        threading.Timer(1.0, webbrowser.open, [f"http://{host}:{args.port}"]).start()
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
 
 

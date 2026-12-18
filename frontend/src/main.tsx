@@ -6,7 +6,10 @@ import "@fontsource-variable/source-serif-4/wght-italic.css";
 import "@fontsource-variable/jetbrains-mono";
 import "./app/appearance";
 import { App } from "./app/App";
+import { keepExternalLinksOut } from "./lib/desktop";
 import "./styles/index.css";
+
+keepExternalLinksOut();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

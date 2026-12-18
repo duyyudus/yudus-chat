@@ -1,0 +1,307 @@
+"""Desktop shell: the same app in a native window (pywebview, Edge WebView2 on Windows).
+
+The backend runs in a thread of this process and the window loads it over HTTP, exactly like
+a browser tab would. The only thing the window adds is `DesktopApi`, used for save dialogs.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import socket
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+import uvicorn
+
+from . import __version__
+
+log = logging.getLogger("yudus_chat.desktop")
+
+TITLE = "Yudus Chat"
+DEFAULT_SIZE = (1280, 840)
+MIN_SIZE = (720, 520)
+BACKGROUND = "#262624"  # theme `bg`, so the window doesn't flash white before the first paint
+STATE_FILE = "window.json"
+
+
+# --- window state -------------------------------------------------------------------------
+
+
+def load_window_state(data_dir: Path, screens: list[Any] | None = None) -> dict[str, Any]:
+    """Saved size, position and maximized flag; a position off every screen is dropped."""
+    try:
+        raw = json.loads((data_dir / STATE_FILE).read_text("utf-8"))
+    except (OSError, ValueError):
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+
+    def num(key: str) -> int | None:
+        v = raw.get(key)
+        return int(v) if isinstance(v, int | float) and not isinstance(v, bool) else None
+
+    width, height = num("width"), num("height")
+    state: dict[str, Any] = {
+        "width": max(width, MIN_SIZE[0]) if width else DEFAULT_SIZE[0],
+        "height": max(height, MIN_SIZE[1]) if height else DEFAULT_SIZE[1],
+        "x": num("x"),
+        "y": num("y"),
+        "maximized": raw.get("maximized") is True,
+    }
+    if state["x"] is None or state["y"] is None or not _on_screen(state, screens):
+        state["x"] = state["y"] = None
+    return state
+
+
+def _on_screen(state: dict[str, Any], screens: list[Any] | None) -> bool:
+    """True if the window's title bar would be at least partly visible on some screen."""
+    if not screens:
+        return True  # nothing to check against: trust the saved position
+    x, y, w = state["x"], state["y"], state["width"]
+    for s in screens:
+        sx, sy = getattr(s, "x", 0), getattr(s, "y", 0)
+        if x + w > sx + 100 and x < sx + s.width - 100 and sy <= y < sy + s.height - 40:
+            return True
+    return False
+
+
+def save_window_state(data_dir: Path, state: dict[str, Any]) -> None:
+    try:
+        (data_dir / STATE_FILE).write_text(json.dumps(state), "utf-8")
+    except OSError as exc:
+        log.warning("Couldn't save the window state: %s", exc)
+
+
+class WindowTracker:
+    """Follows the window's normal (not maximized or minimized) bounds while it is open."""
+
+    def __init__(self, state: dict[str, Any]) -> None:
+        self.state = dict(state)
+        self.maximized = bool(state.get("maximized"))
+        self.minimized = False
+
+    def attach(self, window: Any) -> None:
+        ev = window.events
+        ev.resized += lambda width, height: self._bounds(window, size=(width, height))
+        ev.moved += lambda x, y: self._bounds(window, pos=(x, y))
+        ev.maximized += self._on_maximized
+        ev.minimized += self._on_minimized
+        ev.restored += self._on_restored
+
+    def _on_maximized(self) -> None:
+        self.maximized, self.minimized = True, False
+
+    def _on_minimized(self) -> None:
+        self.minimized = True
+
+    def _on_restored(self) -> None:
+        # Restoring from minimized keeps the maximized flag; from maximized it clears it.
+        if self.minimized:
+            self.minimized = False
+        else:
+            self.maximized = False
+
+    def _bounds(
+        self, window: Any, size: tuple[int, int] | None = None, pos: tuple[int, int] | None = None
+    ) -> None:
+        if self.maximized or self.minimized:
+            return
+        # The event payloads are physical pixels on some platforms; the properties are the
+        # logical values `create_window` takes, so read those.
+        with contextlib.suppress(Exception):
+            if size is not None:
+                self.state["width"], self.state["height"] = window.width, window.height
+            if pos is not None:
+                x, y = window.x, window.y
+                if x > -10000 and y > -10000:  # Windows parks minimized windows at -32000
+                    self.state["x"], self.state["y"] = x, y
+
+    def capture(self, window: Any) -> None:
+        self._bounds(window, size=(0, 0), pos=(0, 0))
+
+    def snapshot(self) -> dict[str, Any]:
+        return {**self.state, "maximized": self.maximized}
+
+
+# --- the bridge -------------------------------------------------------------------------------
+
+
+class DesktopApi:
+    """Exposed to the page as `window.pywebview.api`. Only save dialogs go through here:
+    everything else stays on HTTP so browser mode is the same app."""
+
+    def __init__(self, base_url: str) -> None:
+        self._base_url = base_url
+        self._window: Any = None
+
+    def version(self) -> str:
+        return __version__
+
+    def save_text(self, filename: str, text: str) -> str | None:
+        """Ask where to save `text`; returns the path, or None if cancelled."""
+        path = self._ask_path(filename)
+        if path is None:
+            return None
+        Path(path).write_text(text, "utf-8", newline="")
+        return path
+
+    def save_url(self, filename: str, url_path: str) -> str | None:
+        """Ask where to save, then download one of this app's own `/api/` URLs there."""
+        if not isinstance(url_path, str) or not url_path.startswith("/api/") or ".." in url_path:
+            raise ValueError("Only this app's /api/ URLs can be saved")
+        path = self._ask_path(filename)
+        if path is None:
+            return None
+        tmp = Path(path + ".part")
+        try:
+            with (
+                httpx.stream("GET", self._base_url + url_path, timeout=300) as res,
+                tmp.open("wb") as f,
+            ):
+                res.raise_for_status()
+                for chunk in res.iter_bytes():
+                    f.write(chunk)
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return path
+
+    def _ask_path(self, filename: str) -> str | None:
+        import webview
+
+        name = Path(str(filename or "download")).name or "download"
+        ext = Path(name).suffix.lstrip(".")
+        types = (f"{ext.upper()} files (*.{ext})", "All files (*.*)") if ext else ()
+        result = self._window.create_file_dialog(
+            webview.FileDialog.SAVE, save_filename=name, file_types=types
+        )
+        if not result:
+            return None
+        return result if isinstance(result, str) else result[0]
+
+
+# --- server ------------------------------------------------------------------------------------
+
+
+def _is_yudus(base_url: str) -> bool:
+    try:
+        res = httpx.get(base_url + "/api/health", timeout=1.5)
+        return res.status_code == 200 and res.json().get("status") == "ok"
+    except (httpx.HTTPError, ValueError):
+        return False
+
+
+def _bind(host: str, port: int) -> socket.socket | None:
+    sock = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET)
+    try:
+        sock.bind((host, port))
+    except OSError:
+        sock.close()
+        return None
+    sock.set_inheritable(True)
+    return sock
+
+
+def _browser_host(host: str) -> str:
+    return "127.0.0.1" if host in ("", "0.0.0.0", "::") else host
+
+
+def start_server(app: Any, host: str, port: int) -> tuple[uvicorn.Server, threading.Thread, str]:
+    """Run the backend in a thread. Takes `port` when free, else any free port."""
+    sock = _bind(host, port) or _bind(host, 0)
+    if sock is None:
+        raise SystemExit(f"Couldn't listen on {host}")
+    actual = sock.getsockname()[1]
+    if actual != port:
+        log.warning("Port %s is busy; using %s", port, actual)
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+    thread = threading.Thread(
+        target=server.run, kwargs={"sockets": [sock]}, name="yudus-server", daemon=True
+    )
+    thread.start()
+    deadline = time.monotonic() + 30
+    while not server.started:
+        if not thread.is_alive():
+            raise SystemExit("The backend failed to start; see the log")
+        if time.monotonic() > deadline:
+            raise SystemExit("The backend took too long to start")
+        time.sleep(0.05)
+    return server, thread, f"http://{_browser_host(host)}:{actual}"
+
+
+# --- entry point -------------------------------------------------------------------------------
+
+
+def run(app_factory: Any, host: str, port: int, data_dir: Path, debug: bool = False) -> None:
+    """Open the window. If this port already serves Yudus Chat (another copy, or browser mode),
+    the window uses that server instead of starting a second one on the same data."""
+    try:
+        import webview
+    except ImportError as exc:  # e.g. Linux without GTK/Qt bindings
+        raise SystemExit(f"The desktop window needs pywebview: {exc}") from exc
+
+    existing = f"http://{_browser_host(host)}:{port}"
+    server = thread = None
+    if _is_yudus(existing):
+        log.info("Using the Yudus Chat already running at %s", existing)
+        base_url = existing
+    else:
+        server, thread, base_url = start_server(app_factory(), host, port)
+
+    try:
+        screens = list(webview.screens)
+    except Exception:
+        screens = []
+    state = load_window_state(data_dir, screens)
+    tracker = WindowTracker(state)
+    api = DesktopApi(base_url)
+
+    # target=_blank links open in the system browser; other downloads get a save dialog.
+    webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
+    webview.settings["ALLOW_DOWNLOADS"] = True
+
+    window = webview.create_window(
+        TITLE,
+        base_url,
+        js_api=api,
+        width=state["width"],
+        height=state["height"],
+        x=state["x"],
+        y=state["y"],
+        maximized=state["maximized"],
+        min_size=MIN_SIZE,
+        background_color=BACKGROUND,
+        text_select=True,
+        zoomable=True,
+    )
+    api._window = window
+    tracker.attach(window)
+
+    def on_closing() -> None:
+        tracker.capture(window)  # a window that was never moved sent no `moved` event
+        save_window_state(data_dir, tracker.snapshot())
+
+    window.events.closing += on_closing
+
+    icon = _icon_path()
+    try:
+        webview.start(
+            private_mode=False,  # keep localStorage (theme, font, drafts) between runs
+            storage_path=str(data_dir / "webview"),
+            debug=debug,
+            icon=str(icon) if icon else None,
+        )
+    finally:
+        if server is not None and thread is not None:
+            server.should_exit = True
+            thread.join(timeout=15)  # lets the lifespan close the DB and stop MCP servers
+
+
+def _icon_path() -> Path | None:
+    p = Path(__file__).parent / "icon.ico"  # also right in a PyInstaller build
+    return p if p.is_file() else None

@@ -26,6 +26,7 @@ import {
   type ImportReport,
   type ScanResult,
 } from "@/lib/api";
+import { saveUrl } from "@/lib/desktop";
 import { chatsKey } from "@/lib/queryClient";
 import { modelsKey, useModels } from "@/lib/models";
 import { StatusDot } from "@/features/chat/ModelPicker";
@@ -926,15 +927,8 @@ function BackupRows() {
     setBusy("export");
     setErr(null);
     try {
-      const blob = await exportBackup();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `yudus-chat-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      document.body.append(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const name = `yudus-chat-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      await saveUrl(name, "/api/export", exportBackup);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {

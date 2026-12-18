@@ -14,12 +14,16 @@ dependencies = [
     "ddgs>=9.16",
     "trafilatura>=2.0",
     "mcp>=2.3",
+    "pywebview>=6",
 ]
 
 [project.scripts]
 yudus-chat = "yudus_chat.main:cli"
 
 [dependency-groups]
+build = [
+    "pyinstaller>=6",
+]
 dev = [
     "httpx2>=2.18.1",
     "pytest>=8.3",

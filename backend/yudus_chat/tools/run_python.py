@@ -86,10 +86,29 @@ def env_python(venv: Path) -> Path:
     return venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
 
 
-def _base_python() -> str:
-    """The interpreter to build the venv from: the one the app runs on, outside any venv."""
-    base = getattr(sys, "_base_executable", None) or sys.executable
-    return base if Path(base).exists() else sys.executable
+def _base_python() -> str | None:
+    """The interpreter to build the venv from: the one the app runs on, outside any venv.
+
+    A packaged build (PyInstaller) has no interpreter of its own, so look for one installed on
+    the computer; None if there is none (uv can still make the venv, downloading Python).
+    """
+    if not getattr(sys, "frozen", False):
+        base = getattr(sys, "_base_executable", None) or sys.executable
+        return base if Path(base).exists() else sys.executable
+    return _system_python()
+
+
+def _system_python() -> str | None:
+    for cmd in (["py", "-3"], ["python3"], ["python"]):
+        exe = shutil.which(cmd[0])
+        # The WindowsApps "python" is a stub that opens the Microsoft Store.
+        if not exe or "WindowsApps" in exe:
+            continue
+        ok, out = _run([exe, *cmd[1:], "-c", "import sys; print(sys.executable)"], 20)
+        lines = out.splitlines()
+        if ok and lines and Path(lines[-1].strip()).is_file():
+            return lines[-1].strip()
+    return None
 
 
 def _run(cmd: list[str], timeout: float) -> tuple[bool, str]:
@@ -111,12 +130,16 @@ def _run(cmd: list[str], timeout: float) -> tuple[bool, str]:
 
 def create_env(venv: Path) -> tuple[bool, str]:
     """Make the venv. Uses uv when it is on PATH (fast), else the venv module."""
+    base = _base_python()
     uv = shutil.which("uv")
     if uv:
-        ok, log = _run([uv, "venv", "--python", _base_python(), str(venv)], 300)
+        pick = ["--python", base] if base else []
+        ok, log = _run([uv, "venv", *pick, str(venv)], 300)
         if ok:
             return ok, log
-    return _run([_base_python(), "-m", "venv", str(venv)], 300)
+    if base is None:
+        return False, "run_python needs Python 3 or uv installed on this computer."
+    return _run([base, "-m", "venv", str(venv)], 300)
 
 
 def install_packages(venv: Path, packages: list[str]) -> tuple[bool, str]:

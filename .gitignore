@@ -227,3 +227,6 @@ node_modules/
 frontend/dist/
 backend/yudus_chat/static/
 *.tsbuildinfo
+
+# Packaging (build.bat): the spec is source here, not a generated file
+!packaging/*.spec

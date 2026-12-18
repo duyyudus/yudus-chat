@@ -16,6 +16,27 @@ uv run yudus-chat            # http://127.0.0.1:8765
 
 `npm run build` writes the SPA into `backend/yudus_chat/static/`, which the backend serves.
 
+Desktop window instead of a browser tab (pywebview; Edge WebView2 on Windows):
+
+```sh
+uv run yudus-chat --app
+```
+
+Other options: `--open` (open the browser), `--port`, `--data-dir`, `--host`; `--help` lists them.
+
+## Windows app
+
+```bat
+build.bat
+```
+
+builds everything into `dist\Yudus Chat\` (PyInstaller, about 110 MB). Nothing is installed: run it from there, or move the folder anywhere.
+
+- `yudus-chat.exe` is the standalone desktop app (its own window); `yudus-chat-browser.exe` serves the app for a browser tab and prints its URL (`--open` opens it, `--help` lists options).
+- Chats and settings live in `%LOCALAPPDATA%\yudus-chat`, apart from the app folder, so rebuilding or moving it keeps them.
+- The window app writes its log to `%LOCALAPPDATA%\yudus-chat\yudus-chat.log`.
+- `run_python` in the built app needs Python 3 or uv installed on the computer (it builds its own venv from one).
+
 ## Develop
 
 Two terminals:

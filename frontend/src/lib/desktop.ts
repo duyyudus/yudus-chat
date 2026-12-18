@@ -1,0 +1,82 @@
+/**
+ * The desktop window (pywebview) adds `window.pywebview.api`, used only for save dialogs.
+ * Everything else goes over HTTP, so a browser tab runs the same code without it.
+ */
+
+interface DesktopApi {
+  save_text(filename: string, text: string): Promise<string | null>;
+  save_url(filename: string, urlPath: string): Promise<string | null>;
+}
+
+declare global {
+  interface Window {
+    pywebview?: { api?: Partial<DesktopApi> };
+  }
+}
+
+function desktopApi(): DesktopApi | null {
+  const api = window.pywebview?.api;
+  return api?.save_text && api.save_url ? (api as DesktopApi) : null;
+}
+
+export const isDesktop = () => desktopApi() !== null;
+
+function downloadBlob(filename: string, blob: Blob) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Save text as a file: a save dialog in the desktop window, a download in a browser. */
+export async function saveText(filename: string, text: string, mime = "text/plain") {
+  const api = desktopApi();
+  if (api) {
+    await api.save_text(filename, text);
+    return;
+  }
+  downloadBlob(filename, new Blob([text], { type: `${mime};charset=utf-8` }));
+}
+
+/**
+ * Save one of the app's own `/api/` URLs as a file. In the desktop window the backend writes
+ * it straight to the chosen path, so large backups don't pass through the page.
+ */
+export async function saveUrl(filename: string, urlPath: string, fetchBlob: () => Promise<Blob>) {
+  const api = desktopApi();
+  if (api) {
+    await api.save_url(filename, urlPath);
+    return;
+  }
+  downloadBlob(filename, await fetchBlob());
+}
+
+/**
+ * Links to other sites open in a new tab (the system browser, in the desktop window), so a
+ * stray link never replaces the app. Most links already say `target="_blank"`; this catches
+ * the rest.
+ */
+export function keepExternalLinksOut(doc: Document = document) {
+  doc.addEventListener(
+    "click",
+    (e) => {
+      if (e.defaultPrevented || e.button !== 0) return;
+      const a = (e.target as Element | null)?.closest?.("a[href]");
+      if (!(a instanceof HTMLAnchorElement) || a.target || a.hasAttribute("download")) return;
+      let url: URL;
+      try {
+        url = new URL(a.href, doc.baseURI);
+      } catch {
+        return;
+      }
+      if (!/^https?:$/.test(url.protocol) || url.origin === window.location.origin) return;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+    },
+    true,
+  );
+}

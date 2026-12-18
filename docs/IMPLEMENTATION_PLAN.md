@@ -7,7 +7,7 @@ UI mockup: screenshots and source in [`mockup/`](mockup/README.md) (three screen
 ### Decisions so far (2026-12-18)
 - **Python backend**: confirmed.
 - **React frontend**: confirmed over plain JavaScript, for streaming Markdown (`streamdown`), the amount of UI state, and no runtime cost (Node only at build time). The frontend talks to the backend over HTTP/SSE only, never through pywebview's JS bridge, so browser mode keeps working.
-- **Desktop shell**: pywebview is the leading candidate (not final). The same app also runs in a normal browser tab. See §2.1.
+- **Desktop shell**: pywebview, done in M6. The same app also runs in a normal browser tab. See §2.1.
 - **Reply font**: serif for replies, sans for the interface, as claude.ai does. It's a setting (serif / sans). See §8.
 - **Tools**: web search and page reading are required. A Python code tool and MCP support are included because each is about a day of work on top of the tool loop (§7.3, §7.4).
 
@@ -67,7 +67,7 @@ Browser (React SPA)  ──HTTP/SSE──▶  Python backend (FastAPI)  ──HT
 | Markdown | **streamdown** (streaming-safe Markdown; includes Shiki highlighting and KaTeX) | Same renderer Unsloth uses; handles half-finished code fences while streaming |
 | State | **zustand** + TanStack Query for server data | Small, no boilerplate |
 | Packaging | **uv**; the backend serves the built SPA | One command: `uvx yudus-chat` or `uv run yudus-chat` |
-| Desktop shell (candidate) | **pywebview** (6.x) | Native window without Electron; uses Edge WebView2 on Windows |
+| Desktop shell | **pywebview** (6.x) | Native window without Electron; uses Edge WebView2 on Windows |
 | MCP | official **`mcp`** Python SDK (2.x) | `stdio_client` and `streamable_http_client` are built in |
 
 Deliberately not used: `assistant-ui` (powerful, but it pulls in far more than needed), LangChain or any agent framework, an ORM.
@@ -93,7 +93,7 @@ def run(port: int = 0):
 - Entry points: `yudus-chat` (browser mode, prints the URL) and `yudus-chat --app` (pywebview window). Develop in browser mode, with Vite's hot reload.
 - On Windows pywebview uses the Edge WebView2 runtime, which ships with Windows 10/11. No Chromium is bundled, so the app stays small.
 - Things that need care in the window (not in a browser): file save dialogs for export (use `window.create_file_dialog` through a small `js_api`), opening links in the system browser instead of inside the window, and remembering window size.
-- Optional later: a single-file build with PyInstaller. Keep it out of scope until the app is stable.
+- Windows build: a PyInstaller one-folder app in `dist/Yudus Chat`, made by `build.bat` (M6). No installer: it runs from that folder.
 - If pywebview is dropped, nothing else changes: browser mode is the same app.
 
 ### Repo layout
@@ -101,6 +101,8 @@ def run(port: int = 0):
 ```
 yudus-chat/
 ├─ pyproject.toml                # uv project; entry point `yudus-chat`
+├─ build.bat                     # Windows build: frontend, then PyInstaller into dist/
+├─ packaging/                    # PyInstaller spec + entry, make_icon.py
 ├─ backend/yudus_chat/
 │  ├─ main.py                    # FastAPI app, static SPA mount, CLI (host/port/data-dir/--app)
 │  ├─ desktop.py                 # pywebview shell
@@ -437,7 +439,17 @@ M5 is done (2026-12-18), tested against llama.cpp serving Qwen4-35B-A3B (image a
 - Tests: pytest 123 (`tests/test_m5.py`: probes for each server, generic kind, scan, overrides API and cascade, think fields and retry, params layering and `extra_body`, attachments through the API incl. no-vision note, rejected types, temporary → keep, context tokens, export → import into a fresh app and again); Vitest 38 (uploads then ids, edit keeps files, think in params, context used, file helpers, Markdown export).
 - Not tried live: LM Studio, Ollama and vLLM (their probes are tested against recorded response shapes only), and the Ollama / gpt-oss think fields.
 
-Next: M6.
+M6 is done (2026-12-18). What it delivered:
+- **Desktop window** (`desktop.py`, `yudus-chat --app`): the backend runs in a thread of the same process on a socket bound before the window opens (the given port when free, else any free port); the window loads it over HTTP like a tab. If the port already answers `/api/health` as Yudus Chat (browser mode, or a second launch), the window uses that server instead of starting another on the same data. Closing the window stops the server and waits for its lifespan (DB, MCP servers). WebView2 data is kept in `<data dir>/webview` (`private_mode=False`), so localStorage (theme, font, drafts) survives restarts. `--debug` enables DevTools.
+- **External links** open in the system browser (`OPEN_EXTERNAL_LINKS_IN_BROWSER` for `target="_blank"`); a capture-phase click handler gives any other off-origin link `target="_blank"`, so the app is never replaced (also in browser mode).
+- **Save dialogs**: the page talks to the window only for these, through `window.pywebview.api` (`frontend/src/lib/desktop.ts`): `save_text` (Markdown export) and `save_url` (backup: the backend streams `/api/export` straight to the chosen file, so a big backup doesn't pass through the page; only `/api/` paths are accepted). In a browser the same helpers download as before. Other downloads get pywebview's save dialog (`ALLOW_DOWNLOADS`).
+- **Window state**: size, position and maximized in `<data dir>/window.json`, saved on close; bounds are tracked only while the window is in its normal state, so un-maximizing goes back to the right size; a position that is off every screen is dropped (centered instead).
+- **CLI**: `--app` / `--browser`, `--open` (browser mode opens the default browser), `--debug`, `--version`. A process with no console (the windowed build) sends stdout/stderr to `<default data dir>/yudus-chat.log` (rotated at 1 MB).
+- **Windows build** (`build.bat`, `packaging/`): `npm ci` + `npm run build`, then PyInstaller (`packaging/yudus-chat.spec`) makes `dist/Yudus Chat/` with two executables sharing one `_internal` folder: `yudus-chat.exe` (windowed: the standalone desktop app) and `yudus-chat-browser.exe` (console: serves the app for a browser tab, the usual command line). ~110 MB. No installer: the folder runs where it is and can be moved; data stays in the user data dir. App icon: `backend/yudus_chat/icon.ico`, drawn from the favicon by `packaging/make_icon.py`.
+- `run_python` in the packaged app: the exe is not a Python, so the venv is made from an installed Python (`py -3`, `python3`, `python`, skipping the WindowsApps Store stub) or by uv; with neither, the tool says so.
+- Tests: pytest 138 (`tests/test_desktop.py`: window state load/save/off-screen/garbage, maximize tracking, save dialogs incl. cancel and path checks, `/api/export` saved through a real server thread, busy-port fallback, CLI modes, log redirection, run_python without Python); Vitest 40 (desktop bridge vs browser download).
+- Tried: the PyInstaller build serving the SPA and API, a tool reply through a fake model server (`fetch_page` with trafilatura works in the build), the window opening and closing cleanly with `window.json` written. Not tried: the save dialog by hand.
+- Known: ddgs 9.16.1 disables its `google` engine ("backends do not exist or are disabled"), so tier 2 runs as yahoo + startpage; both tiers returned no results on the day of testing, in dev and in the build alike.
 
 | # | Milestone | Contents | Size | Status |
 |---|---|---|---|---|
@@ -447,7 +459,7 @@ Next: M6.
 | M3 | Tools + web search | Tool registry, agent loop, `web_search` (ddgs tiers), `fetch_page` (SSRF guard, trafilatura, paging), tool cards, citations, composer toggles, arg aliasing, text tool-call fallback | 2–3 days | ✅ Done (2026-12-18) |
 | M4 | More tools | Approval flow, `run_python`, MCP client and its Settings screen | 2 days | ✅ Done (2026-12-18) |
 | M5 | Polish | Reasoning blocks + think control, server-specific detection (llama.cpp/LM Studio/Ollama), overrides, context meter, image and text attachments, endpoint scan, export/import, light theme, font setting, keyboard shortcuts | 2–3 days | ✅ Done (2026-12-18) |
-| M6 | Desktop app | pywebview window (`--app`), external links, save dialogs, window state; optional PyInstaller build | 1 day | Not started |
+| M6 | Desktop app | pywebview window (`--app`), external links, save dialogs, window state; PyInstaller build via `build.bat` | 1 day | ✅ Done (2026-12-18) |
 
 ---
 
@@ -474,5 +486,5 @@ Next: M6.
 
 ## 12. Still open
 
-1. pywebview or browser-only: decide after M3, once the app is usable in a browser tab. Nothing before M6 depends on it.
+1. ~~pywebview or browser-only~~: decided in M6: both. `--app` opens the pywebview window; browser mode is unchanged.
 2. ~~Python packages for `run_python`~~: decided in M4: standard library only by default; Settings › Tools installs extras (e.g. `numpy pandas sympy`) into its venv.
