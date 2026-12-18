@@ -5,6 +5,9 @@
 @source "../../node_modules/@streamdown/code/dist/*.js";
 @source "../../node_modules/@streamdown/math/dist/*.js";
 
+/* streamdown's code blocks pick their Shiki colours with `dark:`. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
 /* Theme tokens from docs/IMPLEMENTATION_PLAN.md §8. Dark is the default. */
 @theme {
   --color-bg: #262624;
@@ -18,15 +21,38 @@
   --color-text-muted: #a8a69c;
   --color-text-faint: #8c8a80;
   --color-accent: #d97757;
+  /* Text on accent-tinted pills. */
+  --color-accent-soft: #f2c2ac;
   --color-link: #e8a386;
   --color-online: #8fbf7a;
   --color-warn: #d9a54a;
   --color-danger: #d9534f;
 
-  /* Fonts get bundled in M5; until then fall back to system faces. */
-  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
-  --font-serif: "Source Serif 4", ui-serif, Georgia, serif;
-  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", monospace;
+  /* Bundled (src/main.tsx imports them), so the app looks the same offline. */
+  --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Source Serif 4 Variable", "Source Serif 4", ui-serif, Georgia, serif;
+  --font-mono:
+    "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "Cascadia Code", monospace;
+}
+
+/* Light theme: the same roles on an ivory base. */
+:root[data-theme="light"] {
+  --color-bg: #faf9f5;
+  --color-sidebar: #f3f1ea;
+  --color-surface: #ffffff;
+  --color-surface-2: #ebe8df;
+  --color-card: #f6f4ee;
+  --color-border: #dad7cd;
+  --color-text: #141413;
+  --color-text-soft: #3d3d3a;
+  --color-text-muted: #5e5d58;
+  --color-text-faint: #83827c;
+  --color-accent: #c96442;
+  --color-accent-soft: #a4482a;
+  --color-link: #b4532f;
+  --color-online: #4f8a3c;
+  --color-warn: #b7832b;
+  --color-danger: #c0392b;
 }
 
 /* shadcn-style variables that streamdown's code blocks and tables read. */
@@ -43,7 +69,16 @@
   --primary-foreground: var(--color-bg);
   --sidebar: var(--color-sidebar);
   --radius: 0.75rem;
+  --reply-size: 16.5px;
+  --reply-font: var(--font-serif);
   color-scheme: dark;
+}
+:root[data-reply-font="sans"] {
+  --reply-font: var(--font-sans);
+}
+/* The user bubble sits on the page in light mode: tint it instead of white. */
+:root[data-theme="light"] .user-bubble {
+  background: #f0eee6;
 }
 
 html,
@@ -66,10 +101,10 @@ button:disabled {
   cursor: default;
 }
 
-/* Replies: serif body text, as in the mockup. */
+/* Replies: serif body text, as in the mockup (Settings › Appearance can switch to sans). */
 .reply {
-  font-family: var(--font-serif);
-  font-size: 16.5px;
+  font-family: var(--reply-font);
+  font-size: var(--reply-size);
   line-height: 1.7;
   overflow-wrap: anywhere;
 }

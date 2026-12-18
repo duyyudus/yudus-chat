@@ -444,7 +444,7 @@ async def test_migration_adds_m4_tables() -> None:
     db = await dbmod.connect(None)
     async with db.execute("PRAGMA user_version") as cur:
         row = await cur.fetchone()
-    assert row is not None and row[0] == len(dbmod.MIGRATIONS) == 3
+    assert row is not None and row[0] == len(dbmod.MIGRATIONS) >= 3
     s = await mcp_store.create(db, name="a", transport="http", url="https://x")
     assert (await mcp_store.get(db, s.id)) == s
     await db.close()

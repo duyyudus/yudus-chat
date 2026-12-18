@@ -1,5 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUpIcon, CheckIcon, GlobeIcon, StopIcon, WrenchIcon } from "@/components/icons";
+import {
+  ArrowUpIcon,
+  BulbIcon,
+  CheckIcon,
+  GlobeIcon,
+  PageIcon,
+  PaperclipIcon,
+  StopIcon,
+  WrenchIcon,
+  XIcon,
+} from "@/components/icons";
+import type { ThinkMode } from "@/lib/api";
+import { FileError, formatBytes, MAX_FILES, prepareFile, type PendingFile } from "@/lib/files";
 
 export interface ComposerTool {
   name: string;
@@ -19,16 +31,30 @@ interface Props {
   disabledReason?: string;
   /** Temporary chat: dashed accent border. */
   temporary?: boolean;
-  onSend: (text: string) => void;
+  onSend: (text: string, files: PendingFile[]) => void;
   onStop: () => void;
   autoFocus?: boolean;
   /** Tools available app-wide, with whether this chat has each on. */
   tools?: ComposerTool[];
   onToggleTools?: (changes: Record<string, boolean>) => void;
+  /** Set when the model is marked as not handling tools: the toggles are greyed out. */
+  toolsOffReason?: string;
+  /** Whether the model takes images; null when unknown (images are allowed). */
+  vision?: boolean | null;
+  /** The Think control; leave `onThink` out to hide it (models known not to reason). */
+  think?: ThinkMode;
+  onThink?: (mode: ThinkMode) => void;
 }
 
+const THINK_NEXT: Record<ThinkMode, ThinkMode> = { auto: "on", on: "off", off: "auto" };
+const THINK_TITLE: Record<ThinkMode, string> = {
+  auto: "Thinking: the model decides (nothing is sent). Click to turn it on.",
+  on: "Thinking: on. Click to turn it off.",
+  off: "Thinking: off. Click to let the model decide.",
+};
+
 const pill = "flex h-[34px] items-center gap-1.5 rounded-[10px] border px-3 text-[13px]";
-const pillOn = "border-accent bg-accent/14 text-[#F2C2AC]";
+const pillOn = "border-accent bg-accent/14 text-accent-soft";
 const pillOff = "border-border text-text-muted hover:bg-surface-2 hover:text-text";
 
 const WEB_TOOLS = ["web_search", "fetch_page"];
@@ -160,9 +186,45 @@ export function Composer({
   autoFocus,
   tools = [],
   onToggleTools,
+  toolsOffReason,
+  vision = null,
+  think = "auto",
+  onThink,
 }: Props) {
   const [text, setText] = useState("");
+  const [files, setFiles] = useState<PendingFile[]>([]);
+  const [fileErr, setFileErr] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
+  const pickRef = useRef<HTMLInputElement>(null);
+
+  const addFiles = async (list: FileList | File[]) => {
+    setFileErr(null);
+    const incoming = [...list];
+    if (files.length + incoming.length > MAX_FILES) {
+      setFileErr(`Up to ${MAX_FILES} files per message`);
+      return;
+    }
+    const ready: PendingFile[] = [];
+    for (const f of incoming) {
+      if (vision === false && f.type.startsWith("image/")) {
+        setFileErr("This model doesn't take images (Settings › Models can change that)");
+        continue;
+      }
+      try {
+        ready.push(await prepareFile(f));
+      } catch (e) {
+        setFileErr(e instanceof FileError ? e.message : `${f.name}: couldn't read the file`);
+      }
+    }
+    if (ready.length) setFiles((cur) => [...cur, ...ready]);
+  };
+  const removeFile = (key: string) =>
+    setFiles((cur) => {
+      const gone = cur.find((f) => f.key === key);
+      if (gone?.previewUrl) URL.revokeObjectURL(gone.previewUrl);
+      return cur.filter((f) => f.key !== key);
+    });
 
   // Grow with the text, up to MAX_HEIGHT, then scroll.
   useEffect(() => {
@@ -176,14 +238,17 @@ export function Composer({
     if (autoFocus) ref.current?.focus();
   }, [autoFocus]);
 
-  const canSend = !disabled && !streaming && text.trim().length > 0;
+  const canSend = !disabled && !streaming && (text.trim().length > 0 || files.length > 0);
   const webTools = tools.filter((t) => WEB_TOOLS.includes(t.name));
   const webOn = webTools.some((t) => t.name === "web_search" && t.on);
 
   const submit = () => {
     if (!canSend) return;
-    onSend(text);
+    onSend(text, files);
     setText("");
+    // The sent message keeps showing the previews; they are freed with the page.
+    setFiles([]);
+    setFileErr(null);
   };
 
   return (
@@ -192,12 +257,62 @@ export function Composer({
         e.preventDefault();
         submit();
       }}
-      className={`mx-auto w-full max-w-[760px] rounded-[20px] border bg-surface pt-3 pr-3 pb-2.5 pl-4 shadow-[0_6px_24px_rgba(0,0,0,0.25)] ${
-        temporary ? "border-dashed border-accent/70" : "border-border"
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer.files.length) return;
+        e.preventDefault();
+        setDragging(false);
+        void addFiles(e.dataTransfer.files);
+      }}
+      className={`relative mx-auto w-full max-w-[760px] rounded-[20px] border bg-surface pt-3 pr-3 pb-2.5 pl-4 shadow-[0_6px_24px_rgba(0,0,0,0.25)] ${
+        dragging ? "border-accent" : temporary ? "border-dashed border-accent/70" : "border-border"
       }`}
     >
+      {dragging && (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[20px] bg-surface/90 text-[14px] text-text-soft">
+          Drop files to attach
+        </div>
+      )}
+      {files.length > 0 && (
+        <ul aria-label="Attached files" className="mb-2 flex flex-wrap gap-2">
+          {files.map((f) => (
+            <li
+              key={f.key}
+              className="group/file relative flex items-center gap-2 rounded-xl border border-border bg-bg p-1 pr-2 text-[12.5px]"
+            >
+              {f.previewUrl ? (
+                <img src={f.previewUrl} alt="" className="size-10 rounded-lg object-cover" />
+              ) : (
+                <span className="flex size-10 items-center justify-center rounded-lg bg-surface-2">
+                  <PageIcon size={17} className="text-accent" />
+                </span>
+              )}
+              <span className="max-w-[160px] min-w-0">
+                <span className="block truncate text-text">{f.name}</span>
+                <span className="block text-[11px] text-text-faint">{formatBytes(f.size)}</span>
+              </span>
+              <button
+                type="button"
+                aria-label={`Remove ${f.name}`}
+                onClick={() => removeFile(f.key)}
+                className="flex size-6 items-center justify-center rounded-md text-text-faint hover:bg-surface-2 hover:text-text"
+              >
+                <XIcon size={13} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       <textarea
         ref={ref}
+        data-composer
         rows={2}
         value={text}
         onChange={(e) => setText(e.target.value)}
@@ -205,26 +320,86 @@ export function Composer({
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
             submit();
+          } else if (e.key === "Escape" && streaming && !e.shiftKey) {
+            e.preventDefault();
+            onStop();
+          }
+        }}
+        onPaste={(e) => {
+          if (e.clipboardData.files.length) {
+            e.preventDefault();
+            void addFiles(e.clipboardData.files);
           }
         }}
         placeholder={placeholder}
         aria-label="Message"
         className="block w-full resize-none bg-transparent text-[15px] leading-normal text-text outline-none placeholder:text-text-faint"
       />
+      {fileErr && (
+        <p role="alert" className="mb-1 text-[12.5px] text-danger">
+          {fileErr}
+        </p>
+      )}
       <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+        <input
+          ref={pickRef}
+          type="file"
+          multiple
+          hidden
+          aria-hidden="true"
+          tabIndex={-1}
+          onChange={(e) => {
+            if (e.target.files) void addFiles(e.target.files);
+            e.target.value = "";
+          }}
+        />
+        <button
+          type="button"
+          aria-label="Attach files"
+          title={
+            vision === false
+              ? "Attach text files (this model doesn't take images)"
+              : "Attach images or text files (or drop / paste them)"
+          }
+          onClick={() => pickRef.current?.click()}
+          className="flex size-[34px] items-center justify-center rounded-[10px] border border-border text-text-muted hover:bg-surface-2 hover:text-text"
+        >
+          <PaperclipIcon size={16} />
+        </button>
         {onToggleTools && webTools.length > 0 && (
           <button
             type="button"
             aria-pressed={webOn}
+            disabled={!!toolsOffReason}
             onClick={() => onToggleTools(Object.fromEntries(webTools.map((t) => [t.name, !webOn])))}
-            title={webOn ? "Web search is on for this chat" : "Turn on web search for this chat"}
-            className={`${pill} ${webOn ? pillOn : pillOff}`}
+            title={
+              toolsOffReason ??
+              (webOn ? "Web search is on for this chat" : "Turn on web search for this chat")
+            }
+            className={`${pill} ${webOn && !toolsOffReason ? pillOn : pillOff} disabled:opacity-45`}
           >
             <GlobeIcon size={15} />
             Web search
           </button>
         )}
-        {onToggleTools && tools.length > 0 && <ToolsMenu tools={tools} onToggle={onToggleTools} />}
+        {onToggleTools && tools.length > 0 && !toolsOffReason && (
+          <ToolsMenu tools={tools} onToggle={onToggleTools} />
+        )}
+        {onThink && (
+          <button
+            type="button"
+            onClick={() => onThink(THINK_NEXT[think])}
+            title={THINK_TITLE[think]}
+            aria-label={`Thinking: ${think}`}
+            className={`${pill} ${think === "on" ? pillOn : pillOff}`}
+          >
+            <BulbIcon size={15} />
+            Think
+            <span className={think === "auto" ? "text-text-faint" : ""}>
+              {think === "auto" ? "auto" : think}
+            </span>
+          </button>
+        )}
         {disabledReason && <span className="text-xs text-text-faint">{disabledReason}</span>}
         {streaming ? (
           <button

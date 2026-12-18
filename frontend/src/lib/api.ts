@@ -78,21 +78,55 @@ export interface EndpointInput {
   /** Omit to keep the saved key; "" clears it. */
   api_key?: string;
   enabled?: boolean;
+  kind?: EndpointKind;
 }
 
-export interface ModelInfo {
-  id: string;
-  context_len: number | null;
+export type EndpointKind = "auto" | "llamacpp" | "lmstudio" | "ollama" | "vllm" | "generic";
+
+export interface ModelCaps {
+  tools: boolean | null;
   vision: boolean | null;
+  reasoning: boolean | null;
+}
+
+export interface DetectedModel extends ModelCaps {
+  context_len: number | null;
   hidden: boolean;
+}
+
+/** What the user set for a model; null / missing fields mean "as detected". */
+export interface ModelOverride {
+  hidden: boolean | null;
+  context_len: number | null;
+  caps: Partial<Record<keyof ModelCaps, boolean>>;
+  params: Params & { extra_body?: Record<string, unknown>; text_tool_calls?: boolean };
+}
+
+/** A model as the app uses it: detected values with the override on top. */
+export interface ModelInfo extends DetectedModel {
+  id: string;
+  /** LM Studio: "loaded" / "not-loaded". */
+  state?: string | null;
+  detected?: DetectedModel;
+  override?: ModelOverride | null;
 }
 
 export interface Discovery {
   ok: boolean;
   latency_ms: number | null;
   server: string | null;
+  kind?: string | null;
   error: string | null;
   models: ModelInfo[];
+}
+
+export interface ScanResult {
+  base_url: string;
+  port: number;
+  server: string;
+  models: string[];
+  needs_key: boolean;
+  added: boolean;
 }
 
 export interface EndpointModels extends Partial<Discovery> {
@@ -114,6 +148,18 @@ export const updateEndpoint = (id: string, input: EndpointInput) =>
   apiPatch<Endpoint>(`/endpoints/${id}`, input);
 export const deleteEndpoint = (id: string) => apiDelete(`/endpoints/${id}`);
 export const testEndpoint = (id: string) => apiPost<Discovery>(`/endpoints/${id}/test`);
+export const scanEndpoints = () => apiPost<{ found: ScanResult[] }>("/endpoints/scan");
+
+export const putModelOverride = (
+  endpointId: string,
+  modelId: string,
+  override: Partial<ModelOverride>,
+) =>
+  request<{ override: ModelOverride | null }>(
+    "PUT",
+    `/models/${endpointId}/${modelId.split("/").map(encodeURIComponent).join("/")}`,
+    override,
+  );
 
 // --- chats ---------------------------------------------------------------------------
 
@@ -130,7 +176,23 @@ export type Params = Partial<
     | "seed",
     number | null
   >
->;
+> & {
+  /** Thinking switch for this chat; missing means "auto" (nothing sent). */
+  think?: ThinkMode;
+};
+
+export type ThinkMode = "auto" | "on" | "off";
+
+/** A file attached to a user message, as its content part keeps it. */
+export interface AttachmentMeta {
+  type: "attachment";
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+}
+
+export type ContentPart = { type: "text"; text?: string } | AttachmentMeta;
 
 export interface ChatSummary {
   id: string;
@@ -147,6 +209,8 @@ export interface MessageStats {
   prompt_tokens?: number;
   completion_tokens?: number;
   tok_per_s?: number;
+  /** How much of the context the conversation fills after this reply. */
+  context_tokens?: number;
   think_ms?: number | null;
   duration_ms?: number;
 }
@@ -179,7 +243,7 @@ export interface ServerMessage {
   id: string;
   parent_id: string | null;
   role: "system" | "user" | "assistant" | "tool";
-  content: string | { type: string; text?: string }[];
+  content: string | ContentPart[];
   reasoning: string | null;
   tool_calls?: ServerRound[] | null;
   model_id: string | null;
@@ -351,6 +415,29 @@ export const updateMcpServer = (
 ) => apiPatch<McpServer>(`/mcp-servers/${id}`, patch);
 export const deleteMcpServer = (id: string) => apiDelete(`/mcp-servers/${id}`);
 export const restartMcpServer = (id: string) => apiPost<McpServer>(`/mcp-servers/${id}/restart`);
+
+export const attachmentUrl = (chatId: string, id: string) =>
+  `/api/chats/${chatId}/attachments/${id}`;
+export const uploadAttachment = (
+  chatId: string,
+  file: { name: string; mime: string; data: string },
+) => apiPost<AttachmentMeta>(`/chats/${chatId}/attachments`, file);
+
+export interface ImportReport {
+  chats: number;
+  chats_skipped: number;
+  endpoints: number;
+  model_overrides: number;
+  mcp_servers: number;
+  settings: boolean;
+  errors: string[];
+}
+export const exportBackup = async (): Promise<Blob> => {
+  const res = await fetch("/api/export");
+  if (!res.ok) throw await errorFrom(res);
+  return res.blob();
+};
+export const importBackup = (data: unknown) => apiPost<ImportReport>("/import", data);
 
 export const getSettings = () => apiGet<Settings>("/settings");
 export const putSettings = (patch: Partial<Settings>) =>

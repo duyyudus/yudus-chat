@@ -43,7 +43,7 @@ export const Markdown = memo(function Markdown({ children, streaming = false, so
       className="markdown"
       plugins={plugins}
       components={components}
-      shikiTheme={["github-dark", "github-dark"]}
+      shikiTheme={["github-light", "github-dark"]}
       isAnimating={streaming}
       mode={streaming ? "streaming" : "static"}
       controls={{ code: true, table: true, mermaid: false }}

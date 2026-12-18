@@ -121,7 +121,10 @@ export function chatToMarkdown(title: string, path: Msg[]): string {
   const parts = [`# ${title || "Untitled"}`];
   for (const m of path) {
     const who = m.role === "user" ? "You" : (m.model ?? "Assistant");
-    parts.push(`## ${who}\n\n${m.content.trim()}`);
+    const files = m.attachments?.length
+      ? `_Attached: ${m.attachments.map((a) => a.name).join(", ")}_`
+      : "";
+    parts.push(`## ${who}\n\n${[files, m.content.trim()].filter(Boolean).join("\n\n")}`);
   }
   return parts.join("\n\n") + "\n";
 }
@@ -142,7 +145,9 @@ export async function exportMarkdown(chatId: string) {
     const msg = fromServer(m);
     if (msg) nodes[msg.id] = msg;
   }
-  const path = pathTo(nodes, full.active_leaf_id).filter((m) => m.content.trim());
+  const path = pathTo(nodes, full.active_leaf_id).filter(
+    (m) => m.content.trim() || m.attachments.length > 0,
+  );
   const md = chatToMarkdown(full.title, path);
   const url = URL.createObjectURL(new Blob([md], { type: "text/markdown;charset=utf-8" }));
   const a = document.createElement("a");

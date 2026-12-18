@@ -44,6 +44,9 @@ interface UiState extends Route {
   confirm: ConfirmRequest | null;
   /** Bumped by every askConfirm, so the dialog starts fresh for each request. */
   confirmSeq: number;
+  /** The keyboard shortcuts dialog (Ctrl+/). */
+  shortcutsOpen: boolean;
+  setShortcutsOpen: (open: boolean) => void;
   navigate: (route: Partial<Route>, opts?: { replace?: boolean }) => void;
   setView: (view: View) => void;
   toggleSidebar: () => void;
@@ -64,6 +67,8 @@ export const useUi = create<UiState>()(
       lastChatId: initial.chatId,
       confirm: null,
       confirmSeq: 0,
+      shortcutsOpen: false,
+      setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
       navigate(partial, opts) {
         const s = get();
         const route: Route = {

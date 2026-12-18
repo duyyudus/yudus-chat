@@ -1,0 +1,409 @@
+"""M5: server-specific detection, model overrides, think control, context tokens, attachments,
+localhost scan, export / import."""
+
+import base64
+import json
+from collections.abc import Iterator
+
+import httpx
+import pytest
+import respx
+from fastapi.testclient import TestClient
+
+import test_chats
+from test_chats import LLM, FakeLLM, delta, send, sql
+from yudus_chat.chat_store import Attachment, Chat, now
+from yudus_chat.endpoint_store import Endpoint
+from yudus_chat.generation import build_body, think_fields, user_content
+from yudus_chat.llm.discovery import discover, scan_localhost, server_root
+from yudus_chat.main import create_app
+
+# Shared fixtures.
+client, ep, llm, new_chat = test_chats.client, test_chats.ep, test_chats.llm, test_chats.new_chat
+
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
+)
+
+
+def endpoint(kind: str = "auto", base: str = LLM) -> Endpoint:
+    return Endpoint("e1", "Local", base, None, True, kind, 0, now())
+
+
+def b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
+
+
+# --- detection -------------------------------------------------------------------------
+
+
+def test_server_root_strips_v1() -> None:
+    assert server_root("http://h:8080") == "http://h:8080"
+    assert server_root("http://h:8080/v1/") == "http://h:8080"
+    assert server_root("http://h/openai/v1") == "http://h/openai"
+
+
+@respx.mock
+async def test_llamacpp_props_fill_in_the_model() -> None:
+    respx.get(f"{LLM}/v1/models").respond(
+        json={"data": [{"id": "qwen", "owned_by": "llamacpp", "meta": {"n_ctx": 65536}}]}
+    )
+    props = respx.get(f"{LLM}/props").respond(
+        json={
+            "default_generation_settings": {"n_ctx": 32768},
+            "modalities": {"vision": True},
+            "chat_template_caps": {"supports_tools": True, "supports_reasoning_effort": False},
+            "chat_template": "{% if enable_thinking %}<think>{% endif %}",
+        }
+    )
+    async with httpx.AsyncClient() as http:
+        d = await discover(http, endpoint())
+    assert props.called
+    assert (d.kind, d.server) == ("llamacpp", "llama.cpp")
+    [m] = d.models
+    # Per-slot context wins over the model's training-time n_ctx.
+    assert (m.context_len, m.vision, m.tools, m.reasoning) == (32768, True, True, True)
+
+
+@respx.mock
+async def test_lmstudio_and_ollama_probes() -> None:
+    respx.get(f"{LLM}/v1/models").respond(
+        json={"data": [{"id": "a", "owned_by": "organization_owner"}, {"id": "e"}]}
+    )
+    respx.get(f"{LLM}/api/v0/models").respond(
+        json={
+            "data": [
+                {
+                    "id": "a",
+                    "type": "vlm",
+                    "max_context_length": 8192,
+                    "loaded_context_length": 4096,
+                    "state": "loaded",
+                    "capabilities": ["tool_use"],
+                },
+                {"id": "e", "type": "embeddings"},
+            ]
+        }
+    )
+    async with httpx.AsyncClient() as http:
+        d = await discover(http, endpoint())
+    a, e = d.models
+    assert d.kind == "lmstudio"
+    assert (a.vision, a.context_len, a.tools, a.state) == (True, 4096, True, "loaded")
+    assert e.hidden is True
+
+    with respx.mock:
+        respx.get(f"{LLM}/v1/models").respond(json={"data": [{"id": "qwen3:8b"}]})
+        respx.get(f"{LLM}/props").respond(404)
+        respx.get(f"{LLM}/api/v0/models").respond(404)
+        respx.get(f"{LLM}/api/version").respond(json={"version": "0.12.0"})
+        show = respx.post(f"{LLM}/api/show").respond(
+            json={
+                "capabilities": ["completion", "tools", "thinking"],
+                "model_info": {"qwen3.context_length": 40960},
+                "parameters": "num_ctx 16384\ntemperature 0.6",
+            }
+        )
+        async with httpx.AsyncClient() as http:
+            d = await discover(http, endpoint())
+        assert d.kind == "ollama"
+        assert json.loads(show.calls.last.request.content) == {"model": "qwen3:8b"}
+        [m] = d.models
+        assert (m.tools, m.vision, m.reasoning, m.context_len) == (True, False, True, 16384)
+
+
+@respx.mock
+async def test_generic_kind_asks_only_for_models() -> None:
+    respx.get(f"{LLM}/v1/models").respond(json={"data": [{"id": "m"}]})
+    async with httpx.AsyncClient() as http:
+        d = await discover(http, endpoint("generic"))
+    assert d.ok and d.kind is None
+    assert respx.calls.call_count == 1
+
+
+@respx.mock
+async def test_scan_finds_servers_on_localhost() -> None:
+    respx.get("http://127.0.0.1:8080/v1/models").respond(
+        json={"data": [{"id": "qwen", "owned_by": "llamacpp"}]}
+    )
+    respx.get("http://127.0.0.1:1234/v1/models").respond(401)
+    respx.get("http://127.0.0.1:11434/v1/models").mock(side_effect=httpx.ConnectError("no"))
+    async with httpx.AsyncClient() as http:
+        found = await scan_localhost(
+            http, [(8080, "llama.cpp"), (1234, "LM Studio"), (11434, "Ollama")]
+        )
+    assert [(f["port"], f["server"], f["models"], f["needs_key"]) for f in found] == [
+        (8080, "llama.cpp", ["qwen"], False),
+        (1234, "LM Studio", [], True),
+    ]
+
+
+# --- overrides -------------------------------------------------------------------------
+
+
+def test_overrides_merge_into_the_model_list(client: TestClient) -> None:
+    ep = client.post("/api/endpoints", json={"name": "L", "base_url": LLM}).json()
+    with respx.mock:
+        respx.get(f"{LLM}/v1/models").respond(
+            json={"data": [{"id": "org/qwen", "owned_by": "vllm", "max_model_len": 8192}]}
+        )
+        r = client.put(
+            f"/api/models/{ep['id']}/org/qwen",
+            json={"context_len": 4096, "caps": {"vision": True}, "params": {"temperature": 0.3}},
+        )
+        assert r.status_code == 200, r.text
+        [entry] = client.get("/api/models?refresh=1").json()
+        [m] = entry["models"]
+        assert m["id"] == "org/qwen"
+        assert (m["context_len"], m["vision"]) == (4096, True)
+        assert m["detected"]["context_len"] == 8192
+        assert m["override"]["params"] == {"temperature": 0.3}
+
+        # All fields unset: the override goes away.
+        r = client.put(f"/api/models/{ep['id']}/org/qwen", json={})
+        assert r.json()["override"] is None
+        [entry] = client.get("/api/models").json()
+        assert entry["models"][0]["context_len"] == 8192
+
+    bad = client.put(f"/api/models/{ep['id']}/m", json={"params": {"extra_body": [1]}})
+    assert bad.status_code == 422
+    client.put(f"/api/models/{ep['id']}/m", json={"hidden": True})
+    client.delete(f"/api/endpoints/{ep['id']}")
+    assert sql(client, "SELECT COUNT(*) FROM model_overrides") == [(0,)]
+
+
+# --- request body ----------------------------------------------------------------------
+
+
+def test_think_fields_per_model_family() -> None:
+    assert think_fields(None, "qwen", "llamacpp") == {}
+    assert think_fields("auto", "qwen", "llamacpp") == {}
+    assert think_fields("off", "qwen", "llamacpp") == {
+        "chat_template_kwargs": {"enable_thinking": False}
+    }
+    assert think_fields("on", "openai/gpt-oss-20b", "vllm") == {"reasoning_effort": "high"}
+    assert think_fields("off", "qwen3:8b", "ollama") == {"reasoning_effort": "none"}
+
+
+def test_build_body_layers_params_and_extra_body() -> None:
+    chat = Chat(
+        id="c",
+        title="",
+        created_at=now(),
+        updated_at=now(),
+        params={"temperature": 0.9, "think": "off"},
+    )
+    settings = {"system_prompt": "", "params": {"temperature": 0.1, "top_p": 0.5, "top_k": 10}}
+    info = {
+        "kind": "llamacpp",
+        "override": {
+            "params": {
+                "top_p": 0.8,
+                "extra_body": {
+                    "chat_template_kwargs": {"reasoning_effort": "high"},
+                    "model": "nope",
+                    "n_probs": 2,
+                },
+            }
+        },
+    }
+    body = build_body(chat, settings, "qwen", [], model_info=info)
+    assert body["model"] == "qwen"
+    # App default < model override < chat.
+    assert (body["temperature"], body["top_p"], body["top_k"]) == (0.9, 0.8, 10)
+    assert body["n_probs"] == 2
+    assert body["chat_template_kwargs"] == {"reasoning_effort": "high", "enable_thinking": False}
+    assert "think" not in body
+
+
+def test_user_content_inlines_files_and_images() -> None:
+    img = Attachment("i1", "c", "a.png", "image/png", len(PNG), PNG, now())
+    txt = Attachment("t1", "c", "x.py", "text/plain", 5, b"x = 1", now())
+    content = [
+        {"type": "text", "text": "Look"},
+        img.meta(),
+        txt.meta(),
+        {"type": "attachment", "id": "gone", "name": "old.txt"},
+    ]
+    files = {"i1": img, "t1": txt}
+    parts = user_content(content, files, vision=True)
+    assert parts[0]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert parts[1]["text"] == '<file name="x.py">\nx = 1\n</file>'
+    assert "no longer available" in parts[2]["text"]
+    assert parts[-1] == {"type": "text", "text": "Look"}
+
+    # No vision: a note instead of the image, and plain text overall.
+    flat = user_content(content, files, vision=False)
+    assert isinstance(flat, str)
+    assert "can't see images" in flat and flat.endswith("Look")
+    assert user_content("plain", files) == "plain"
+
+
+# --- through the API -------------------------------------------------------------------
+
+
+def upload(client: TestClient, chat_id: str, name: str, data: bytes, mime: str = "") -> dict:
+    r = client.post(
+        f"/api/chats/{chat_id}/attachments", json={"name": name, "mime": mime, "data": b64(data)}
+    )
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def test_attachments_reach_the_model(client: TestClient, llm: FakeLLM, new_chat, ep: dict) -> None:
+    chat = new_chat()
+    client.put(f"/api/models/{ep['id']}/m", json={"caps": {"vision": True}})
+    img = upload(client, chat["id"], "dot.png", PNG, "image/png")
+    txt = upload(client, chat["id"], "notes.md", b"# Notes\nhi", "text/markdown")
+    assert (img["mime"], txt["mime"]) == ("image/png", "text/plain")
+
+    events = send(client, chat["id"], "What is this?", attachments=[img["id"], txt["id"]])
+    user = next(d for e, d in events if e == "user_message")
+    assert [p["type"] for p in user["content"]] == ["text", "attachment", "attachment"]
+    sent = llm.requests[-1]["messages"][-1]["content"]
+    assert sent[0]["type"] == "image_url"
+    assert "# Notes" in sent[1]["text"]
+    assert sent[2] == {"type": "text", "text": "What is this?"}
+
+    r = client.get(f"/api/chats/{chat['id']}/attachments/{img['id']}")
+    assert r.content == PNG
+    assert r.headers["content-type"] == "image/png"
+    assert "sandbox" in r.headers["content-security-policy"]
+
+    # Files only, no text: fine. The title falls back to the file names.
+    llm.say("A dot.")
+    events = send(client, chat["id"], "", attachments=[img["id"]])
+    assert events[-1][0] in ("done", "title")
+
+    # Not an image, not text.
+    r = client.post(
+        f"/api/chats/{chat['id']}/attachments",
+        json={"name": "a.bin", "data": b64(b"\x00\x01\x02")},
+    )
+    assert r.status_code == 415
+    r = client.post(
+        f"/api/chats/{chat['id']}/attachments",
+        json={"name": "a.svg", "mime": "image/svg+xml", "data": b64(b"<svg/>")},
+    )
+    assert r.status_code == 415
+    r = client.post(f"/api/chats/{chat['id']}/messages", json={"content": "", "attachments": []})
+    assert r.status_code == 422
+    r = client.post(
+        f"/api/chats/{chat['id']}/messages", json={"content": "x", "attachments": ["nope"]}
+    )
+    assert r.status_code == 422
+
+    client.delete(f"/api/chats/{chat['id']}")
+    assert sql(client, "SELECT COUNT(*) FROM attachments") == [(0,)]
+
+
+def test_images_become_a_note_without_vision(client: TestClient, llm: FakeLLM, new_chat) -> None:
+    chat = new_chat()
+    img = upload(client, chat["id"], "dot.png", PNG, "image/png")
+    send(client, chat["id"], "See?", attachments=[img["id"]])
+    sent = llm.requests[-1]["messages"][-1]["content"]
+    assert isinstance(sent, str) and "can't see images" in sent
+
+
+def test_temporary_chat_files_stay_in_memory_until_kept(
+    client: TestClient, llm: FakeLLM, new_chat
+) -> None:
+    chat = new_chat(temporary=True)
+    img = upload(client, chat["id"], "dot.png", PNG, "image/png")
+    send(client, chat["id"], "Hi", attachments=[img["id"]])
+    assert sql(client, "SELECT COUNT(*) FROM attachments") == [(0,)]
+    client.post(f"/api/chats/{chat['id']}/keep")
+    assert sql(client, "SELECT name FROM attachments") == [("dot.png",)]
+
+
+def test_think_switch_and_retry_without_it(client: TestClient, llm: FakeLLM, new_chat) -> None:
+    chat = new_chat(params={"think": "off"})
+    assert client.get(f"/api/chats/{chat['id']}").json()["params"] == {"think": "off"}
+    send(client, chat["id"], "Hi")
+    assert llm.requests[-1]["chat_template_kwargs"] == {"enable_thinking": False}
+
+    # A server that rejects the field gets the request again without it.
+    llm.replies.append(400)
+    llm.say("fine")
+    events = send(client, chat["id"], "Again")
+    assert ("error" not in [e for e, _ in events]) and "chat_template_kwargs" not in llm.requests[
+        -1
+    ]
+
+    r = client.patch(f"/api/chats/{chat['id']}", json={"params": {"think": "auto"}})
+    assert r.json()["params"] == {}
+    r = client.patch(f"/api/chats/{chat['id']}", json={"params": {"think": "maybe"}})
+    assert r.status_code == 422
+
+
+def test_model_without_tools_gets_none(
+    client: TestClient, llm: FakeLLM, new_chat, ep: dict
+) -> None:
+    chat = new_chat(tools={"web_search": True, "fetch_page": True})
+    send(client, chat["id"], "Hi")
+    assert "tools" in llm.requests[-1]
+    client.put(f"/api/models/{ep['id']}/m", json={"caps": {"tools": False}})
+    send(client, chat["id"], "Again")
+    assert "tools" not in llm.requests[-1]
+
+
+def test_context_tokens_are_reported_and_saved(client: TestClient, llm: FakeLLM, new_chat) -> None:
+    chat = new_chat()
+    llm.reply(
+        delta(content="Hi"),
+        {"choices": [], "usage": {"prompt_tokens": 120, "completion_tokens": 7}},
+    )
+    events = send(client, chat["id"], "Hello")
+    usage = next(d for e, d in events if e == "usage")
+    assert usage["context_tokens"] == 127
+    reply = client.get(f"/api/chats/{chat['id']}").json()["messages"][-1]
+    assert reply["stats"]["context_tokens"] == 127
+
+
+# --- export / import -------------------------------------------------------------------
+
+
+@pytest.fixture
+def other() -> Iterator[TestClient]:
+    with TestClient(create_app(static_dir=None)) as c:
+        yield c
+
+
+def test_export_import_round_trip(
+    client: TestClient, other: TestClient, llm: FakeLLM, new_chat, ep: dict
+) -> None:
+    client.patch(f"/api/endpoints/{ep['id']}", json={"api_key": "sk-secret"})
+    client.put(f"/api/models/{ep['id']}/m", json={"context_len": 4096})
+    client.put("/api/settings", json={"system_prompt": "Be brief."})
+    client.post(
+        "/api/mcp-servers",
+        json={"name": "files", "transport": "stdio", "command": "x", "env": {"TOKEN": "t0p"}},
+    )
+    chat = new_chat()
+    img = upload(client, chat["id"], "dot.png", PNG, "image/png")
+    send(client, chat["id"], "Hi", attachments=[img["id"]])
+
+    r = client.get("/api/export")
+    assert "attachment;" in r.headers["content-disposition"]
+    backup = r.json()
+    assert "sk-secret" not in r.text and "t0p" not in r.text
+    assert backup["chats"][0]["attachments"][0]["name"] == "dot.png"
+
+    report = other.post("/api/import", json=backup).json()
+    assert report["chats"] == 1 and report["endpoints"] == 1 and report["model_overrides"] == 1
+    assert report["mcp_servers"] == 1 and report["settings"] and report["errors"] == []
+    assert other.get("/api/settings").json()["system_prompt"] == "Be brief."
+    [server] = other.get("/api/mcp-servers").json()
+    assert server["enabled"] is False  # its secret wasn't in the backup
+    new_ep = other.get("/api/endpoints").json()[0]
+    imported = other.get(f"/api/chats/{chat['id']}").json()
+    assert imported["endpoint_id"] == new_ep["id"]
+    assert len(imported["messages"]) == 2
+    r = other.get(f"/api/chats/{chat['id']}/attachments/{img['id']}")
+    assert r.content == PNG
+
+    # Importing again adds nothing.
+    again = other.post("/api/import", json=backup).json()
+    assert again["chats"] == 0 and again["chats_skipped"] == 1 and again["endpoints"] == 0
+
+    assert other.post("/api/import", json={"chats": []}).status_code == 422

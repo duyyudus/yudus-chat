@@ -70,7 +70,7 @@ export function Toggle({
       className={`relative h-5 w-9 rounded-full transition-colors ${on ? "bg-accent" : "bg-surface-2"}`}
     >
       <span
-        className={`absolute top-0.5 left-0.5 size-4 rounded-full bg-text transition-transform ${on ? "translate-x-4" : ""}`}
+        className={`absolute top-0.5 left-0.5 size-4 rounded-full bg-white shadow-sm transition-transform ${on ? "translate-x-4" : ""}`}
       />
     </button>
   );

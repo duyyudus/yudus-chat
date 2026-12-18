@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { MOD } from "@/app/shortcuts";
 import { useUi } from "@/app/ui";
 import { Menu, MenuItem } from "@/components/Dialog";
 import {
@@ -7,6 +8,7 @@ import {
   DotsIcon,
   DownloadIcon,
   GearIcon,
+  KeyboardIcon,
   PencilIcon,
   PlusIcon,
   SearchIcon,
@@ -132,7 +134,7 @@ export function Sidebar() {
       >
         <PlusIcon size={16} className="text-accent" />
         New chat
-        <span className="ml-auto text-xs text-text-faint">Ctrl K</span>
+        <span className="ml-auto text-xs text-text-faint">{MOD} K</span>
       </button>
 
       <label className="mt-2.5 flex h-[38px] items-center gap-2 rounded-[10px] border border-surface px-3 text-text-faint focus-within:border-border">
@@ -230,15 +232,24 @@ export function Sidebar() {
           </div>
         </div>
       ) : (
-        <div className="border-t border-surface pt-2">
+        <div className="flex gap-1 border-t border-surface pt-2">
           <button
             type="button"
             onClick={() => setView(view === "settings" ? "chat" : "settings")}
             aria-current={view === "settings" ? "page" : undefined}
-            className="flex h-9 w-full items-center gap-2.5 rounded-lg px-2 text-[14px] text-text-soft hover:bg-surface aria-[current=page]:bg-surface"
+            className="flex h-9 flex-1 items-center gap-2.5 rounded-lg px-2 text-[14px] text-text-soft hover:bg-surface aria-[current=page]:bg-surface"
           >
             <GearIcon size={16} />
             Settings
+          </button>
+          <button
+            type="button"
+            aria-label="Keyboard shortcuts"
+            title={`Keyboard shortcuts (${MOD}+/)`}
+            onClick={() => useUi.getState().setShortcutsOpen(true)}
+            className="flex size-9 items-center justify-center rounded-lg text-text-faint hover:bg-surface hover:text-text"
+          >
+            <KeyboardIcon size={17} />
           </button>
         </div>
       )}

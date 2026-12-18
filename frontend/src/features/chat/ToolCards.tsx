@@ -54,7 +54,7 @@ function Spinner() {
 /** The right-hand status text: spinner while running, else the summary and timing. */
 function Status({ call, extra }: { call: ToolCall; extra?: string }) {
   if (call.status === "needs_approval") {
-    return <span className="ml-auto shrink-0 pl-2 text-xs text-[#F2C2AC]">Waiting for you</span>;
+    return <span className="ml-auto shrink-0 pl-2 text-xs text-accent-soft">Waiting for you</span>;
   }
   if (call.status === "skipped") {
     return <span className="ml-auto shrink-0 pl-2 text-xs text-text-faint">Skipped</span>;

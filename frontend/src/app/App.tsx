@@ -7,6 +7,8 @@ import { SettingsView } from "@/features/settings/SettingsView";
 import { Sidebar } from "@/features/sidebar/Sidebar";
 import { findModel, firstModel, useModels } from "@/lib/models";
 import { queryClient } from "@/lib/queryClient";
+import { ShortcutsDialog } from "./ShortcutsDialog";
+import { useShortcuts } from "./shortcuts";
 import { useUi } from "./ui";
 
 /** Keep a usable model selected: if the saved one is gone or offline, pick the first available. */
@@ -27,11 +29,13 @@ function useAutoSelectModel() {
 function Shell() {
   const { view, sidebarOpen } = useUi();
   useAutoSelectModel();
+  useShortcuts();
   return (
     <div className="flex h-full">
       {sidebarOpen && <Sidebar />}
       {view === "settings" ? <SettingsView /> : <ChatView />}
       <ConfirmDialog />
+      <ShortcutsDialog />
     </div>
   );
 }

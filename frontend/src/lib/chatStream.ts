@@ -7,6 +7,7 @@ export interface Usage {
   prompt_tokens: number | null;
   completion_tokens: number | null;
   tok_per_s: number | null;
+  context_tokens?: number | null;
 }
 
 export type ChatEvent =
@@ -69,6 +70,8 @@ export type StreamRequest =
       kind: "send";
       chatId: string;
       content: string;
+      /** Ids of files uploaded for this message. */
+      attachments?: string[];
       /** Omit to continue from the active leaf; null for a new first message. */
       parentId?: string | null;
       endpointId: string;
@@ -88,6 +91,7 @@ function toFetch(req: StreamRequest): [string, RequestInit] {
           headers,
           body: JSON.stringify({
             content: req.content,
+            ...(req.attachments?.length ? { attachments: req.attachments } : {}),
             ...(req.parentId !== undefined ? { parent_id: req.parentId } : {}),
             endpoint_id: req.endpointId,
             model: req.model,

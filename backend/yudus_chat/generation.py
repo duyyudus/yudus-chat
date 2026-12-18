@@ -8,6 +8,7 @@ every event from the start. `POST /chats/{id}/stop` cancels it; the partial repl
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import logging
@@ -21,7 +22,17 @@ from typing import Any
 import httpx
 
 from .agent_loop import DEFAULT_MAX_ROUNDS, Approvals, ReplyState, round_messages, run_loop
-from .chat_store import Chat, MemoryChats, Message, SqliteChats, new_id, now, path_to
+from .chat_store import (
+    Attachment,
+    Chat,
+    MemoryChats,
+    Message,
+    SqliteChats,
+    attachment_ids,
+    new_id,
+    now,
+    path_to,
+)
 from .endpoint_store import Endpoint
 from .llm.client import UpstreamError, complete
 from .tools.registry import Tool, ToolContext
@@ -51,9 +62,34 @@ def sse(event: str, data: dict[str, Any]) -> str:
 # --- request body ----------------------------------------------------------------------
 
 
-def effective_params(defaults: dict[str, Any], chat: dict[str, Any]) -> dict[str, Any]:
-    merged = {**(defaults or {}), **(chat or {})}
+def effective_params(
+    defaults: dict[str, Any], chat: dict[str, Any], model: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Sampling: app defaults, then the model's override, then the chat's own."""
+    merged = {**(defaults or {}), **(model or {}), **(chat or {})}
     return {k: v for k, v in merged.items() if k in SAMPLING_KEYS and v is not None}
+
+
+# --- thinking control ------------------------------------------------------------------
+
+THINK_MODES = ("auto", "on", "off")
+
+
+def think_fields(mode: str | None, model_id: str, kind: str | None) -> dict[str, Any]:
+    """Request fields that switch thinking on or off. "auto" (or unset) sends nothing.
+
+    - gpt-oss: `reasoning_effort` low / high (it can't be switched off).
+    - Ollama: `reasoning_effort` none / high (its OpenAI API maps it to `think`).
+    - Qwen3-style templates on llama.cpp, vLLM, LM Studio: `chat_template_kwargs.enable_thinking`.
+    """
+    if mode not in ("on", "off"):
+        return {}
+    on = mode == "on"
+    if "gpt-oss" in model_id.lower():
+        return {"reasoning_effort": "high" if on else "low"}
+    if kind == "ollama":
+        return {"reasoning_effort": "high" if on else "none"}
+    return {"chat_template_kwargs": {"enable_thinking": on}}
 
 
 WEB_GUIDANCE = (
@@ -93,8 +129,70 @@ def next_citation(history: list[Message]) -> int:
     return top + 1
 
 
+# Text files are sent inline; past this many characters they are cut off.
+TEXT_FILE_LIMIT = 200_000
+
+
+def _file_text(a: Attachment) -> str:
+    text = a.data.decode("utf-8", errors="replace")
+    if len(text) > TEXT_FILE_LIMIT:
+        text = text[:TEXT_FILE_LIMIT] + f"\n[File cut off after {TEXT_FILE_LIMIT} characters]"
+    return f'<file name="{a.name}">\n{text}\n</file>'
+
+
+def user_content(
+    content: Any, attachments: dict[str, Attachment] | None = None, vision: bool = False
+) -> Any:
+    """A user message as the model gets it: files inline, images as `image_url` parts.
+
+    Images go only to models that take them; others get a short note instead. Without any
+    image the parts are joined into one string, which every server accepts.
+    """
+    if not isinstance(content, list):
+        return content
+    attachments = attachments or {}
+    files: list[dict[str, Any]] = []
+    texts: list[str] = []
+    for p in content:
+        if not isinstance(p, dict):
+            continue
+        if p.get("type") == "text":
+            texts.append(str(p.get("text") or ""))
+        elif p.get("type") == "attachment":
+            a = attachments.get(str(p.get("id")))
+            name = str(p.get("name") or "file")
+            if a is None:
+                files.append(
+                    {"type": "text", "text": f"[Attachment {name} is no longer available]"}
+                )
+            elif a.is_image and vision:
+                url = f"data:{a.mime};base64,{base64.b64encode(a.data).decode()}"
+                files.append({"type": "image_url", "image_url": {"url": url}})
+            elif a.is_image:
+                files.append(
+                    {
+                        "type": "text",
+                        "text": f"[Image {name} attached, but this model can't see images]",
+                    }
+                )
+            else:
+                files.append({"type": "text", "text": _file_text(a)})
+        elif p.get("type") == "image_url":
+            files.append(p if vision else {"type": "text", "text": "[Image not shown]"})
+    text = "\n".join(texts)
+    parts = [*files, *([{"type": "text", "text": text}] if text.strip() else [])]
+    if all(p["type"] == "text" for p in parts):
+        return "\n\n".join(p["text"] for p in parts)
+    return parts
+
+
 def build_messages(
-    system_prompt: str | None, history: list[Message], guidance: str = ""
+    system_prompt: str | None,
+    history: list[Message],
+    guidance: str = "",
+    *,
+    attachments: dict[str, Attachment] | None = None,
+    vision: bool = False,
 ) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     system = (system_prompt or "").replace("{date}", date.today().isoformat()).strip()
@@ -110,8 +208,12 @@ def build_messages(
             if m.text().strip():
                 out.append({"role": "assistant", "content": m.text()})
         elif m.role == "user":
-            out.append({"role": "user", "content": m.content})
+            out.append({"role": "user", "content": user_content(m.content, attachments, vision)})
     return out
+
+
+# Keys of a request that `extra_body` (model override) may not replace.
+PROTECTED_KEYS = {"model", "messages", "tools", "tool_choice", "stream", "stream_options"}
 
 
 def build_body(
@@ -120,11 +222,29 @@ def build_body(
     model: str,
     history: list[Message],
     tools: list[Tool] | None = None,
+    *,
+    model_info: dict[str, Any] | None = None,
+    attachments: dict[str, Attachment] | None = None,
 ) -> dict[str, Any]:
+    info = model_info or {}
+    override = (info.get("override") or {}).get("params") or {}
     system = chat.system_prompt if chat.system_prompt is not None else settings["system_prompt"]
     guidance = tool_guidance(tools) if tools else ""
-    body: dict[str, Any] = {"model": model, "messages": build_messages(system, history, guidance)}
-    body.update(effective_params(settings["params"], chat.params))
+    body: dict[str, Any] = {
+        "model": model,
+        "messages": build_messages(
+            system, history, guidance, attachments=attachments, vision=bool(info.get("vision"))
+        ),
+    }
+    body.update(effective_params(settings["params"], chat.params, override))
+    extra = override.get("extra_body")
+    if isinstance(extra, dict):
+        body.update({k: v for k, v in extra.items() if k not in PROTECTED_KEYS})
+    for k, v in think_fields(chat.params.get("think"), model, info.get("kind")).items():
+        if isinstance(v, dict) and isinstance(body.get(k), dict):
+            body[k] = {**body[k], **v}
+        else:
+            body[k] = v
     return body
 
 
@@ -283,14 +403,22 @@ async def run_reply(
     title_from: str | None,
     tools: list[Tool] | None = None,
     data_dir: Path | None = None,
+    model_info: dict[str, Any] | None = None,
 ) -> None:
     """Stream one reply into `reply` (already stored, empty) and save it when it ends.
 
     `title_from` is the first user message when this reply should also name the chat.
     `tools` are the tools the model may call; the reply loops through them (agent_loop).
+    `model_info` is the model as detected, with the user's override (capabilities, params).
     """
     tools = tools or []
-    body = build_body(chat, settings, model, history, tools)
+    ids = [i for m in history for i in attachment_ids(m.content)]
+    files = {a.id: a for a in await store.attachments(chat.id, ids)} if ids else {}
+    body = build_body(
+        chat, settings, model, history, tools, model_info=model_info, attachments=files
+    )
+    override = ((model_info or {}).get("override") or {}).get("params") or {}
+    text_tools = bool(override.get("text_tool_calls", settings.get("text_tool_calls")))
     state = ReplyState()
     started = time.perf_counter()
     finish_reason = "stop"
@@ -328,7 +456,11 @@ async def run_reply(
             ),
             state=state,
             max_rounds=int(settings.get("max_tool_rounds") or DEFAULT_MAX_ROUNDS),
-            text_tools=bool(settings.get("text_tool_calls")),
+            text_tools=text_tools,
+            # A server that rejects the thinking switch gets the request again without it.
+            retry_without=list(
+                think_fields(chat.params.get("think"), model, (model_info or {}).get("kind"))
+            ),
             approvals=gen.approvals,
         )
     except asyncio.CancelledError:

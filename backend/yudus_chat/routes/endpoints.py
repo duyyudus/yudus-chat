@@ -12,8 +12,9 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import AfterValidator, BaseModel, Field
 
 from .. import endpoint_store as store
+from .. import model_store
 from ..endpoint_store import Endpoint
-from ..llm.discovery import Discovery, discover
+from ..llm.discovery import Discovery, ModelInfo, api_base, discover, scan_localhost
 
 router = APIRouter()
 
@@ -51,22 +52,45 @@ class EndpointPatch(BaseModel):
 
 
 class ModelCache:
-    """Discovery results per endpoint, kept for MODELS_TTL seconds."""
+    """Discovery results per endpoint, kept for MODELS_TTL seconds.
+
+    Also remembers which server software answered, so the next discovery asks it first.
+    """
 
     def __init__(self) -> None:
-        self._entries: dict[str, tuple[float, tuple[str, str | None], Discovery]] = {}
+        self._entries: dict[str, tuple[float, tuple[str, str | None, str], Discovery]] = {}
+        self._kinds: dict[str, str] = {}
 
-    async def get(self, http: httpx.AsyncClient, ep: Endpoint, refresh: bool) -> Discovery:
-        key = (ep.base_url, ep.api_key)
+    async def get(
+        self, http: httpx.AsyncClient, ep: Endpoint, refresh: bool, *, stale_ok: bool = False
+    ) -> Discovery:
+        """`stale_ok`: any earlier result for this endpoint will do, however old."""
+        key = (ep.base_url, ep.api_key, ep.kind)
         hit = self._entries.get(ep.id)
-        if not refresh and hit and hit[1] == key and time.monotonic() - hit[0] < MODELS_TTL:
+        fresh = hit is not None and (stale_ok or time.monotonic() - hit[0] < MODELS_TTL)
+        if not refresh and hit and hit[1] == key and fresh:
             return hit[2]
-        result = await discover(http, ep)
+        result = await discover(http, ep, self._kinds.get(ep.id))
+        if result.kind:
+            self._kinds[ep.id] = result.kind
         self._entries[ep.id] = (time.monotonic(), key, result)
         return result
 
     def drop(self, endpoint_id: str) -> None:
         self._entries.pop(endpoint_id, None)
+        self._kinds.pop(endpoint_id, None)
+
+
+async def model_info(request: Request, ep: Endpoint, model_id: str) -> dict[str, Any] | None:
+    """One model as the app uses it (detected + override), for building a request."""
+    d = await request.app.state.models.get(request.app.state.http, ep, False, stale_ok=True)
+    o = await model_store.get(request.app.state.db, ep.id, model_id)
+    m = next((m for m in d.models if m.id == model_id), None)
+    if m is None:
+        if o is None:
+            return None
+        m = ModelInfo(id=model_id)
+    return model_store.merged(m, o)
 
 
 async def _get_or_404(request: Request, endpoint_id: str) -> Endpoint:
@@ -117,18 +141,94 @@ async def test_endpoint(request: Request, endpoint_id: str) -> dict[str, Any]:
     return result.to_json()
 
 
+@router.post("/endpoints/scan")
+async def scan_endpoints(request: Request) -> dict[str, Any]:
+    """Probe localhost's usual ports. Servers already added are marked `added`."""
+    found = await scan_localhost(request.app.state.http)
+    existing = {api_base(ep.base_url) for ep in await store.list_all(request.app.state.db)}
+    for f in found:
+        f["added"] = f["base_url"] in existing or any(
+            _same_server(f["base_url"], e) for e in existing
+        )
+    return {"found": found}
+
+
+def _same_server(a: str, b: str) -> bool:
+    """127.0.0.1 and localhost are the same server."""
+    pa, pb = urlsplit(a), urlsplit(b)
+    local = {"127.0.0.1", "localhost", "::1", "[::1]"}
+    return (
+        pa.port == pb.port
+        and pa.path.rstrip("/") == pb.path.rstrip("/")
+        and (pa.hostname in local and pb.hostname in local)
+    )
+
+
 @router.get("/models")
 async def list_models(
     request: Request, refresh: Annotated[bool, Query()] = False
 ) -> list[dict[str, Any]]:
-    """Every endpoint with its status and models, in sidebar order. Disabled ones aren't probed."""
+    """Every endpoint with its status and models, in sidebar order. Disabled ones aren't probed.
+
+    Each model is what was detected with the user's override on top; `detected` and
+    `override` show the two apart. Models only known from an override (the server doesn't
+    list them right now) are left out.
+    """
     endpoints = await store.list_all(request.app.state.db)
     cache: ModelCache = request.app.state.models
+    overrides = await model_store.list_all(request.app.state.db)
 
     async def one(ep: Endpoint) -> dict[str, Any]:
         if not ep.enabled:
             return {"endpoint": ep.public(), "status": "disabled", "models": []}
         d = await cache.get(request.app.state.http, ep, refresh)
-        return {"endpoint": ep.public(), "status": "online" if d.ok else "offline", **d.to_json()}
+        data = d.to_json()
+        data["models"] = [model_store.merged(m, overrides.get((ep.id, m.id))) for m in d.models]
+        return {"endpoint": ep.public(), "status": "online" if d.ok else "offline", **data}
 
     return list(await asyncio.gather(*(one(ep) for ep in endpoints)))
+
+
+class CapsIn(BaseModel):
+    tools: bool | None = None
+    vision: bool | None = None
+    reasoning: bool | None = None
+
+
+class OverrideIn(BaseModel):
+    """Every field null (or missing) means "as detected"; all of them unset removes it."""
+
+    hidden: bool | None = None
+    context_len: int | None = Field(default=None, ge=256, le=100_000_000)
+    caps: CapsIn | None = None
+    # Sampling keys as in chat params, plus `extra_body` (object merged into the request)
+    # and `text_tool_calls` (read `<tool_call>` text for this model).
+    params: dict[str, Any] | None = None
+
+
+@router.put("/models/{endpoint_id}/{model_id:path}")
+async def put_model_override(
+    request: Request, endpoint_id: str, model_id: str, body: OverrideIn
+) -> dict[str, Any]:
+    await _get_or_404(request, endpoint_id)
+    params = dict(body.params or {})
+    if (
+        "extra_body" in params
+        and params["extra_body"] is not None
+        and not isinstance(params["extra_body"], dict)
+    ):
+        raise HTTPException(422, "extra_body must be a JSON object")
+    o = model_store.Override(
+        endpoint_id=endpoint_id,
+        model_id=model_id,
+        hidden=body.hidden,
+        context_len=body.context_len,
+        caps=body.caps.model_dump(exclude_none=True) if body.caps else {},
+        params=params,
+    )
+    saved = await model_store.put(request.app.state.db, o)
+    return {
+        "endpoint_id": endpoint_id,
+        "model_id": model_id,
+        "override": saved.to_json() if saved else None,
+    }

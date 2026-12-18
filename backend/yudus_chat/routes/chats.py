@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from .. import endpoint_store, settings_store
-from ..chat_store import Chat, Chats, Message, new_id, now
+from .. import endpoint_store, model_store, settings_store
+from ..chat_store import Attachment, Chat, Chats, Message, new_id, now
 from ..generation import (
+    THINK_MODES,
     Generation,
     Generations,
     Store,
@@ -19,6 +22,7 @@ from ..generation import (
     provisional_title,
     run_reply,
 )
+from .endpoints import model_info
 
 router = APIRouter()
 
@@ -51,7 +55,9 @@ class ChatPatch(BaseModel):
 
 
 class SendMessage(BaseModel):
-    content: str = Field(min_length=1)
+    content: str = ""
+    # Files uploaded with POST /chats/{id}/attachments, in the order they were attached.
+    attachments: list[str] = Field(default_factory=list, max_length=20)
     # Omit to continue from the active leaf. Set it (null for the first message) to branch:
     # editing a message sends its new text with the edited message's parent.
     parent_id: str | None = None
@@ -73,12 +79,37 @@ class ToolApproval(BaseModel):
     always: bool = False
 
 
+# Images models can take; anything else must be a UTF-8 text file.
+IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_TEXT_BYTES = 2 * 1024 * 1024
+
+
+class AttachmentIn(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    mime: str = Field(default="", max_length=200)
+    # The file, base64-encoded.
+    data: str
+
+
 class DeleteMany(BaseModel):
     ids: list[str] = Field(max_length=10_000)
 
 
 class DeleteAll(BaseModel):
     confirm: Literal["delete all"]
+
+
+def _check_params(params: dict[str, Any] | None) -> dict[str, Any] | None:
+    """`think` is kept with the sampling params: "on" / "off"; "auto" removes it."""
+    if not params or "think" not in params:
+        return params
+    think = params["think"]
+    if think is not None and think not in THINK_MODES:
+        raise HTTPException(422, "think must be auto, on or off")
+    if think in (None, "auto"):
+        params = {k: v for k, v in params.items() if k != "think"}
+    return params
 
 
 def _chats(request: Request) -> Chats:
@@ -127,6 +158,8 @@ async def list_chats(request: Request, q: str | None = None) -> list[dict[str, A
 @router.post("/chats", status_code=201)
 async def create_chat(request: Request, body: ChatCreate) -> dict[str, Any]:
     fields = body.model_dump(exclude={"temporary"}, exclude_none=True)
+    if "params" in fields:
+        fields["params"] = _check_params(fields["params"])
     chat = await _chats(request).create(temporary=body.temporary, **fields)
     return {**chat.to_json(), "messages": [], "generating": False}
 
@@ -151,8 +184,8 @@ async def update_chat(request: Request, chat_id: str, body: ChatPatch) -> dict[s
         raise HTTPException(422, "No such message in this chat")
     if fields.get("active_leaf_id", "") is None:
         del fields["active_leaf_id"]
-    if "params" in fields and fields["params"] is None:
-        fields["params"] = {}
+    if "params" in fields:
+        fields["params"] = _check_params(fields["params"]) or {}
     if "allow_tools" in fields:
         fields["allow_tools"] = list(dict.fromkeys(fields["allow_tools"] or []))
         gen = _gens(request).get(chat_id)
@@ -204,6 +237,67 @@ async def keep_chat(request: Request, chat_id: str) -> dict[str, Any]:
     return kept.to_json()
 
 
+# --- attachments -----------------------------------------------------------------------
+
+
+def _attachment_mime(name: str, mime: str, data: bytes) -> str:
+    mime = mime.lower().split(";")[0].strip()
+    if mime in IMAGE_TYPES:
+        if len(data) > MAX_IMAGE_BYTES:
+            raise HTTPException(413, "Images can be up to 20 MB")
+        return mime
+    if mime.startswith("image/"):
+        raise HTTPException(415, "Images must be PNG, JPEG, WebP or GIF")
+    if len(data) > MAX_TEXT_BYTES:
+        raise HTTPException(413, "Text files can be up to 2 MB")
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise HTTPException(415, f"{name} isn't an image or a text file") from None
+    if b"\x00" in data:
+        raise HTTPException(415, f"{name} isn't an image or a text file")
+    return "text/plain"
+
+
+@router.post("/chats/{chat_id}/attachments", status_code=201)
+async def upload_attachment(request: Request, chat_id: str, body: AttachmentIn) -> dict[str, Any]:
+    """Store a file for the next message. Images: PNG, JPEG, WebP, GIF. Else UTF-8 text."""
+    store, _ = await _find(request, chat_id)
+    try:
+        data = base64.b64decode(body.data, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(422, "data must be base64") from None
+    a = Attachment(
+        id=new_id(),
+        chat_id=chat_id,
+        name=body.name.strip(),
+        mime=_attachment_mime(body.name, body.mime, data),
+        size=len(data),
+        data=data,
+        created_at=now(),
+    )
+    await store.add_attachment(a)
+    return a.meta()
+
+
+@router.get("/chats/{chat_id}/attachments/{attachment_id}")
+async def get_attachment(request: Request, chat_id: str, attachment_id: str) -> Response:
+    store, _ = await _find(request, chat_id)
+    found = await store.attachments(chat_id, [attachment_id])
+    if not found:
+        raise HTTPException(404, "Attachment not found")
+    a = found[0]
+    return Response(
+        a.data,
+        media_type=a.mime if a.is_image else "text/plain; charset=utf-8",
+        headers={
+            "Cache-Control": "private, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; img-src 'self'; sandbox",
+        },
+    )
+
+
 # --- replies ---------------------------------------------------------------------------
 
 
@@ -251,7 +345,13 @@ async def _start_reply(
     await gen.emit("message_start", start)
 
     settings = await settings_store.get_all(request.app.state.db)
-    tools = request.app.state.tools.enabled(settings, chat.tools)
+    info = await model_info(request, ep, model)
+    # A model marked as not handling tools gets none (Settings, Models).
+    tools = (
+        request.app.state.tools.enabled(settings, chat.tools)
+        if model_store.caps_of(info)["tools"]
+        else []
+    )
 
     async def run(g: Generation) -> None:
         await run_reply(
@@ -267,6 +367,7 @@ async def _start_reply(
             title_from=title_from,
             tools=tools,
             data_dir=request.app.state.data_dir,
+            model_info=info,
         )
 
     return _stream(_gens(request).start(gen, run))
@@ -284,12 +385,25 @@ async def send_message(request: Request, chat_id: str, body: SendMessage) -> Str
     if parent_id is not None and await store.message(chat_id, parent_id) is None:
         raise HTTPException(422, "No such message in this chat")
 
+    if not body.content.strip() and not body.attachments:
+        raise HTTPException(422, "Write a message or attach a file")
+    content: Any = body.content
+    if body.attachments:
+        ids = list(dict.fromkeys(body.attachments))
+        found = {a.id: a for a in await store.attachments(chat_id, ids)}
+        missing = [i for i in ids if i not in found]
+        if missing:
+            raise HTTPException(422, "Attachment not found in this chat")
+        content = [
+            *([{"type": "text", "text": body.content}] if body.content.strip() else []),
+            *(found[i].meta() for i in ids),
+        ]
     user = Message(
         id=new_id(),
         chat_id=chat_id,
         parent_id=parent_id,
         role="user",
-        content=body.content,
+        content=content,
         created_at=now(),
     )
     await store.add_message(user)
@@ -298,9 +412,15 @@ async def send_message(request: Request, chat_id: str, body: SendMessage) -> Str
     title_from = None
     if not chat.title:
         # Shown right away; the model's own title replaces it once the first reply is done.
-        fields["title"] = provisional_title(body.content)
+        names = (
+            [p["name"] for p in content if p.get("type") == "attachment"]
+            if body.attachments
+            else []
+        )
+        first = body.content.strip() or ", ".join(names)
+        fields["title"] = provisional_title(first)
         if parent_id is None and not chat.temporary:
-            title_from = body.content
+            title_from = first
     updated = await store.update(chat_id, touch=True, **fields)
     assert updated is not None
     return await _start_reply(

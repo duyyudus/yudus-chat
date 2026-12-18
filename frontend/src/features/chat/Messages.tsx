@@ -6,12 +6,16 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   CopyIcon,
+  PageIcon,
   PencilIcon,
   RetryIcon,
 } from "@/components/icons";
 import { Markdown } from "@/components/Markdown";
+import { attachmentUrl } from "@/lib/api";
 import type { Sources } from "@/lib/citations";
-import type { Msg, Round } from "./store";
+import { formatBytes } from "@/lib/files";
+import { replyText } from "./derive";
+import { useChat, type Attached, type Msg, type Round } from "./store";
 import { ToolCard } from "./ToolCards";
 
 const iconBtn =
@@ -74,6 +78,56 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   );
 }
 
+/** Files on a user message: image thumbnails (click to open) and file chips. */
+export function Attachments({
+  items,
+  align = "end",
+}: {
+  items: Attached[];
+  align?: "end" | "start";
+}) {
+  const chatId = useChat((s) => s.chat?.id);
+  if (items.length === 0) return null;
+  const url = (a: Attached) =>
+    a.previewUrl ?? (chatId && !a.id.includes("-") ? attachmentUrl(chatId, a.id) : undefined);
+  return (
+    <div className={`flex max-w-[80%] flex-wrap gap-2 ${align === "end" ? "justify-end" : ""}`}>
+      {items.map((a) =>
+        a.mime.startsWith("image/") ? (
+          <a
+            key={a.id}
+            href={url(a)}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={a.name}
+            className="block overflow-hidden rounded-xl border border-border"
+          >
+            <img
+              src={url(a)}
+              alt={a.name}
+              className="block max-h-[220px] max-w-[280px] bg-surface object-contain"
+            />
+          </a>
+        ) : (
+          <a
+            key={a.id}
+            href={url(a)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex max-w-[260px] items-center gap-2 rounded-xl border border-border bg-card px-3 py-2 text-[13px] hover:bg-surface-2"
+          >
+            <PageIcon size={16} className="shrink-0 text-accent" />
+            <span className="min-w-0">
+              <span className="block truncate text-text">{a.name}</span>
+              <span className="block text-[11.5px] text-text-faint">{formatBytes(a.size)}</span>
+            </span>
+          </a>
+        ),
+      )}
+    </div>
+  );
+}
+
 interface UserProps {
   message: Msg;
   branch: Branch;
@@ -94,8 +148,9 @@ export function UserBubble({ message, branch, canEdit, onEdit }: UserProps) {
   }, [editing, text]);
 
   if (editing) {
+    const hasFiles = message.attachments.length > 0;
     const submit = () => {
-      if (!text.trim()) return;
+      if (!text.trim() && !hasFiles) return;
       setEditing(false);
       if (text.trim() !== message.content.trim()) onEdit(text);
     };
@@ -118,6 +173,11 @@ export function UserBubble({ message, branch, canEdit, onEdit }: UserProps) {
           }}
           className="block w-full resize-none bg-transparent leading-[1.55] text-text outline-none"
         />
+        {hasFiles && (
+          <p className="text-[12px] text-text-faint">
+            Sent again with {message.attachments.map((a) => a.name).join(", ")}.
+          </p>
+        )}
         <div className="flex justify-end gap-2">
           <button
             type="button"
@@ -129,7 +189,7 @@ export function UserBubble({ message, branch, canEdit, onEdit }: UserProps) {
           <button
             type="button"
             onClick={submit}
-            disabled={!text.trim() || !canEdit}
+            disabled={(!text.trim() && !hasFiles) || !canEdit}
             className="h-8 rounded-lg bg-accent px-3 text-[13px] font-medium text-white hover:brightness-110 disabled:opacity-40"
           >
             Send
@@ -141,9 +201,12 @@ export function UserBubble({ message, branch, canEdit, onEdit }: UserProps) {
 
   return (
     <div className="group flex flex-col items-end gap-1">
-      <div className="max-w-[80%] rounded-[18px] bg-surface px-4 py-3 leading-[1.55] break-words whitespace-pre-wrap">
-        {message.content}
-      </div>
+      <Attachments items={message.attachments} />
+      {message.content && (
+        <div className="user-bubble max-w-[80%] rounded-[18px] bg-surface px-4 py-3 leading-[1.55] break-words whitespace-pre-wrap">
+          {message.content}
+        </div>
+      )}
       <div className="-mr-1 flex items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 has-[[data-branch]]:opacity-100">
         <CopyButton text={message.content} label="Copy message" />
         <button
@@ -241,14 +304,6 @@ interface AssistantProps {
   onRegenerate: () => void;
   /** Search results on the conversation so far, for `[n]` citations. */
   sources?: Sources;
-}
-
-/** Everything the reply wrote, for copying: each round's text and the final text. */
-function replyText(m: Msg): string {
-  return [...m.rounds.map((r) => r.content), m.content]
-    .map((t) => t.trim())
-    .filter(Boolean)
-    .join("\n\n");
 }
 
 export function AssistantReply({

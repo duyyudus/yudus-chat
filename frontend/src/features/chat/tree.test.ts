@@ -76,6 +76,7 @@ describe("export", () => {
       parentId: null,
       role,
       content,
+      attachments: [],
       reasoning: "",
       rounds: [],
       model: role === "assistant" ? "qwen" : null,

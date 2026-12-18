@@ -17,7 +17,7 @@ from platformdirs import user_data_dir
 from . import __version__, db, mcp_store, settings_store
 from .chat_store import Chats
 from .generation import Generations
-from .routes import chats, endpoints, mcp, settings, tools
+from .routes import backup, chats, endpoints, mcp, settings, tools
 from .tools import default_registry
 from .tools.fetch_page import close_client
 from .tools.mcp_tools import McpManager
@@ -77,6 +77,7 @@ def create_app(static_dir: Path | None = STATIC_DIR, data_dir: Path | None = Non
     api.include_router(settings.router)
     api.include_router(tools.router)
     api.include_router(mcp.router)
+    api.include_router(backup.router)
 
     # Last, so it only catches paths no router above matched.
     @api.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])

@@ -11,7 +11,9 @@ import {
   SlidersIcon,
   TrashIcon,
 } from "@/components/icons";
-import { findModel, useModels, visibleModels } from "@/lib/models";
+import type { ThinkMode } from "@/lib/api";
+import type { PendingFile } from "@/lib/files";
+import { findModel, formatTokens, useModels, visibleModels } from "@/lib/models";
 import { Composer } from "@/features/composer/Composer";
 import { collectSources } from "@/lib/citations";
 import {
@@ -27,6 +29,7 @@ import { AssistantReply, UserBubble, type Branch } from "./Messages";
 import { ModelPicker } from "./ModelPicker";
 import { useChat, useSelection } from "./store";
 import { childrenIndex, pathTo } from "./tree";
+import { contextUsed } from "./derive";
 
 const BOTTOM_SLACK = 80;
 
@@ -97,6 +100,56 @@ function RenameDialog({
         </div>
       </form>
     </Modal>
+  );
+}
+
+function ContextMeter({ used, size }: { used: number; size: number | null }) {
+  const frac = size ? Math.min(1, used / size) : 0;
+  const color =
+    frac > 0.9
+      ? "var(--color-danger)"
+      : frac > 0.7
+        ? "var(--color-warn)"
+        : "var(--color-text-muted)";
+  const r = 7;
+  const c = 2 * Math.PI * r;
+  return (
+    <div
+      className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] text-text-muted tabular-nums"
+      title={
+        size
+          ? `Context: ${used.toLocaleString()} of ${size.toLocaleString()} tokens (${Math.round(frac * 100)}%)`
+          : `Context: ${used.toLocaleString()} tokens`
+      }
+      aria-label="Context used"
+    >
+      {size && (
+        <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" className="-rotate-90">
+          <circle
+            cx="9"
+            cy="9"
+            r={r}
+            fill="none"
+            stroke="var(--color-surface-2)"
+            strokeWidth="2.4"
+          />
+          <circle
+            cx="9"
+            cy="9"
+            r={r}
+            fill="none"
+            stroke={color}
+            strokeWidth="2.4"
+            strokeDasharray={`${Math.max(frac * c, frac > 0 ? 1.5 : 0)} ${c}`}
+            strokeLinecap="round"
+          />
+        </svg>
+      )}
+      <span>
+        {formatTokens(used)}
+        {size ? ` / ${formatTokens(size)}` : ""}
+      </span>
+    </div>
   );
 }
 
@@ -226,6 +279,7 @@ export function ChatView() {
   const loadError = useChat((s) => s.loadError);
   const temporary = useChat((s) => s.temporary);
   const draftTools = useChat((s) => s.draft.tools);
+  const draftParams = useChat((s) => s.draft.params);
   const { send, edit, regenerate, switchBranch, stop, update } = useChat.getState();
   const { data: toolList } = useTools();
   const selection = useSelection((s) => s.selection);
@@ -300,30 +354,22 @@ export function ChatView() {
   }, [chatId, jump]);
 
   const ready = !!(selection && current);
-  const onSend = (text: string) => {
+  const onSend = (text: string, files: PendingFile[]) => {
     if (!selection || !current) return;
     atBottomRef.current = true;
-    void send(text, selection);
+    void send(text, selection, files);
   };
 
-  // Ctrl+K: new chat. Ctrl+Shift+Backspace: delete the open chat.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const mod = e.ctrlKey || e.metaKey;
-      if (mod && !e.shiftKey && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        goNewChat();
-      } else if (mod && e.shiftKey && e.key === "Backspace") {
-        const c = useChat.getState().chat;
-        if (!c) return;
-        e.preventDefault();
-        if (c.temporary) goNewChat();
-        else confirmDelete([c.id], c.title);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  const params = (chat ? chat.params : draftParams) ?? {};
+  const think: ThinkMode = params.think ?? "auto";
+  const setThink = (mode: ThinkMode) => {
+    const next = { ...params };
+    if (mode === "auto") delete next.think;
+    else next.think = mode;
+    void update({ params: next }).catch(() => {});
+  };
+  const model = current?.model;
+  const used = contextUsed(path);
 
   const branchFor = (id: string, parentId: string | null): Branch => {
     const list = kids.get(parentId ?? "") ?? [];
@@ -358,6 +404,14 @@ export function ChatView() {
       autoFocus
       tools={composerTools}
       onToggleTools={toggleTools}
+      toolsOffReason={
+        model?.tools === false
+          ? "This model is marked as not handling tools (Settings › Models)"
+          : undefined
+      }
+      vision={model?.vision ?? null}
+      think={think}
+      onThink={model && model.reasoning !== false ? setThink : undefined}
     />
   );
 
@@ -475,6 +529,7 @@ export function ChatView() {
           </button>
         )}
         <ModelPicker />
+        {used !== null && !empty && <ContextMeter used={used} size={model?.context_len ?? null} />}
         <HeaderActions
           onSettings={() => setSettingsOpen(!settingsOpen)}
           settingsOpen={settingsOpen}

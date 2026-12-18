@@ -140,6 +140,7 @@ def test_endpoint_test_sends_api_key(client: TestClient) -> None:
         "/api/endpoints", json={"name": "A", "base_url": f"{LLM}/v1", "api_key": "sk-9"}
     ).json()
     route = respx.get(f"{LLM}/v1/models").respond(json={"data": [{"id": "m"}]})
+    respx.route(host="llm.test").respond(404)
     r = client.post(f"/api/endpoints/{ep['id']}/test").json()
     assert r["ok"] is True
     assert len(r["models"]) == 1

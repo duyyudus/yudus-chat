@@ -15,6 +15,8 @@ import {
   keepChat,
   stopChat,
   updateChat,
+  uploadAttachment,
+  type AttachmentMeta,
   type ChatMeta,
   type ChatPatch,
   type Params,
@@ -25,6 +27,7 @@ import {
   answerToolCall,
 } from "@/lib/api";
 import { streamChat, type ChatEvent, type StreamRequest, type Usage } from "@/lib/chatStream";
+import type { PendingFile } from "@/lib/files";
 import { chatsKey, queryClient, refreshChatList } from "@/lib/queryClient";
 import { childrenIndex, newestLeaf, pathTo } from "./tree";
 
@@ -57,6 +60,11 @@ export interface ToolCall {
   cached?: boolean;
 }
 
+/** A file on a user message. `previewUrl` shows an image before its upload finishes. */
+export interface Attached extends AttachmentMeta {
+  previewUrl?: string;
+}
+
 /** Text the model wrote before a batch of tool calls, and the calls. */
 export interface Round {
   content: string;
@@ -82,6 +90,8 @@ export interface Msg {
   thinkMs?: number;
   /** Tool rounds before the final text (`content` / `reasoning` above). */
   rounds: Round[];
+  /** Files attached to a user message. */
+  attachments: Attached[];
 }
 
 export interface Draft {
@@ -106,7 +116,7 @@ interface ChatState {
   open: (chatId: string) => Promise<void>;
   newChat: (opts?: { temporary?: boolean }) => void;
   setTemporary: (on: boolean) => void;
-  send: (text: string, selection: Selection) => Promise<void>;
+  send: (text: string, selection: Selection, files?: PendingFile[]) => Promise<void>;
   edit: (messageId: string, text: string, selection: Selection) => Promise<void>;
   regenerate: (messageId: string, selection: Selection) => Promise<void>;
   switchBranch: (messageId: string, dir: -1 | 1) => void;
@@ -151,8 +161,13 @@ export function contentText(content: ServerMessage["content"]): string {
   if (typeof content === "string") return content;
   return content
     .filter((p) => p.type === "text")
-    .map((p) => p.text ?? "")
+    .map((p) => (p.type === "text" ? (p.text ?? "") : ""))
     .join("\n");
+}
+
+export function contentAttachments(content: ServerMessage["content"]): AttachmentMeta[] {
+  if (typeof content === "string") return [];
+  return content.filter((p): p is AttachmentMeta => p.type === "attachment");
 }
 
 function roundFromServer(r: ServerRound): Round {
@@ -187,6 +202,7 @@ export function fromServer(m: ServerMessage): Msg | null {
     status: m.role === "user" ? "done" : (s.status ?? "done"),
     createdAt: m.created_at,
     rounds: (m.tool_calls ?? []).map(roundFromServer),
+    attachments: contentAttachments(m.content),
   };
   if (s.error) msg.error = s.error;
   if (s.finish_reason) msg.finishReason = s.finish_reason;
@@ -196,6 +212,7 @@ export function fromServer(m: ServerMessage): Msg | null {
       prompt_tokens: s.prompt_tokens ?? null,
       completion_tokens: s.completion_tokens ?? null,
       tok_per_s: s.tok_per_s ?? null,
+      context_tokens: s.context_tokens ?? null,
     };
   }
   return msg;
@@ -259,6 +276,7 @@ export const useChat = create<ChatState>()((set, get) => {
     status: "streaming",
     createdAt: nowIso(),
     rounds: [],
+    attachments: [],
   });
 
   /** Apply `fn` to one tool call of the reply. */
@@ -341,7 +359,16 @@ export const useChat = create<ChatState>()((set, get) => {
             const real = fromServer(ev);
             if (!real) break;
             if (ids.userId && get().messages[ids.userId]) {
-              rekey(chatId, ids.userId, real.id, { createdAt: real.createdAt });
+              const previews = new Map(
+                (get().messages[ids.userId]?.attachments ?? []).map((a) => [a.id, a.previewUrl]),
+              );
+              rekey(chatId, ids.userId, real.id, {
+                createdAt: real.createdAt,
+                attachments: real.attachments.map((a) => ({
+                  ...a,
+                  ...(previews.get(a.id) ? { previewUrl: previews.get(a.id) } : {}),
+                })),
+              });
             } else if (!get().messages[real.id]) {
               set((s) => ({ messages: { ...s.messages, [real.id]: real } }));
             }
@@ -452,6 +479,7 @@ export const useChat = create<ChatState>()((set, get) => {
                 prompt_tokens: ev.prompt_tokens,
                 completion_tokens: ev.completion_tokens,
                 tok_per_s: ev.tok_per_s,
+                context_tokens: ev.context_tokens ?? null,
               };
               patchMsg(chatId, replyId, () => ({ usage }));
             }
@@ -568,9 +596,9 @@ export const useChat = create<ChatState>()((set, get) => {
       if (!get().chat) set({ temporary: on });
     },
 
-    async send(text, selection) {
+    async send(text, selection, files = []) {
       const content = text.trim();
-      if (!content || get().streaming) return;
+      if ((!content && files.length === 0) || get().streaming) return;
       const user: Msg = {
         id: tempId(),
         parentId: get().leafId,
@@ -581,13 +609,34 @@ export const useChat = create<ChatState>()((set, get) => {
         status: "done",
         createdAt: nowIso(),
         rounds: [],
+        attachments: files.map((f) => ({
+          type: "attachment",
+          id: f.key,
+          name: f.name,
+          mime: f.mime,
+          size: f.size,
+          ...(f.previewUrl ? { previewUrl: f.previewUrl } : {}),
+        })),
       };
       const reply = placeholder(user.id, selection.modelId);
       addMsgs(user, reply);
       set({ streaming: true });
       let chat: ChatMeta;
+      const attachmentIds: string[] = [];
       try {
         chat = await ensureChat(selection);
+        // Upload, then point the optimistic message's files at the stored ones.
+        for (const f of files) {
+          const meta = await uploadAttachment(chat.id, {
+            name: f.name,
+            mime: f.mime,
+            data: f.data,
+          });
+          attachmentIds.push(meta.id);
+          patchMsg(chat.id, user.id, (m) => ({
+            attachments: m.attachments.map((a) => (a.id === f.key ? { ...a, ...meta } : a)),
+          }));
+        }
       } catch (e) {
         set({ streaming: false });
         set((s) => ({
@@ -607,6 +656,7 @@ export const useChat = create<ChatState>()((set, get) => {
           kind: "send",
           chatId: chat.id,
           content,
+          attachments: attachmentIds,
           parentId: user.parentId,
           endpointId: selection.endpointId,
           model: selection.modelId,
@@ -619,7 +669,10 @@ export const useChat = create<ChatState>()((set, get) => {
       const content = text.trim();
       const { chat, messages, streaming } = get();
       const original = messages[messageId];
-      if (!content || !chat || streaming || !original) return;
+      if ((!content && original?.attachments.length === 0) || !chat || streaming || !original) {
+        return;
+      }
+      // The edited message keeps its files.
       const user: Msg = { ...original, id: tempId(), content, createdAt: nowIso() };
       const reply = placeholder(user.id, selection.modelId);
       addMsgs(user, reply);
@@ -628,6 +681,7 @@ export const useChat = create<ChatState>()((set, get) => {
           kind: "send",
           chatId: chat.id,
           content,
+          attachments: original.attachments.map((a) => a.id),
           parentId: original.parentId,
           endpointId: selection.endpointId,
           model: selection.modelId,

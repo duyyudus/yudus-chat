@@ -28,7 +28,7 @@ from typing import Any
 import httpx
 
 from .endpoint_store import Endpoint
-from .llm.client import stream_chat
+from .llm.client import UpstreamError, stream_chat
 from .tools.registry import ArgumentError, CallRunner, Tool, ToolContext, parse_arguments
 
 DEFAULT_MAX_ROUNDS = 8
@@ -78,17 +78,26 @@ class ReplyState:
             self.think_ms = round((time.perf_counter() - self.think_started) * 1000)
 
     def add_usage(self, data: dict[str, Any]) -> dict[str, Any]:
-        """Totals across rounds: tokens written add up; the prompt size is the latest."""
+        """Totals across rounds: tokens written add up; the prompt size is the latest.
+
+        `context_tokens` is how much of the context the conversation fills after this round:
+        the round's prompt plus what it wrote.
+        """
         if isinstance(data.get("completion_tokens"), int):
             self.completion_tokens += data["completion_tokens"]
             self.usage["completion_tokens"] = self.completion_tokens
         for k in ("prompt_tokens", "tok_per_s"):
             if data.get(k) is not None:
                 self.usage[k] = data[k]
+        if isinstance(data.get("prompt_tokens"), int):
+            self.usage["context_tokens"] = data["prompt_tokens"] + (
+                data.get("completion_tokens") or 0
+            )
         return {
             "prompt_tokens": self.usage.get("prompt_tokens"),
             "completion_tokens": self.usage.get("completion_tokens"),
             "tok_per_s": self.usage.get("tok_per_s"),
+            "context_tokens": self.usage.get("context_tokens"),
         }
 
     def close_round(self) -> Round:
@@ -215,12 +224,16 @@ async def run_loop(
     max_rounds: int = DEFAULT_MAX_ROUNDS,
     text_tools: bool = False,
     approvals: Approvals | None = None,
+    retry_without: list[str] | None = None,
 ) -> str:
     """Stream the reply, running tool calls between rounds. Returns the finish reason.
 
     After `max_rounds` tool rounds the model is asked to answer without tools.
+    `retry_without`: request keys to drop and try once more if the server rejects the request
+    (HTTP 400 / 422) before streaming anything: optional switches some servers refuse.
     Raises UpstreamError; cancelling stops the stream and any running tool.
     """
+    body = dict(body)
     approvals = approvals or Approvals()
     entries: dict[str, dict[str, Any]] = {}
 
@@ -257,18 +270,29 @@ async def run_loop(
             if last:
                 request["tool_choice"] = "none"
         calls: list[dict[str, Any]] = []
-        async for event, data in stream_chat(
-            http, ep, request, text_tools=text_tools and bool(tools)
-        ):
-            if event in ("reasoning_delta", "content_delta"):
-                state.add(event, data["text"])
-                await emit(event, data)
-            elif event == "tool_calls":
-                calls = data["calls"]
-            elif event == "usage":
-                await emit("usage", state.add_usage(data))
-            elif event == "done":
-                finish_reason = data.get("finish_reason") or "stop"
+        streamed = False
+        try:
+            async for event, data in stream_chat(
+                http, ep, request, text_tools=text_tools and bool(tools)
+            ):
+                streamed = True
+                if event in ("reasoning_delta", "content_delta"):
+                    state.add(event, data["text"])
+                    await emit(event, data)
+                elif event == "tool_calls":
+                    calls = data["calls"]
+                elif event == "usage":
+                    await emit("usage", state.add_usage(data))
+                elif event == "done":
+                    finish_reason = data.get("finish_reason") or "stop"
+        except UpstreamError as exc:
+            droppable = [k for k in retry_without or [] if k in body]
+            if streamed or not droppable or not str(exc).startswith(("HTTP 400", "HTTP 422")):
+                raise
+            for k in droppable:
+                body.pop(k)
+            retry_without = []
+            continue
         if not calls or not tools or last:
             return "stop" if finish_reason == "tool_calls" else finish_reason
 

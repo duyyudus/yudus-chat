@@ -456,6 +456,8 @@ def llm() -> Iterator[FakeLLM]:
     fake = FakeLLM()
     with respx.mock:
         respx.post(COMPLETIONS).mock(side_effect=fake)
+        # Model detection (/v1/models, /props…) finds nothing: capabilities as defaults.
+        respx.route(host="llm.test").respond(404)
         yield fake
 
 

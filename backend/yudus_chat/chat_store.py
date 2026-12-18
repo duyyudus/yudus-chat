@@ -121,6 +121,43 @@ CHAT_FIELDS = (
 JSON_COLUMNS = {"params": "params_json", "tools": "tools_json", "allow_tools": "allow_tools_json"}
 
 
+@dataclass(slots=True)
+class Attachment:
+    """A file attached to a user message: an image, or a text file."""
+
+    id: str
+    chat_id: str
+    name: str
+    mime: str
+    size: int
+    data: bytes
+    created_at: str
+
+    @property
+    def is_image(self) -> bool:
+        return self.mime.startswith("image/")
+
+    def meta(self) -> dict[str, Any]:
+        """The content part a message keeps for it (the data stays in the attachments table)."""
+        return {
+            "type": "attachment",
+            "id": self.id,
+            "name": self.name,
+            "mime": self.mime,
+            "size": self.size,
+        }
+
+
+def attachment_ids(content: Any) -> list[str]:
+    if not isinstance(content, list):
+        return []
+    return [
+        str(p["id"])
+        for p in content
+        if isinstance(p, dict) and p.get("type") == "attachment" and p.get("id")
+    ]
+
+
 def content_text(content: Any) -> str:
     if isinstance(content, str):
         return content
@@ -346,13 +383,51 @@ class SqliteChats:
             )
             await self.db.commit()
 
-    async def import_chat(self, chat: Chat, messages: list[Message]) -> None:
-        """Write a whole chat at once (keeping a temporary chat)."""
+    async def add_attachment(self, a: Attachment) -> None:
+        async with self.lock:
+            await self._insert_attachment(a)
+            await self.db.commit()
+
+    async def _insert_attachment(self, a: Attachment) -> None:
+        await self.db.execute(
+            "INSERT INTO attachments (id, chat_id, name, mime, size, data, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (a.id, a.chat_id, a.name, a.mime, a.size, a.data, a.created_at),
+        )
+
+    async def attachments(self, chat_id: str, ids: list[str] | None = None) -> list[Attachment]:
+        """The chat's attachments (all of them, or just `ids`)."""
+        sql, args = "SELECT * FROM attachments WHERE chat_id = ?", [chat_id]
+        if ids is not None:
+            if not ids:
+                return []
+            sql += f" AND id IN ({','.join('?' * len(ids))})"
+            args += ids
+        async with self.db.execute(sql + " ORDER BY created_at, rowid", args) as cur:
+            return [
+                Attachment(
+                    id=r["id"],
+                    chat_id=r["chat_id"],
+                    name=r["name"],
+                    mime=r["mime"],
+                    size=r["size"],
+                    data=bytes(r["data"]),
+                    created_at=r["created_at"],
+                )
+                for r in await cur.fetchall()
+            ]
+
+    async def import_chat(
+        self, chat: Chat, messages: list[Message], attachments: list[Attachment] | None = None
+    ) -> None:
+        """Write a whole chat at once (keeping a temporary chat, importing a backup)."""
         async with self.lock:
             try:
                 await self._insert_chat(replace(chat, temporary=False))
                 for m in messages:
                     await self._insert_message(m)
+                for a in attachments or []:
+                    await self._insert_attachment(a)
                 await self.db.commit()
             except BaseException:
                 await self.db.rollback()
@@ -371,7 +446,11 @@ class SqliteChats:
                     found = [r[0] for r in await cur.fetchall()]
                 if found:
                     fm = ",".join("?" * len(found))
-                    for table, col in (("messages_fts", "chat_id"), ("messages", "chat_id")):
+                    for table, col in (
+                        ("messages_fts", "chat_id"),
+                        ("messages", "chat_id"),
+                        ("attachments", "chat_id"),
+                    ):
                         await self.db.execute(f"DELETE FROM {table} WHERE {col} IN ({fm})", found)
                     await self.db.execute(f"DELETE FROM chats WHERE id IN ({fm})", found)
                 await self.db.commit()
@@ -386,6 +465,7 @@ class SqliteChats:
                 async with self.db.execute("SELECT COUNT(*) FROM chats") as cur:
                     row = await cur.fetchone()
                 await self.db.execute("DELETE FROM messages_fts")
+                await self.db.execute("DELETE FROM attachments")
                 await self.db.execute("DELETE FROM messages")
                 await self.db.execute("DELETE FROM chats")
                 await self.db.commit()
@@ -402,6 +482,7 @@ class SqliteChats:
 class _TempChat:
     chat: Chat
     messages: dict[str, Message] = field(default_factory=dict)
+    attachments: dict[str, Attachment] = field(default_factory=dict)
     last_used: float = field(default_factory=time.monotonic)
 
 
@@ -472,12 +553,27 @@ class MemoryChats:
             entry.messages[msg.id] = replace(msg)
             entry.chat.updated_at = now()
 
+    async def add_attachment(self, a: Attachment) -> None:
+        entry = self._entry(a.chat_id)
+        if entry:
+            entry.attachments[a.id] = a
+
+    async def attachments(self, chat_id: str, ids: list[str] | None = None) -> list[Attachment]:
+        entry = self._entry(chat_id)
+        if not entry:
+            return []
+        if ids is None:
+            return list(entry.attachments.values())
+        return [entry.attachments[i] for i in ids if i in entry.attachments]
+
     async def delete(self, ids: list[str]) -> list[str]:
         return [cid for cid in ids if self._chats.pop(cid, None) is not None]
 
-    def pop(self, chat_id: str) -> tuple[Chat, list[Message]] | None:
+    def pop(self, chat_id: str) -> tuple[Chat, list[Message], list[Attachment]] | None:
         entry = self._chats.pop(chat_id, None)
-        return (entry.chat, list(entry.messages.values())) if entry else None
+        if not entry:
+            return None
+        return entry.chat, list(entry.messages.values()), list(entry.attachments.values())
 
 
 class Chats:
@@ -510,9 +606,9 @@ class Chats:
         popped = self.temp.pop(chat_id)
         if popped is None:
             return None
-        chat, messages = popped
+        chat, messages, attachments = popped
         chat.updated_at = now()
-        await self.saved.import_chat(chat, messages)
+        await self.saved.import_chat(chat, messages, attachments)
         return await self.saved.get(chat_id)
 
     async def delete(self, ids: list[str]) -> list[str]:

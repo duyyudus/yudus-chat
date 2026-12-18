@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useUi } from "@/app/ui";
 import {
   ChevronLeftIcon,
@@ -10,14 +10,23 @@ import {
   TrashIcon,
   WrenchIcon,
 } from "@/components/icons";
+import { useAppearance, REPLY_SIZES, type ReplyFont, type Theme } from "@/app/appearance";
+import { MOD } from "@/app/shortcuts";
 import {
   createEndpoint,
   deleteEndpoint,
+  exportBackup,
+  importBackup,
+  scanEndpoints,
   testEndpoint,
   updateEndpoint,
   type EndpointInput,
+  type EndpointKind,
   type EndpointModels,
+  type ImportReport,
+  type ScanResult,
 } from "@/lib/api";
+import { chatsKey } from "@/lib/queryClient";
 import { modelsKey, useModels } from "@/lib/models";
 import { StatusDot } from "@/features/chat/ModelPicker";
 import { forgetChats, saveSettings, useSettings, useTools } from "@/features/chat/actions";
@@ -26,10 +35,12 @@ import { deleteAllChats, listChats, type SearchSettings } from "@/lib/api";
 import { buttonDanger, buttonSecondary, Modal } from "@/components/Dialog";
 import { btn, CommitNumber, field, fieldInput, input, SettingRow, Toggle } from "./controls";
 import { McpSection } from "./McpServers";
+import { ModelsSection } from "./ModelsSection";
 import { PythonToolOptions } from "./PythonTool";
 
 const SECTIONS = [
   { id: "endpoints", label: "Endpoints" },
+  { id: "models", label: "Models" },
   { id: "tools", label: "Tools" },
   { id: "defaults", label: "Chat defaults" },
   { id: "data", label: "Appearance & data" },
@@ -91,6 +102,7 @@ export function SettingsView() {
               ))}
             </div>
             {section === "endpoints" && <EndpointsSection />}
+            {section === "models" && <ModelsSection />}
             {section === "tools" && <ToolsSection />}
             {section === "defaults" && <DefaultsSection />}
             {section === "data" && <DataSection />}
@@ -101,9 +113,124 @@ export function SettingsView() {
   );
 }
 
+function ScanPanel({ onClose }: { onClose: () => void }) {
+  const qc = useQueryClient();
+  const [found, setFound] = useState<ScanResult[] | null>(null);
+  const [busy, setBusy] = useState(true);
+  const [err, setErr] = useState<string | null>(null);
+  const [adding, setAdding] = useState<string | null>(null);
+
+  const scan = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      setFound((await scanEndpoints()).found);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  useEffect(() => {
+    let live = true;
+    scanEndpoints()
+      .then((r) => live && setFound(r.found))
+      .catch((e: unknown) => live && setErr(e instanceof Error ? e.message : String(e)))
+      .finally(() => live && setBusy(false));
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const add = async (r: ScanResult) => {
+    setAdding(r.base_url);
+    setErr(null);
+    try {
+      await createEndpoint({ name: `${r.server} :${r.port}`, base_url: r.base_url });
+      await qc.invalidateQueries({ queryKey: modelsKey });
+      setFound(
+        (cur) => cur?.map((f) => (f.base_url === r.base_url ? { ...f, added: true } : f)) ?? null,
+      );
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAdding(null);
+    }
+  };
+
+  return (
+    <div className="rounded-xl border border-border bg-card p-4">
+      <div className="flex items-center justify-between gap-3">
+        <div className="text-[14px]">Servers on this computer</div>
+        <div className="flex gap-2">
+          <button type="button" className={btn} disabled={busy} onClick={() => void scan()}>
+            {busy ? "Scanning…" : "Scan again"}
+          </button>
+          <button type="button" className={btn} onClick={onClose}>
+            Close
+          </button>
+        </div>
+      </div>
+      <p className="mt-0.5 text-[12.5px] text-text-faint">
+        Looks for OpenAI-compatible servers on the usual ports: 8080 and 8001 (llama.cpp), 1234 (LM
+        Studio), 11434 (Ollama), 8000 (vLLM), 5000 (TabbyAPI), 5001 (KoboldCpp).
+      </p>
+      {found && found.length === 0 && !busy && (
+        <p className="mt-3 text-[13px] text-text-muted">Nothing answered. Is the server running?</p>
+      )}
+      {found && found.length > 0 && (
+        <ul className="mt-3 flex flex-col gap-2">
+          {found.map((r) => (
+            <li
+              key={r.base_url}
+              className="flex items-center gap-3 rounded-lg border border-surface-2 bg-bg px-3 py-2"
+            >
+              <StatusDot status="online" />
+              <div className="min-w-0 flex-1">
+                <div className="text-[13.5px]">
+                  {r.server}{" "}
+                  <span className="font-mono text-[12px] text-text-faint">{r.base_url}</span>
+                </div>
+                <div className="truncate text-[12px] text-text-faint">
+                  {r.needs_key
+                    ? "Needs an API key"
+                    : `${r.models.length} model${r.models.length === 1 ? "" : "s"}${r.models.length ? ": " + r.models.join(", ") : ""}`}
+                </div>
+              </div>
+              {r.added ? (
+                <span className="text-[12.5px] text-text-faint">Added</span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={adding !== null}
+                  onClick={() => void add(r)}
+                  className="h-8 rounded-lg bg-accent px-3 text-[13px] font-medium text-white hover:brightness-110 disabled:opacity-50"
+                >
+                  {adding === r.base_url ? "Adding…" : "Add"}
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {err && <p className="mt-3 text-[13px] text-danger">{err}</p>}
+    </div>
+  );
+}
+
+const KINDS: [EndpointKind, string][] = [
+  ["auto", "Detect automatically"],
+  ["llamacpp", "llama.cpp"],
+  ["lmstudio", "LM Studio"],
+  ["ollama", "Ollama"],
+  ["vllm", "vLLM"],
+  ["generic", "Other (OpenAI API only)"],
+];
+
 function EndpointsSection() {
   const { data, isLoading, error } = useModels();
   const [adding, setAdding] = useState(false);
+  const [scanning, setScanning] = useState(false);
 
   return (
     <section className="min-w-0 flex-1">
@@ -115,18 +242,30 @@ function EndpointsSection() {
             <code className="font-mono text-[12px] text-text-muted">GET /v1/models</code>.
           </p>
         </div>
-        {!adding && (
-          <button
-            type="button"
-            onClick={() => setAdding(true)}
-            className="h-9 shrink-0 rounded-lg bg-accent px-3.5 text-[13px] font-medium text-white hover:brightness-110"
-          >
-            Add endpoint
-          </button>
-        )}
+        <div className="flex shrink-0 gap-2">
+          {!scanning && (
+            <button
+              type="button"
+              onClick={() => setScanning(true)}
+              className="h-9 rounded-lg border border-border px-3.5 text-[13px] text-text-soft hover:bg-surface-2"
+            >
+              Scan localhost
+            </button>
+          )}
+          {!adding && (
+            <button
+              type="button"
+              onClick={() => setAdding(true)}
+              className="h-9 rounded-lg bg-accent px-3.5 text-[13px] font-medium text-white hover:brightness-110"
+            >
+              Add endpoint
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="mt-4 flex flex-col gap-3">
+        {scanning && <ScanPanel onClose={() => setScanning(false)} />}
         {adding && <AddEndpoint onDone={() => setAdding(false)} />}
         {isLoading && <p className="text-sm text-text-faint">Loading…</p>}
         {error && <p className="text-sm text-danger">Couldn't load endpoints: {error.message}</p>}
@@ -340,6 +479,20 @@ function EndpointCard({ entry }: { entry: EndpointModels }) {
             )}
           </div>
         </Field>
+        <Field label="Server type">
+          <select
+            value={ep.kind}
+            onChange={(e) => save({ kind: e.target.value as EndpointKind })}
+            className={fieldInput}
+          >
+            {KINDS.map(([k, label]) => (
+              <option key={k} value={k}>
+                {label}
+                {k === "auto" && entry.server ? ` (found ${entry.server})` : ""}
+              </option>
+            ))}
+          </select>
+        </Field>
       </div>
 
       {visible.length > 0 && (
@@ -493,7 +646,7 @@ function ToolsSection() {
                   <div className="flex items-center gap-2 text-[14.5px] font-semibold">
                     {t.name}
                     {t.name === "web_search" && (
-                      <span className="rounded-md bg-accent/14 px-1.5 py-0.5 text-[11.5px] font-medium text-[#F2C2AC]">
+                      <span className="rounded-md bg-accent/14 px-1.5 py-0.5 text-[11.5px] font-medium text-accent-soft">
                         keyless
                       </span>
                     )}
@@ -657,6 +810,234 @@ function DefaultsSection() {
   );
 }
 
+const THEMES: [Theme, string][] = [
+  ["dark", "Dark"],
+  ["light", "Light"],
+  ["system", "System"],
+];
+const FONTS: [ReplyFont, string][] = [
+  ["serif", "Serif"],
+  ["sans", "Sans"],
+];
+
+function Segmented<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  options: [T, string][];
+  value: T;
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div
+      role="radiogroup"
+      aria-label={label}
+      className="flex rounded-lg border border-border p-0.5"
+    >
+      {options.map(([v, text]) => (
+        <button
+          key={v}
+          type="button"
+          role="radio"
+          aria-checked={value === v}
+          onClick={() => onChange(v)}
+          className="h-7 rounded-md px-3 text-[13px] text-text-muted hover:text-text aria-checked:bg-surface-2 aria-checked:text-text"
+        >
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function AppearanceRows() {
+  const { theme, replyFont, replySize, set } = useAppearance();
+  return (
+    <>
+      <SettingRow title="Theme" sub="Warm dark by default; System follows your OS.">
+        <Segmented
+          label="Theme"
+          options={THEMES}
+          value={theme}
+          onChange={(t) => set({ theme: t })}
+        />
+      </SettingRow>
+      <SettingRow
+        title="Reply font"
+        sub="Replies in a serif (as on claude.ai) or the interface sans."
+      >
+        <Segmented
+          label="Reply font"
+          options={FONTS}
+          value={replyFont}
+          onChange={(f) => set({ replyFont: f })}
+        />
+      </SettingRow>
+      <div className="rounded-xl border border-border bg-card px-4 py-3.5">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <div className="text-[14px]">Reply text size</div>
+            <div className="mt-0.5 text-[12.5px] text-text-faint">{replySize}px</div>
+          </div>
+          <div className="flex items-center gap-3">
+            <input
+              type="range"
+              aria-label="Reply text size"
+              min={REPLY_SIZES.min}
+              max={REPLY_SIZES.max}
+              step={0.5}
+              value={replySize}
+              onChange={(e) => set({ replySize: Number(e.target.value) })}
+              className="w-[180px] accent-[var(--color-accent)]"
+            />
+            {replySize !== REPLY_SIZES.default && (
+              <button
+                type="button"
+                className="text-[12.5px] text-link hover:underline"
+                onClick={() => set({ replySize: REPLY_SIZES.default })}
+              >
+                Reset
+              </button>
+            )}
+          </div>
+        </div>
+        <p
+          className="reply mt-3 border-t border-surface-2 pt-3 text-text-soft"
+          style={{ lineHeight: 1.6 }}
+        >
+          The quick brown fox jumps over the lazy dog. Replies look like this.
+        </p>
+      </div>
+    </>
+  );
+}
+
+function BackupRows() {
+  const qc = useQueryClient();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState<null | "export" | "import">(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [report, setReport] = useState<ImportReport | null>(null);
+
+  const doExport = async () => {
+    setBusy("export");
+    setErr(null);
+    try {
+      const blob = await exportBackup();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `yudus-chat-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const doImport = async (file: File) => {
+    setBusy("import");
+    setErr(null);
+    setReport(null);
+    try {
+      let data: unknown;
+      try {
+        data = JSON.parse(await file.text());
+      } catch {
+        throw new Error("That file isn't JSON");
+      }
+      const r = await importBackup(data);
+      setReport(r);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: chatsKey }),
+        qc.invalidateQueries({ queryKey: modelsKey }),
+        qc.invalidateQueries({ queryKey: ["settings"] }),
+        qc.invalidateQueries({ queryKey: ["mcp-servers"] }),
+        qc.invalidateQueries({ queryKey: ["tools"] }),
+      ]);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const summary = (r: ImportReport) => {
+    const parts = [`${r.chats} chat${r.chats === 1 ? "" : "s"} added`];
+    if (r.chats_skipped) parts.push(`${r.chats_skipped} already here`);
+    if (r.endpoints) parts.push(`${r.endpoints} endpoint${r.endpoints === 1 ? "" : "s"}`);
+    if (r.model_overrides)
+      parts.push(`${r.model_overrides} model setting${r.model_overrides === 1 ? "" : "s"}`);
+    if (r.mcp_servers) parts.push(`${r.mcp_servers} MCP server${r.mcp_servers === 1 ? "" : "s"}`);
+    if (r.settings) parts.push("settings restored");
+    return parts.join(" · ");
+  };
+
+  return (
+    <div className="rounded-xl border border-border bg-card px-4 py-3.5">
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="text-[14px]">Backup</div>
+          <div className="mt-0.5 text-[12.5px] text-text-faint">
+            One JSON file with every saved chat (and its files), endpoints, model settings, MCP
+            servers and settings. API keys and MCP secrets are left out. Importing only adds what
+            isn't here yet.
+          </div>
+        </div>
+        <div className="flex shrink-0 gap-2">
+          <button
+            type="button"
+            className={btn}
+            disabled={busy !== null}
+            onClick={() => void doExport()}
+          >
+            {busy === "export" ? "Exporting…" : "Export"}
+          </button>
+          <button
+            type="button"
+            className={btn}
+            disabled={busy !== null}
+            onClick={() => fileRef.current?.click()}
+          >
+            {busy === "import" ? "Importing…" : "Import…"}
+          </button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="application/json,.json"
+            hidden
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = "";
+              if (f) void doImport(f);
+            }}
+          />
+        </div>
+      </div>
+      {report && (
+        <div className="mt-3 text-[13px] text-text-soft" role="status">
+          Imported: {summary(report)}.
+          {report.errors.length > 0 && (
+            <ul className="mt-1 list-disc pl-5 text-[12.5px] text-danger">
+              {report.errors.map((e) => (
+                <li key={e}>{e}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      {err && <p className="mt-3 text-[13px] text-danger">{err}</p>}
+    </div>
+  );
+}
+
 function DataSection() {
   const { data: settings } = useSettings();
   const [deleting, setDeleting] = useState(false);
@@ -664,8 +1045,21 @@ function DataSection() {
     <section className="flex flex-col gap-4">
       <SectionHeading
         title="Appearance & data"
-        sub="Chats are stored on this computer only. Theme and font settings arrive later."
+        sub="Appearance is kept in this browser. Chats are stored on this computer only."
       />
+      <AppearanceRows />
+      <SettingRow
+        title="Keyboard shortcuts"
+        sub={`New chat, search, sidebar, copy the last reply… (${MOD}+/ shows them anywhere).`}
+      >
+        <button
+          type="button"
+          className={btn}
+          onClick={() => useUi.getState().setShortcutsOpen(true)}
+        >
+          Show
+        </button>
+      </SettingRow>
       {settings && (
         <SettingRow
           title="Ask before leaving a temporary chat"
@@ -678,6 +1072,7 @@ function DataSection() {
           />
         </SettingRow>
       )}
+      <BackupRows />
       <SettingRow
         title="Delete all chats"
         sub="Every saved chat and all its replies. This can't be undone."

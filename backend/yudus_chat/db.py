@@ -82,6 +82,28 @@ MIGRATIONS: list[str] = [
         created_at TEXT NOT NULL
     );
     """,
+    # M5: per-model overrides; files attached to user messages (images, text files).
+    """
+    CREATE TABLE model_overrides (
+        endpoint_id TEXT NOT NULL REFERENCES endpoints (id) ON DELETE CASCADE,
+        model_id TEXT NOT NULL,
+        hidden INTEGER,                   -- null = as detected
+        context_len INTEGER,
+        caps_json TEXT,                   -- {"tools": bool, "vision": bool, "reasoning": bool}
+        params_json TEXT,                 -- sampling, extra_body, text_tool_calls
+        PRIMARY KEY (endpoint_id, model_id)
+    );
+    CREATE TABLE attachments (
+        id TEXT PRIMARY KEY,
+        chat_id TEXT NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        mime TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        data BLOB NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX attachments_chat ON attachments (chat_id);
+    """,
 ]
 
 

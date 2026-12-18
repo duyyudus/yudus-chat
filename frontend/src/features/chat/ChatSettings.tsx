@@ -4,7 +4,9 @@ import type { Params } from "@/lib/api";
 import { useSettings } from "./actions";
 import { useChat } from "./store";
 
-const FIELDS: { key: keyof Params; label: string; step: string; min?: number; max?: number }[] = [
+type SamplingKey = Exclude<keyof Params, "think">;
+
+const FIELDS: { key: SamplingKey; label: string; step: string; min?: number; max?: number }[] = [
   { key: "temperature", label: "Temperature", step: "0.05", min: 0, max: 5 },
   { key: "top_p", label: "Top P", step: "0.01", min: 0, max: 1 },
   { key: "top_k", label: "Top K", step: "1", min: 0 },
@@ -37,7 +39,7 @@ function SamplingInputs({ value, placeholders, onChange }: SamplingProps) {
     ),
   );
 
-  const commit = (key: keyof Params) => {
+  const commit = (key: SamplingKey) => {
     const raw = (text[key] ?? "").trim();
     const num = raw === "" ? null : Number(raw);
     if (num !== null && !Number.isFinite(num)) return;
