@@ -135,3 +135,25 @@ async def stream_chat(
         raise UpstreamError(describe_error(exc)) from exc
     for ev in turn.finish():
         yield ev
+
+
+async def complete(
+    client: httpx.AsyncClient, ep: Endpoint, body: dict[str, Any], seconds: float = 30.0
+) -> str:
+    """One non-streamed completion; returns the reply text with any `<think>` part removed."""
+    url = f"{api_base(ep.base_url)}/chat/completions"
+    try:
+        r = await client.post(
+            url, json={**body, "stream": False}, headers=auth_headers(ep), timeout=seconds
+        )
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
+        raise UpstreamError(describe_error(exc)) from exc
+    if r.status_code >= 400:
+        raise UpstreamError(f"HTTP {r.status_code}: {error_message(r.text)}")
+    try:
+        content = r.json()["choices"][0]["message"].get("content") or ""
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+        raise UpstreamError("Unexpected completion response") from exc
+    splitter = ThinkSplitter()
+    parts = splitter.feed(str(content)) + splitter.flush()
+    return "".join(t for kind, t in parts if kind == "content")

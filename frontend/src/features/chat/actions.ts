@@ -1,0 +1,146 @@
+/** Chat actions shared by the sidebar, the chat header and keyboard shortcuts. */
+
+import { useQuery } from "@tanstack/react-query";
+import { useUi } from "@/app/ui";
+import {
+  deleteChats,
+  getChat,
+  getSettings,
+  putSettings,
+  type ChatSummary,
+  type Settings,
+  updateChat,
+} from "@/lib/api";
+import { chatsKey, queryClient } from "@/lib/queryClient";
+import { pathTo } from "./tree";
+import { fromServer, useChat, type Msg } from "./store";
+
+export const settingsKey = ["settings"] as const;
+
+export function useSettings() {
+  return useQuery({ queryKey: settingsKey, queryFn: getSettings, staleTime: Infinity });
+}
+
+export async function saveSettings(patch: Partial<Settings>) {
+  queryClient.setQueryData(settingsKey, await putSettings(patch));
+}
+
+/** Run `action` now, or after confirming that the open temporary chat will be lost. */
+export function guardLeave(action: () => void) {
+  const { chat, messages } = useChat.getState();
+  const settings = queryClient.getQueryData<Settings>(settingsKey);
+  const ask = settings?.confirm_temp_leave ?? true;
+  if (!chat?.temporary || Object.keys(messages).length === 0 || !ask) {
+    action();
+    return;
+  }
+  useUi.getState().askConfirm({
+    title: "Leave this temporary chat?",
+    body: "This chat will be deleted. Temporary chats are never saved.",
+    confirmLabel: "Delete and leave",
+    danger: true,
+    dontAskAgain: (checked) => {
+      if (checked) void saveSettings({ confirm_temp_leave: false });
+    },
+    onConfirm: action,
+  });
+}
+
+export function goNewChat(opts?: { temporary?: boolean }) {
+  guardLeave(() => {
+    useChat.getState().newChat(opts);
+    useUi.getState().navigate({ view: "chat", chatId: null });
+  });
+}
+
+export function goToChat(chatId: string) {
+  if (useChat.getState().chat?.id === chatId) {
+    useUi.getState().navigate({ view: "chat", chatId });
+    return;
+  }
+  guardLeave(() => useUi.getState().navigate({ view: "chat", chatId }));
+}
+
+/** Remove chats from every cached list and close the open one if it was among them. */
+export function forgetChats(ids: string[]) {
+  const gone = new Set(ids);
+  queryClient.setQueriesData<ChatSummary[]>({ queryKey: chatsKey }, (list) =>
+    list?.filter((c) => !gone.has(c.id)),
+  );
+  const open = useChat.getState().chat;
+  if (open && gone.has(open.id)) {
+    useChat.getState().dropIfOpen(ids);
+    useUi.getState().navigate({ view: "chat", chatId: null }, { replace: true });
+  }
+  void queryClient.invalidateQueries({ queryKey: chatsKey });
+}
+
+/** Ask, then delete. `title` names the chat when there is just one. */
+export function confirmDelete(ids: string[], title?: string, onDone?: () => void) {
+  if (ids.length === 0) return;
+  const many = ids.length > 1;
+  useUi.getState().askConfirm({
+    title: many ? `Delete ${ids.length} chats?` : "Delete this chat?",
+    body: many
+      ? "These chats and all their replies will be deleted from this computer. This can't be undone."
+      : `“${title || "Untitled"}” and all its replies will be deleted from this computer. This can't be undone.`,
+    confirmLabel: many ? `Delete ${ids.length}` : "Delete",
+    danger: true,
+    async onConfirm() {
+      const { deleted } = await deleteChats(ids);
+      forgetChats(deleted);
+      onDone?.();
+    },
+  });
+}
+
+export async function renameChat(chatId: string, title: string) {
+  const name = title.trim();
+  if (!name) return;
+  const store = useChat.getState();
+  if (store.chat?.id === chatId) {
+    await store.update({ title: name });
+    return;
+  }
+  const updated = await updateChat(chatId, { title: name });
+  queryClient.setQueriesData<ChatSummary[]>({ queryKey: chatsKey }, (list) =>
+    list?.map((c) => (c.id === chatId ? { ...c, title: updated.title } : c)),
+  );
+}
+
+export function chatToMarkdown(title: string, path: Msg[]): string {
+  const parts = [`# ${title || "Untitled"}`];
+  for (const m of path) {
+    const who = m.role === "user" ? "You" : (m.model ?? "Assistant");
+    parts.push(`## ${who}\n\n${m.content.trim()}`);
+  }
+  return parts.join("\n\n") + "\n";
+}
+
+export function safeFilename(title: string): string {
+  const name = title
+    .replace(/[\\/:*?"<>|\p{Cc}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return (name.slice(0, 80) || "chat") + ".md";
+}
+
+/** Download the chat's current branch as a Markdown file. */
+export async function exportMarkdown(chatId: string) {
+  const full = await getChat(chatId);
+  const nodes: Record<string, Msg> = {};
+  for (const m of full.messages) {
+    const msg = fromServer(m);
+    if (msg) nodes[msg.id] = msg;
+  }
+  const path = pathTo(nodes, full.active_leaf_id).filter((m) => m.content.trim());
+  const md = chatToMarkdown(full.title, path);
+  const url = URL.createObjectURL(new Blob([md], { type: "text/markdown;charset=utf-8" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = safeFilename(full.title);
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

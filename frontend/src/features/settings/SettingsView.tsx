@@ -12,6 +12,17 @@ import {
 } from "@/lib/api";
 import { modelsKey, useModels } from "@/lib/models";
 import { StatusDot } from "@/features/chat/ModelPicker";
+import { forgetChats, saveSettings, useSettings } from "@/features/chat/actions";
+import { CommitTextarea, SamplingFields } from "@/features/chat/ChatSettings";
+import { deleteAllChats, listChats } from "@/lib/api";
+import { buttonDanger, buttonSecondary, Modal } from "@/components/Dialog";
+
+const SECTIONS = [
+  { id: "endpoints", label: "Endpoints" },
+  { id: "defaults", label: "Chat defaults" },
+  { id: "data", label: "Appearance & data" },
+] as const;
+type Section = (typeof SECTIONS)[number]["id"];
 
 const input =
   "h-[38px] w-full rounded-lg border border-border bg-bg px-3 font-mono text-[13px] text-text outline-none placeholder:font-sans placeholder:text-text-faint focus:border-text-faint";
@@ -20,6 +31,7 @@ const btn =
 
 export function SettingsView() {
   const { setView, sidebarOpen, toggleSidebar } = useUi();
+  const [section, setSection] = useState<Section>("endpoints");
   return (
     <main className="flex min-w-0 flex-1 flex-col">
       <header className="flex h-14 shrink-0 items-center gap-3 px-4">
@@ -44,12 +56,37 @@ export function SettingsView() {
       </header>
       <div className="flex-1 overflow-y-auto px-6 pb-16">
         <div className="mx-auto flex max-w-[900px] gap-6 pt-6">
-          <aside className="hidden w-[180px] shrink-0 md:block">
-            <div className="rounded-lg bg-surface px-3 py-2 text-[13.5px] font-medium">
-              Endpoints
-            </div>
+          <aside className="hidden w-[180px] shrink-0 flex-col gap-0.5 md:flex">
+            {SECTIONS.map((sec) => (
+              <button
+                key={sec.id}
+                type="button"
+                aria-current={section === sec.id ? "page" : undefined}
+                onClick={() => setSection(sec.id)}
+                className="rounded-lg px-3 py-2 text-left text-[13.5px] text-text-muted hover:bg-surface aria-[current=page]:bg-surface aria-[current=page]:font-medium aria-[current=page]:text-text"
+              >
+                {sec.label}
+              </button>
+            ))}
           </aside>
-          <EndpointsSection />
+          <div className="min-w-0 flex-1">
+            <div className="mb-4 flex gap-1 md:hidden">
+              {SECTIONS.map((sec) => (
+                <button
+                  key={sec.id}
+                  type="button"
+                  aria-current={section === sec.id ? "page" : undefined}
+                  onClick={() => setSection(sec.id)}
+                  className="rounded-lg px-2.5 py-1.5 text-[13px] text-text-muted aria-[current=page]:bg-surface aria-[current=page]:text-text"
+                >
+                  {sec.label}
+                </button>
+              ))}
+            </div>
+            {section === "endpoints" && <EndpointsSection />}
+            {section === "defaults" && <DefaultsSection />}
+            {section === "data" && <DataSection />}
+          </div>
         </div>
       </div>
     </main>
@@ -382,5 +419,195 @@ function Toggle({
         className={`absolute top-0.5 left-0.5 size-4 rounded-full bg-text transition-transform ${on ? "translate-x-4" : ""}`}
       />
     </button>
+  );
+}
+
+function SectionHeading({ title, sub }: { title: string; sub: string }) {
+  return (
+    <div>
+      <h2 className="font-serif text-[22px]">{title}</h2>
+      <p className="mt-0.5 text-[13px] text-text-faint">{sub}</p>
+    </div>
+  );
+}
+
+function SettingRow({
+  title,
+  sub,
+  children,
+}: {
+  title: string;
+  sub: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-4 rounded-xl border border-border bg-card px-4 py-3.5">
+      <div className="min-w-0">
+        <div className="text-[14px]">{title}</div>
+        <div className="mt-0.5 text-[12.5px] text-text-faint">{sub}</div>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function DefaultsSection() {
+  const { data: settings, error } = useSettings();
+  const [err, setErr] = useState<string | null>(null);
+
+  const save = (patch: Parameters<typeof saveSettings>[0]) => {
+    setErr(null);
+    saveSettings(patch).catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)));
+  };
+
+  return (
+    <section className="flex flex-col gap-4">
+      <SectionHeading
+        title="Chat defaults"
+        sub="Used by every chat that doesn't set its own (chat settings, top right of a chat)."
+      />
+      {error && <p className="text-sm text-danger">{error.message}</p>}
+      {settings && (
+        <>
+          <label className="flex flex-col gap-1.5 rounded-xl border border-border bg-card px-4 py-3.5">
+            <span className="text-[14px]">System prompt</span>
+            <span className="text-[12.5px] text-text-faint">
+              <code className="font-mono">{"{date}"}</code> becomes today's date.
+            </span>
+            <CommitTextarea
+              value={settings.system_prompt}
+              onCommit={(text) => save({ system_prompt: text })}
+              placeholder="None"
+              className="mt-1.5 resize-y rounded-lg border border-border bg-bg px-3 py-2 text-[13.5px] leading-relaxed text-text outline-none placeholder:text-text-faint focus:border-text-faint"
+            />
+          </label>
+          <div className="rounded-xl border border-border bg-card px-4 py-3.5">
+            <div className="text-[14px]">Sampling</div>
+            <div className="mt-0.5 mb-3 text-[12.5px] text-text-faint">
+              Empty fields are left to the server (or the model's own defaults).
+            </div>
+            <SamplingFields value={settings.params} onChange={(p) => save({ params: p })} />
+          </div>
+          <SettingRow
+            title="Name chats automatically"
+            sub="After the first reply, the model writes a short title for the chat."
+          >
+            <Toggle
+              label="Name chats automatically"
+              on={settings.auto_title}
+              onChange={(v) => save({ auto_title: v })}
+            />
+          </SettingRow>
+        </>
+      )}
+      {err && <p className="text-sm text-danger">{err}</p>}
+    </section>
+  );
+}
+
+function DataSection() {
+  const { data: settings } = useSettings();
+  const [deleting, setDeleting] = useState(false);
+  return (
+    <section className="flex flex-col gap-4">
+      <SectionHeading
+        title="Appearance & data"
+        sub="Chats are stored on this computer only. Theme and font settings arrive later."
+      />
+      {settings && (
+        <SettingRow
+          title="Ask before leaving a temporary chat"
+          sub="Temporary chats are deleted when you leave them."
+        >
+          <Toggle
+            label="Ask before leaving a temporary chat"
+            on={settings.confirm_temp_leave}
+            onChange={(v) => void saveSettings({ confirm_temp_leave: v })}
+          />
+        </SettingRow>
+      )}
+      <SettingRow
+        title="Delete all chats"
+        sub="Every saved chat and all its replies. This can't be undone."
+      >
+        <button type="button" className={buttonDanger} onClick={() => setDeleting(true)}>
+          Delete all
+        </button>
+      </SettingRow>
+      {deleting && <DeleteAllDialog onClose={() => setDeleting(false)} />}
+    </section>
+  );
+}
+
+const DELETE_ALL_PHRASE = "delete all";
+
+function DeleteAllDialog({ onClose }: { onClose: () => void }) {
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [done, setDone] = useState<number | null>(null);
+
+  const run = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const ids = (await listChats()).map((c) => c.id);
+      const { deleted } = await deleteAllChats();
+      forgetChats(ids);
+      setDone(deleted);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal onClose={() => !busy && onClose()} labelledBy="delete-all-title">
+      <h2 id="delete-all-title" className="text-[17px] font-semibold">
+        Delete all chats?
+      </h2>
+      {done === null ? (
+        <>
+          <p className="mt-2 text-[14px] leading-relaxed text-text-muted">
+            Every saved chat and all its replies will be deleted from this computer. This can't be
+            undone. Type <span className="font-mono text-text">{DELETE_ALL_PHRASE}</span> to
+            confirm.
+          </p>
+          <input
+            autoFocus
+            aria-label={`Type ${DELETE_ALL_PHRASE} to confirm`}
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
+            className="mt-4 h-10 w-full rounded-lg border border-border bg-bg px-3 font-mono text-[14px] text-text outline-none focus:border-text-faint"
+          />
+          {err && <p className="mt-2 text-[13px] text-danger">{err}</p>}
+          <div className="mt-5 flex justify-end gap-2">
+            <button type="button" className={buttonSecondary} onClick={onClose} disabled={busy}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className={buttonDanger}
+              disabled={busy || typed.trim().toLowerCase() !== DELETE_ALL_PHRASE}
+              onClick={() => void run()}
+            >
+              Delete all chats
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <p className="mt-2 text-[14px] text-text-muted">
+            Deleted {done} chat{done === 1 ? "" : "s"}.
+          </p>
+          <div className="mt-5 flex justify-end">
+            <button type="button" className={buttonSecondary} onClick={onClose}>
+              Close
+            </button>
+          </div>
+        </>
+      )}
+    </Modal>
   );
 }

@@ -198,6 +198,7 @@ All JSON, under `/api`. Streaming endpoints use Server-Sent Events.
 | `POST /chats/{id}/messages` | **SSE**: append user message, run the loop, stream the reply |
 | `POST /chats/{id}/regenerate` `{message_id}` | **SSE**: new sibling reply |
 | `POST /chats/{id}/stop` | Cancel the running generation |
+| `GET /chats/{id}/stream` | **SSE**: re-attach to a reply still being written (replays from the start); 204 if none |
 | `POST /chats/{id}/tool-approval` `{call_id, approve}` | For tools that ask first |
 | `GET/PUT /settings` | Defaults, tool settings, appearance |
 | `GET /export`, `POST /import` | JSON backup |
@@ -208,7 +209,8 @@ All JSON, under `/api`. Streaming endpoints use Server-Sent Events.
 ### SSE event stream
 
 ```
-event: message_start     {message_id, parent_id, model}
+event: user_message      {id, parent_id, role, content, created_at, …}   # send only
+event: message_start     {message_id, parent_id, model, created_at}
 event: reasoning_delta   {text}
 event: content_delta     {text}
 event: tool_call         {call_id, name, arguments}          # complete args
@@ -216,8 +218,9 @@ event: tool_status       {call_id, status: running|needs_approval}
 event: tool_result       {call_id, ok, summary, result_preview, duration_ms}
 event: message_start     {...}                               # next assistant turn after tools
 event: usage             {prompt_tokens, completion_tokens, tok_per_s}
-event: done              {finish_reason}
+event: done              {finish_reason, think_ms}               # "cancelled" after /stop
 event: error             {message}
+event: title             {chat_id, title}                        # after the first reply
 ```
 
 The frontend renders a reply as a sequence of blocks: reasoning → tool calls → text, possibly repeated across tool rounds.
@@ -389,13 +392,21 @@ M1 is done (2026-12-18), tested against llama.cpp serving Qwen4-35B-A3B. What it
 - Tests: pytest 21 (respx fake server), Vitest 14 (SSE parser, chat store, math delimiters).
 - Not done yet, by plan: sidebar history (M2), think control, server-specific `/props` probes and the context meter (M5), bundled fonts (M5). The JS bundle is ~1.2 MB (Shiki + KaTeX); lazy-loading the Markdown renderer is an option if it matters.
 
-Next: M2.
+M2 is done (2026-12-18), tested against llama.cpp serving Qwen4-35B-A3B. What it delivered:
+- Backend: migration 2 adds `chats`, `messages` (tree), `settings` and an FTS5 index (`messages_fts`, with FTS5 `secure-delete` on, alongside `PRAGMA secure_delete`). `chat_store.py` has one interface over SQLite (saved) and an in-process dict (temporary, dropped after 2 h idle); routes in `routes/chats.py` and `routes/settings.py` as in §4. `/api/chat` from M1 is gone.
+- Replies run as background tasks (`generation.py`), not inside the request: closing or reloading the tab doesn't stop them, `GET /chats/{id}/stream` re-attaches, and `/stop` cancels and saves the partial reply (`status: stopped`, `finish_reason: cancelled`). A reply left `streaming` by a crash reads back as "interrupted". Stats saved per reply: tokens, tok/s, think_ms, duration, status, error.
+- Titles: the first message becomes a provisional title at once; after the first reply the model writes a 2–6 word title (non-streamed, `chat_template_kwargs.enable_thinking: false`, retried without it on HTTP 400/422). Skipped for temporary chats and renamed chats; on by default (Settings › Chat defaults).
+- Frontend: routes `/`, `/chat/{id}`, `/settings` (history API); sidebar with Today / Yesterday / Previous 7 / 30 days / month groups, search (title substring + message words as prefixes), `⋯` menu (Rename inline, Export as Markdown, Delete), select mode (checkboxes, Shift range, Ctrl+click to enter, Select all = all matches, Esc); confirm dialogs; temporary chats (toggle on the new-chat screen, dashed composer, Keep this chat, leave confirm with "Don't ask again", deleted on leave / tab close); edit and resend, regenerate, `‹ n / m ›` on every message with siblings; chat settings panel (system prompt, sampling) that also works before the first message; Settings › Chat defaults and Appearance & data (Delete all chats, type-to-confirm). Shortcuts: Ctrl+K, Ctrl+Shift+Backspace.
+- Tests: pytest 39 (tree, branching, edit, errors, search, delete cascade including deleted text gone from the DB file, temporary chats leave SQLite untouched, keep, stop saves partial, late subscribers, titles); Vitest 25 (store: create-on-first-message, branches, edit, stop, re-attach, temporary, drafts; tree helpers; grouping; export).
+- Not done, by plan: attachments in messages (M5), tools (M3). Per-model overrides and the context meter are still M5.
+
+Next: M3.
 
 | # | Milestone | Contents | Size | Status |
 |---|---|---|---|---|
 | M0 | Scaffold | uv project, FastAPI app serving a Vite build, dev proxy, lint/format (ruff, eslint, prettier), tests (checks run locally, no CI) | ½ day | ✅ Done (2026-12-18) |
 | M1 | Talk to a model | Endpoints CRUD, `/v1/models` detection, model picker, streaming chat (no persistence), Markdown + code | 1–2 days | ✅ Done (2026-12-18) |
-| M2 | Real chat app | SQLite, sidebar with history and search, rename, delete chat (single and multi-select, confirm, cascade, secure_delete), temporary chats, auto-title, regenerate, edit and resend, branches, stop, per-chat system prompt and sampling | 2–3 days | Not started |
+| M2 | Real chat app | SQLite, sidebar with history and search, rename, delete chat (single and multi-select, confirm, cascade, secure_delete), temporary chats, auto-title, regenerate, edit and resend, branches, stop, per-chat system prompt and sampling | 2–3 days | ✅ Done (2026-12-18) |
 | M3 | Tools + web search | Tool registry, agent loop, `web_search` (ddgs tiers), `fetch_page` (SSRF guard, trafilatura, paging), tool cards, citations, composer toggles, arg aliasing, text tool-call fallback | 2–3 days | Not started |
 | M4 | More tools | Approval flow, `run_python`, MCP client and its Settings screen | 2 days | Not started |
 | M5 | Polish | Reasoning blocks + think control, server-specific detection (llama.cpp/LM Studio/Ollama), overrides, context meter, image and text attachments, endpoint scan, export/import, light theme, font setting, keyboard shortcuts | 2–3 days | Not started |

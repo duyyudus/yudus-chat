@@ -6,6 +6,8 @@ interface Props {
   streaming: boolean;
   disabled?: boolean;
   disabledReason?: string;
+  /** Temporary chat: dashed accent border. */
+  temporary?: boolean;
   onSend: (text: string) => void;
   onStop: () => void;
   autoFocus?: boolean;
@@ -18,6 +20,7 @@ export function Composer({
   streaming,
   disabled,
   disabledReason,
+  temporary,
   onSend,
   onStop,
   autoFocus,
@@ -51,7 +54,9 @@ export function Composer({
         e.preventDefault();
         submit();
       }}
-      className="mx-auto w-full max-w-[760px] rounded-[20px] border border-border bg-surface pt-3 pr-3 pb-2.5 pl-4 shadow-[0_6px_24px_rgba(0,0,0,0.25)]"
+      className={`mx-auto w-full max-w-[760px] rounded-[20px] border bg-surface pt-3 pr-3 pb-2.5 pl-4 shadow-[0_6px_24px_rgba(0,0,0,0.25)] ${
+        temporary ? "border-dashed border-accent/70" : "border-border"
+      }`}
     >
       <textarea
         ref={ref}

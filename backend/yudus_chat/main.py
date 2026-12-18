@@ -15,7 +15,9 @@ from fastapi.staticfiles import StaticFiles
 from platformdirs import user_data_dir
 
 from . import __version__, db
-from .routes import chat, endpoints
+from .chat_store import Chats
+from .generation import Generations
+from .routes import chats, endpoints, settings
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -34,9 +36,12 @@ def create_app(static_dir: Path | None = STATIC_DIR, data_dir: Path | None = Non
         # No default timeout: each call sets its own (model listing vs. long generations).
         app.state.http = httpx.AsyncClient(timeout=None, follow_redirects=True)
         app.state.models = endpoints.ModelCache()
+        app.state.chats = Chats(app.state.db)
+        app.state.generations = Generations()
         try:
             yield
         finally:
+            await app.state.generations.stop_all()
             await app.state.http.aclose()
             await app.state.db.close()
 
@@ -56,7 +61,8 @@ def create_app(static_dir: Path | None = STATIC_DIR, data_dir: Path | None = Non
         return {"status": "ok", "version": __version__}
 
     api.include_router(endpoints.router)
-    api.include_router(chat.router)
+    api.include_router(chats.router)
+    api.include_router(settings.router)
 
     # Last, so it only catches paths no router above matched.
     @api.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])

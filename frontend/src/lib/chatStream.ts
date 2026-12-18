@@ -1,15 +1,7 @@
-/** `POST /api/chat`: one streamed reply, as typed events. */
+/** Streamed replies: `POST /chats/{id}/messages`, `/regenerate`, and `GET /chats/{id}/stream`. */
 
-import { errorFrom } from "./api";
+import { errorFrom, type ServerMessage } from "./api";
 import { parseSse } from "./sse";
-
-export interface ChatRequest {
-  endpoint_id: string;
-  model: string;
-  messages: { role: "system" | "user" | "assistant"; content: string }[];
-  system_prompt?: string;
-  params?: Record<string, number | null>;
-}
 
 export interface Usage {
   prompt_tokens: number | null;
@@ -18,33 +10,89 @@ export interface Usage {
 }
 
 export type ChatEvent =
-  | { type: "message_start"; message_id: string; model: string }
+  | ({ type: "user_message" } & ServerMessage)
+  | {
+      type: "message_start";
+      message_id: string;
+      parent_id: string;
+      model: string;
+      created_at?: string;
+    }
   | { type: "reasoning_delta"; text: string }
   | { type: "content_delta"; text: string }
   | ({ type: "usage" } & Usage)
-  | { type: "done"; finish_reason: string }
-  | { type: "error"; message: string };
+  | { type: "done"; finish_reason: string; think_ms?: number | null }
+  | { type: "error"; message: string }
+  | { type: "title"; chat_id: string; title: string };
 
 const KNOWN = new Set([
+  "user_message",
   "message_start",
   "reasoning_delta",
   "content_delta",
   "usage",
   "done",
   "error",
+  "title",
 ]);
 
+export type StreamRequest =
+  | {
+      kind: "send";
+      chatId: string;
+      content: string;
+      /** Omit to continue from the active leaf; null for a new first message. */
+      parentId?: string | null;
+      endpointId: string;
+      model: string;
+    }
+  | { kind: "regenerate"; chatId: string; messageId: string; endpointId: string; model: string }
+  | { kind: "attach"; chatId: string };
+
+function toFetch(req: StreamRequest): [string, RequestInit] {
+  const headers = { "Content-Type": "application/json", Accept: "text/event-stream" };
+  switch (req.kind) {
+    case "send":
+      return [
+        `/api/chats/${req.chatId}/messages`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            content: req.content,
+            ...(req.parentId !== undefined ? { parent_id: req.parentId } : {}),
+            endpoint_id: req.endpointId,
+            model: req.model,
+          }),
+        },
+      ];
+    case "regenerate":
+      return [
+        `/api/chats/${req.chatId}/regenerate`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            message_id: req.messageId,
+            endpoint_id: req.endpointId,
+            model: req.model,
+          }),
+        },
+      ];
+    case "attach":
+      return [`/api/chats/${req.chatId}/stream`, { headers: { Accept: "text/event-stream" } }];
+  }
+}
+
+/** Yields the reply's events. Ends without events if there is nothing to attach to (204). */
 export async function* streamChat(
-  req: ChatRequest,
+  req: StreamRequest,
   signal: AbortSignal,
 ): AsyncGenerator<ChatEvent> {
-  const res = await fetch("/api/chat", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-    body: JSON.stringify(req),
-    signal,
-  });
+  const [url, init] = toFetch(req);
+  const res = await fetch(url, { ...init, signal });
   if (!res.ok) throw await errorFrom(res);
+  if (res.status === 204) return;
   if (!res.body) throw new Error("Empty response");
   for await (const { event, data } of parseSse(res.body)) {
     if (!KNOWN.has(event)) continue;

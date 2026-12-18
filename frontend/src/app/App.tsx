@@ -1,15 +1,13 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { useEffect } from "react";
+import { ConfirmDialog } from "@/components/Dialog";
 import { ChatView } from "@/features/chat/ChatView";
 import { useSelection } from "@/features/chat/store";
 import { SettingsView } from "@/features/settings/SettingsView";
 import { Sidebar } from "@/features/sidebar/Sidebar";
 import { findModel, firstModel, useModels } from "@/lib/models";
+import { queryClient } from "@/lib/queryClient";
 import { useUi } from "./ui";
-
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1 } },
-});
 
 /** Keep a usable model selected: if the saved one is gone or offline, pick the first available. */
 function useAutoSelectModel() {
@@ -33,6 +31,7 @@ function Shell() {
     <div className="flex h-full">
       {sidebarOpen && <Sidebar />}
       {view === "settings" ? <SettingsView /> : <ChatView />}
+      <ConfirmDialog />
     </div>
   );
 }

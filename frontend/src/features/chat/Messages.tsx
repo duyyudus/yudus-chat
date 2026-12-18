@@ -1,12 +1,168 @@
-import { useEffect, useState } from "react";
-import { BulbIcon, CheckIcon, ChevronDownIcon, CopyIcon, RetryIcon } from "@/components/icons";
+import { useEffect, useRef, useState } from "react";
+import {
+  BulbIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  CopyIcon,
+  PencilIcon,
+  RetryIcon,
+} from "@/components/icons";
 import { Markdown } from "@/components/Markdown";
-import type { AssistantMessage, UserMessage } from "./store";
+import type { Msg } from "./store";
 
-export function UserBubble({ message }: { message: UserMessage }) {
+const iconBtn =
+  "flex size-8 items-center justify-center rounded-lg text-text-faint hover:bg-surface hover:text-text disabled:pointer-events-none disabled:opacity-40";
+
+export interface Branch {
+  index: number;
+  count: number;
+  onPrev: () => void;
+  onNext: () => void;
+  disabled: boolean;
+}
+
+function BranchNav({ branch }: { branch: Branch }) {
+  if (branch.count < 2) return null;
   return (
-    <div className="max-w-[80%] self-end rounded-[18px] bg-surface px-4 py-3 leading-[1.55] break-words whitespace-pre-wrap">
-      {message.content}
+    <div className="flex items-center text-xs text-text-faint tabular-nums">
+      <button
+        type="button"
+        aria-label="Previous version"
+        className="flex size-7 items-center justify-center rounded-md hover:bg-surface hover:text-text disabled:opacity-40"
+        disabled={branch.disabled || branch.index === 0}
+        onClick={branch.onPrev}
+      >
+        <ChevronLeftIcon size={14} />
+      </button>
+      <span aria-label={`Version ${branch.index + 1} of ${branch.count}`}>
+        {branch.index + 1} / {branch.count}
+      </span>
+      <button
+        type="button"
+        aria-label="Next version"
+        className="flex size-7 items-center justify-center rounded-md hover:bg-surface hover:text-text disabled:opacity-40"
+        disabled={branch.disabled || branch.index === branch.count - 1}
+        onClick={branch.onNext}
+      >
+        <ChevronRightIcon size={14} />
+      </button>
+    </div>
+  );
+}
+
+function CopyButton({ text, label }: { text: string; label: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title="Copy"
+      onClick={() => {
+        void navigator.clipboard.writeText(text).then(() => {
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1500);
+        });
+      }}
+      className={iconBtn}
+    >
+      {copied ? <CheckIcon size={15} /> : <CopyIcon size={15} />}
+    </button>
+  );
+}
+
+interface UserProps {
+  message: Msg;
+  branch: Branch;
+  canEdit: boolean;
+  onEdit: (text: string) => void;
+}
+
+export function UserBubble({ message, branch, canEdit, onEdit }: UserProps) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(message.content);
+  const ref = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!editing || !el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 360)}px`;
+  }, [editing, text]);
+
+  if (editing) {
+    const submit = () => {
+      if (!text.trim()) return;
+      setEditing(false);
+      if (text.trim() !== message.content.trim()) onEdit(text);
+    };
+    return (
+      <div className="flex flex-col gap-2 self-stretch rounded-[18px] border border-border bg-surface px-4 py-3">
+        <textarea
+          ref={ref}
+          autoFocus
+          aria-label="Edit message"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onFocus={(e) => e.target.setSelectionRange(text.length, text.length)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              submit();
+            } else if (e.key === "Escape") {
+              setEditing(false);
+            }
+          }}
+          className="block w-full resize-none bg-transparent leading-[1.55] text-text outline-none"
+        />
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => setEditing(false)}
+            className="h-8 rounded-lg border border-border px-3 text-[13px] text-text-soft hover:bg-surface-2"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={submit}
+            disabled={!text.trim() || !canEdit}
+            className="h-8 rounded-lg bg-accent px-3 text-[13px] font-medium text-white hover:brightness-110 disabled:opacity-40"
+          >
+            Send
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="group flex flex-col items-end gap-1">
+      <div className="max-w-[80%] rounded-[18px] bg-surface px-4 py-3 leading-[1.55] break-words whitespace-pre-wrap">
+        {message.content}
+      </div>
+      <div className="-mr-1 flex items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 has-[[data-branch]]:opacity-100">
+        <CopyButton text={message.content} label="Copy message" />
+        <button
+          type="button"
+          aria-label="Edit message"
+          title="Edit"
+          disabled={!canEdit}
+          onClick={() => {
+            setText(message.content);
+            setEditing(true);
+          }}
+          className={iconBtn}
+        >
+          <PencilIcon size={15} />
+        </button>
+        {branch.count > 1 && (
+          <div data-branch>
+            <BranchNav branch={branch} />
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -21,7 +177,7 @@ function useNow(active: boolean) {
   return now;
 }
 
-function Reasoning({ message }: { message: AssistantMessage }) {
+function Reasoning({ message }: { message: Msg }) {
   const thinking = message.status === "streaming" && message.thinkMs === undefined;
   const [open, setOpen] = useState(false);
   const now = useNow(thinking);
@@ -50,33 +206,14 @@ function Reasoning({ message }: { message: AssistantMessage }) {
   );
 }
 
-function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <button
-      type="button"
-      aria-label="Copy reply"
-      title="Copy"
-      onClick={() => {
-        void navigator.clipboard.writeText(text).then(() => {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
-        });
-      }}
-      className="flex size-8 items-center justify-center rounded-lg text-text-faint hover:bg-surface hover:text-text"
-    >
-      {copied ? <CheckIcon size={15} /> : <CopyIcon size={15} />}
-    </button>
-  );
-}
-
 interface AssistantProps {
-  message: AssistantMessage;
-  isLast: boolean;
-  onRetry: () => void;
+  message: Msg;
+  branch: Branch;
+  canRegenerate: boolean;
+  onRegenerate: () => void;
 }
 
-export function AssistantReply({ message, isLast, onRetry }: AssistantProps) {
+export function AssistantReply({ message, branch, canRegenerate, onRegenerate }: AssistantProps) {
   const streaming = message.status === "streaming";
   const waiting = streaming && !message.content && !message.reasoning;
   const stats: string[] = [];
@@ -110,19 +247,24 @@ export function AssistantReply({ message, isLast, onRetry }: AssistantProps) {
       )}
       {!streaming && (
         <div className="-ml-1.5 flex items-center gap-0.5 text-xs text-text-faint">
-          {message.content && <CopyButton text={message.content} />}
-          {isLast && (
-            <button
-              type="button"
-              aria-label="Retry"
-              title="Retry"
-              onClick={onRetry}
-              className="flex size-8 items-center justify-center rounded-lg hover:bg-surface hover:text-text"
-            >
-              <RetryIcon size={15} />
-            </button>
-          )}
+          {message.content && <CopyButton text={message.content} label="Copy reply" />}
+          <button
+            type="button"
+            aria-label="Regenerate"
+            title="Regenerate"
+            onClick={onRegenerate}
+            disabled={!canRegenerate}
+            className={iconBtn}
+          >
+            <RetryIcon size={15} />
+          </button>
+          <BranchNav branch={branch} />
           {stats.length > 0 && <span className="ml-1.5">{stats.join(" · ")}</span>}
+          {message.model && (
+            <span className="ml-auto truncate pl-3 text-text-faint/80" title="Model">
+              {message.model}
+            </span>
+          )}
         </div>
       )}
     </article>

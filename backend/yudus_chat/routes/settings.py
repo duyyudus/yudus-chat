@@ -1,0 +1,30 @@
+"""`/api/settings`: app-wide defaults."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Request
+from pydantic import BaseModel
+
+from .. import settings_store
+
+router = APIRouter()
+
+
+class SettingsPatch(BaseModel):
+    system_prompt: str | None = None
+    params: dict[str, Any] | None = None
+    auto_title: bool | None = None
+    confirm_temp_leave: bool | None = None
+
+
+@router.get("/settings")
+async def get_settings(request: Request) -> dict[str, Any]:
+    return await settings_store.get_all(request.app.state.db)
+
+
+@router.put("/settings")
+async def put_settings(request: Request, body: SettingsPatch) -> dict[str, Any]:
+    changes = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
+    return await settings_store.put(request.app.state.db, changes)

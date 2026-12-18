@@ -22,6 +22,48 @@ MIGRATIONS: list[str] = [
         created_at TEXT NOT NULL
     );
     """,
+    # M2: saved chats. Messages form a tree (regenerate / edit add siblings); the conversation
+    # is the path from the root to chats.active_leaf_id.
+    """
+    CREATE TABLE chats (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '',
+        endpoint_id TEXT,
+        model_id TEXT,
+        system_prompt TEXT,
+        params_json TEXT,
+        tools_json TEXT,
+        active_leaf_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX chats_updated ON chats (updated_at DESC);
+    CREATE TABLE messages (
+        id TEXT PRIMARY KEY,
+        chat_id TEXT NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+        parent_id TEXT,
+        role TEXT NOT NULL,
+        content_json TEXT NOT NULL,
+        reasoning TEXT,
+        tool_calls_json TEXT,
+        tool_call_id TEXT,
+        tool_name TEXT,
+        model_id TEXT,
+        stats_json TEXT,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX messages_chat ON messages (chat_id, created_at);
+    CREATE TABLE settings (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL
+    );
+    -- Sidebar search. Rows are kept in step with `messages` by chat_store.
+    CREATE VIRTUAL TABLE messages_fts USING fts5 (
+        text, chat_id UNINDEXED, message_id UNINDEXED, tokenize = 'unicode61 remove_diacritics 2'
+    );
+    -- Deleted text is removed from the index right away, not left until the next merge.
+    INSERT INTO messages_fts (messages_fts, rank) VALUES ('secure-delete', 1);
+    """,
 ]
 
 

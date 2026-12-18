@@ -1,0 +1,40 @@
+"""The `settings` table: app-wide defaults, one JSON value per key."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import aiosqlite
+
+DEFAULTS: dict[str, Any] = {
+    # Used by chats whose own system prompt is unset. `{date}` becomes today's date.
+    "system_prompt": "",
+    # Sampling defaults (temperature, top_p, …). Unset keys use the server's own defaults.
+    "params": {},
+    # Name new chats with a short title written by the model.
+    "auto_title": True,
+    # Ask before leaving a temporary chat that has messages.
+    "confirm_temp_leave": True,
+}
+
+
+async def get_all(db: aiosqlite.Connection) -> dict[str, Any]:
+    values = dict(DEFAULTS)
+    async with db.execute("SELECT key, value_json FROM settings") as cur:
+        for row in await cur.fetchall():
+            if row["key"] in DEFAULTS:
+                values[row["key"]] = json.loads(row["value_json"])
+    return values
+
+
+async def put(db: aiosqlite.Connection, changes: dict[str, Any]) -> dict[str, Any]:
+    for key, value in changes.items():
+        if key in DEFAULTS:
+            await db.execute(
+                "INSERT INTO settings (key, value_json) VALUES (?, ?)"
+                " ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json",
+                (key, json.dumps(value, ensure_ascii=False)),
+            )
+    await db.commit()
+    return await get_all(db)

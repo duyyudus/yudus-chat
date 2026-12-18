@@ -1,10 +1,28 @@
 /**
- * The open conversation. Kept in memory only: saved chats arrive with SQLite in M2.
+ * The open chat: its message tree, the active path, and the reply being streamed.
+ *
+ * Saved and temporary chats both live on the backend; this store mirrors the open one and
+ * applies streamed events to it. A chat is created on the backend with its first message.
  */
 
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { streamChat, type ChatEvent, type ChatRequest, type Usage } from "@/lib/chatStream";
+import { useUi } from "@/app/ui";
+import {
+  createChat,
+  deleteChat,
+  getChat,
+  keepChat,
+  stopChat,
+  updateChat,
+  type ChatMeta,
+  type ChatPatch,
+  type Params,
+  type ServerMessage,
+} from "@/lib/api";
+import { streamChat, type ChatEvent, type StreamRequest, type Usage } from "@/lib/chatStream";
+import { chatsKey, queryClient, refreshChatList } from "@/lib/queryClient";
+import { childrenIndex, newestLeaf, pathTo } from "./tree";
 
 export interface Selection {
   endpointId: string;
@@ -21,87 +39,183 @@ export const useSelection = create<{
   }),
 );
 
-export interface UserMessage {
-  id: string;
-  role: "user";
-  content: string;
-}
+export type MessageStatus = "streaming" | "done" | "stopped" | "error";
 
-export interface AssistantMessage {
+export interface Msg {
   id: string;
-  role: "assistant";
+  parentId: string | null;
+  role: "user" | "assistant";
   content: string;
   reasoning: string;
-  model: string;
-  status: "streaming" | "done" | "stopped" | "error";
+  model: string | null;
+  status: MessageStatus;
+  createdAt: string;
   error?: string;
   finishReason?: string;
   usage?: Usage;
-  /** When reasoning started streaming, and how long it took once it ended. */
+  /** When reasoning started streaming (client clock), and how long it took once it ended. */
   thinkStartedAt?: number;
   thinkMs?: number;
 }
 
-export type Message = UserMessage | AssistantMessage;
-
-interface ChatState {
-  messages: Message[];
-  streaming: boolean;
-  send: (text: string, selection: Selection) => void;
-  /** Re-run the reply after the last user message (replaces it). */
-  retry: (selection: Selection) => void;
-  stop: () => void;
-  reset: () => void;
+export interface Draft {
+  system_prompt: string | null;
+  params: Params;
 }
 
-let controller: AbortController | null = null;
+interface ChatState {
+  /** Null until the first message creates the chat on the backend. */
+  chat: ChatMeta | null;
+  messages: Record<string, Msg>;
+  leafId: string | null;
+  streaming: boolean;
+  loading: boolean;
+  loadError: string | null;
+  /** New-chat screen: start the next chat as a temporary one. */
+  temporary: boolean;
+  /** Chat settings picked before the chat exists. */
+  draft: Draft;
 
-const uid = () => crypto.randomUUID();
+  open: (chatId: string) => Promise<void>;
+  newChat: (opts?: { temporary?: boolean }) => void;
+  setTemporary: (on: boolean) => void;
+  send: (text: string, selection: Selection) => Promise<void>;
+  edit: (messageId: string, text: string, selection: Selection) => Promise<void>;
+  regenerate: (messageId: string, selection: Selection) => Promise<void>;
+  switchBranch: (messageId: string, dir: -1 | 1) => void;
+  stop: () => void;
+  /** System prompt, sampling or title; before the chat exists this edits the draft. */
+  update: (patch: Pick<ChatPatch, "title" | "system_prompt" | "params">) => Promise<void>;
+  keep: () => Promise<void>;
+  /** Forget the open chat without touching the backend (it was deleted elsewhere). */
+  dropIfOpen: (chatIds: string[]) => void;
+}
+
+const emptyDraft = (): Draft => ({ system_prompt: null, params: {} });
+
+const blank = () => ({
+  chat: null,
+  messages: {},
+  leafId: null,
+  streaming: false,
+  loading: false,
+  loadError: null,
+  draft: emptyDraft(),
+});
+
+let controller: AbortController | null = null;
+let stopRequested = false;
+
+const tempId = () => `tmp-${crypto.randomUUID()}`;
+const nowIso = () => new Date().toISOString();
 
 const nextFrame: (cb: () => void) => void =
   typeof requestAnimationFrame === "function"
     ? (cb) => requestAnimationFrame(cb)
     : (cb) => setTimeout(cb, 16);
 
-export const useChat = create<ChatState>()((set, get) => {
-  /** Patch one assistant reply. A no-op once the chat was reset, so stale streams can't leak in. */
-  const patchReply = (id: string, fn: (m: AssistantMessage) => Partial<AssistantMessage>) =>
-    set((s) => ({
-      messages: s.messages.map((m) =>
-        m.id === id && m.role === "assistant" ? { ...m, ...fn(m) } : m,
-      ),
-    }));
+export function contentText(content: ServerMessage["content"]): string {
+  if (typeof content === "string") return content;
+  return content
+    .filter((p) => p.type === "text")
+    .map((p) => p.text ?? "")
+    .join("\n");
+}
 
-  async function run(selection: Selection) {
+export function fromServer(m: ServerMessage): Msg | null {
+  if (m.role !== "user" && m.role !== "assistant") return null;
+  const s = m.stats ?? {};
+  const msg: Msg = {
+    id: m.id,
+    parentId: m.parent_id,
+    role: m.role,
+    content: contentText(m.content),
+    reasoning: m.reasoning ?? "",
+    model: m.model_id,
+    status: m.role === "user" ? "done" : (s.status ?? "done"),
+    createdAt: m.created_at,
+  };
+  if (s.error) msg.error = s.error;
+  if (s.finish_reason) msg.finishReason = s.finish_reason;
+  if (s.think_ms != null) msg.thinkMs = s.think_ms;
+  if (s.completion_tokens != null || s.tok_per_s != null) {
+    msg.usage = {
+      prompt_tokens: s.prompt_tokens ?? null,
+      completion_tokens: s.completion_tokens ?? null,
+      tok_per_s: s.tok_per_s ?? null,
+    };
+  }
+  return msg;
+}
+
+/** Remove a temporary chat from the backend (fire and forget). */
+function discard(chat: ChatMeta | null) {
+  if (chat?.temporary) void deleteChat(chat.id).catch(() => {});
+}
+
+/** The siblings of a message (itself included), oldest first, and its position among them. */
+export function siblingsOf(messages: Record<string, Msg>, id: string) {
+  const msg = messages[id];
+  if (!msg) return { list: [] as Msg[], index: -1 };
+  const list = childrenIndex(messages).get(msg.parentId ?? "") ?? [];
+  return { list, index: list.findIndex((m) => m.id === id) };
+}
+
+export const useChat = create<ChatState>()((set, get) => {
+  /** Only touch state while `chatId` is still the open chat. */
+  const isOpen = (chatId: string) => get().chat?.id === chatId;
+
+  const patchMsg = (chatId: string, id: string, fn: (m: Msg) => Partial<Msg>) => {
+    if (!isOpen(chatId)) return;
+    set((s) => {
+      const m = s.messages[id];
+      return m ? { messages: { ...s.messages, [id]: { ...m, ...fn(m) } } } : {};
+    });
+  };
+
+  /** Replace a client-side id with the server's, keeping children and the leaf pointing at it. */
+  const rekey = (chatId: string, oldId: string, newId: string, patch: Partial<Msg> = {}) => {
+    if (!isOpen(chatId) || oldId === newId) return;
+    set((s) => {
+      const old = s.messages[oldId];
+      if (!old) return {};
+      const messages: Record<string, Msg> = {};
+      for (const [k, m] of Object.entries(s.messages)) {
+        if (k === oldId) continue;
+        messages[k] = m.parentId === oldId ? { ...m, parentId: newId } : m;
+      }
+      messages[newId] = { ...old, ...patch, id: newId };
+      return { messages, leafId: s.leafId === oldId ? newId : s.leafId };
+    });
+  };
+
+  const addMsgs = (...msgs: Msg[]) =>
+    set((s) => {
+      const messages = { ...s.messages };
+      for (const m of msgs) messages[m.id] = m;
+      return { messages, leafId: msgs[msgs.length - 1]!.id };
+    });
+
+  const placeholder = (parentId: string | null, model: string): Msg => ({
+    id: tempId(),
+    parentId,
+    role: "assistant",
+    content: "",
+    reasoning: "",
+    model,
+    status: "streaming",
+    createdAt: nowIso(),
+  });
+
+  /** Stream one reply into the open chat. `userId`/`replyId` are optimistic client ids. */
+  async function run(req: StreamRequest, ids: { userId?: string; replyId?: string }) {
     controller?.abort();
     const ctrl = new AbortController();
     controller = ctrl;
-
-    const history = get().messages;
-    const req: ChatRequest = {
-      endpoint_id: selection.endpointId,
-      model: selection.modelId,
-      messages: history
-        .filter((m) => m.role === "user" || (m.status !== "error" && m.content))
-        .map((m) => ({ role: m.role, content: m.content })),
-    };
-    const replyId = uid();
-    const patchLast = (fn: (m: AssistantMessage) => Partial<AssistantMessage>) =>
-      patchReply(replyId, fn);
-    set({
-      streaming: true,
-      messages: [
-        ...history,
-        {
-          id: replyId,
-          role: "assistant",
-          content: "",
-          reasoning: "",
-          model: selection.modelId,
-          status: "streaming",
-        },
-      ],
-    });
+    stopRequested = false;
+    const chatId = req.chatId;
+    let replyId = ids.replyId ?? null;
+    set({ streaming: true });
 
     // Deltas are buffered and applied once per frame, so long replies don't re-render per token.
     let pendingContent = "";
@@ -109,16 +223,13 @@ export const useChat = create<ChatState>()((set, get) => {
     let scheduled = false;
     const flush = () => {
       scheduled = false;
-      if (!pendingContent && !pendingReasoning) return;
+      if ((!pendingContent && !pendingReasoning) || !replyId) return;
       const c = pendingContent;
       const r = pendingReasoning;
       pendingContent = pendingReasoning = "";
-      patchLast((m) => {
+      patchMsg(chatId, replyId, (m) => {
         const now = Date.now();
-        const patch: Partial<AssistantMessage> = {
-          content: m.content + c,
-          reasoning: m.reasoning + r,
-        };
+        const patch: Partial<Msg> = { content: m.content + c, reasoning: m.reasoning + r };
         if (r && m.thinkStartedAt === undefined) patch.thinkStartedAt = now;
         const started = patch.thinkStartedAt ?? m.thinkStartedAt;
         if (c && started !== undefined && m.thinkMs === undefined) patch.thinkMs = now - started;
@@ -131,18 +242,61 @@ export const useChat = create<ChatState>()((set, get) => {
         nextFrame(flush);
       }
     };
-    const finish = (patch: Partial<AssistantMessage>) => {
+    const finish = (patch: Partial<Msg>) => {
       flush();
-      patchLast((m) => ({
+      if (!replyId) return;
+      patchMsg(chatId, replyId, (m) => ({
         ...patch,
         thinkMs:
-          m.thinkMs ?? (m.thinkStartedAt !== undefined ? Date.now() - m.thinkStartedAt : undefined),
+          patch.thinkMs ??
+          m.thinkMs ??
+          (m.thinkStartedAt !== undefined ? Date.now() - m.thinkStartedAt : undefined),
       }));
     };
 
     try {
       for await (const ev of streamChat(req, ctrl.signal) as AsyncGenerator<ChatEvent>) {
+        if (!isOpen(chatId)) break;
         switch (ev.type) {
+          case "user_message": {
+            const real = fromServer(ev);
+            if (!real) break;
+            if (ids.userId && get().messages[ids.userId]) {
+              rekey(chatId, ids.userId, real.id, { createdAt: real.createdAt });
+            } else if (!get().messages[real.id]) {
+              set((s) => ({ messages: { ...s.messages, [real.id]: real } }));
+            }
+            break;
+          }
+          case "message_start": {
+            if (replyId && replyId !== ev.message_id && get().messages[replyId]) {
+              rekey(chatId, replyId, ev.message_id, {
+                parentId: ev.parent_id,
+                ...(ev.created_at ? { createdAt: ev.created_at } : {}),
+              });
+            } else if (get().messages[ev.message_id]) {
+              // Re-attached after a reload: the stream replays from the start.
+              patchMsg(chatId, ev.message_id, () => ({
+                content: "",
+                reasoning: "",
+                status: "streaming",
+                thinkStartedAt: undefined,
+                thinkMs: undefined,
+              }));
+            } else {
+              const m = {
+                ...placeholder(ev.parent_id, ev.model),
+                createdAt: ev.created_at ?? nowIso(),
+              };
+              set((s) => ({
+                messages: { ...s.messages, [ev.message_id]: { ...m, id: ev.message_id } },
+              }));
+            }
+            replyId = ev.message_id;
+            set({ leafId: ev.message_id });
+            if (stopRequested) void stopChat(chatId).catch(() => ctrl.abort());
+            break;
+          }
           case "reasoning_delta":
             pendingReasoning += ev.text;
             schedule();
@@ -152,61 +306,281 @@ export const useChat = create<ChatState>()((set, get) => {
             schedule();
             break;
           case "usage":
-            patchLast(() => ({
-              usage: {
+            if (replyId) {
+              const usage: Usage = {
                 prompt_tokens: ev.prompt_tokens,
                 completion_tokens: ev.completion_tokens,
                 tok_per_s: ev.tok_per_s,
-              },
-            }));
+              };
+              patchMsg(chatId, replyId, () => ({ usage }));
+            }
             break;
           case "done":
-            finish({ status: "done", finishReason: ev.finish_reason });
+            finish({
+              status: ev.finish_reason === "cancelled" ? "stopped" : "done",
+              finishReason: ev.finish_reason,
+              ...(ev.think_ms != null ? { thinkMs: ev.think_ms } : {}),
+            });
+            // The title (if any) may still follow; the reply itself is over.
+            if (controller === ctrl) set({ streaming: false });
             break;
           case "error":
             finish({ status: "error", error: ev.message });
+            if (controller === ctrl) set({ streaming: false });
+            break;
+          case "title":
+            applyTitle(ev.chat_id, ev.title);
             break;
         }
       }
       // Stream ended without `done` or `error` (server or proxy cut it off).
-      patchLast((m) =>
-        m.status === "streaming" ? { status: "error", error: "The reply was cut off" } : {},
-      );
+      flush();
+      if (replyId) {
+        patchMsg(chatId, replyId, (m) =>
+          m.status === "streaming" ? { status: "error", error: "The reply was cut off" } : {},
+        );
+      }
     } catch (e) {
-      if (ctrl.signal.aborted) finish({ status: "stopped" });
-      else finish({ status: "error", error: e instanceof Error ? e.message : String(e) });
+      if (ctrl.signal.aborted) {
+        // Left the chat (the reply goes on and is saved), or a stop that couldn't reach the
+        // backend.
+        if (stopRequested) finish({ status: "stopped" });
+      } else {
+        const error = e instanceof Error ? e.message : String(e);
+        if (replyId) finish({ status: "error", error });
+      }
     } finally {
       if (controller === ctrl) {
         controller = null;
         set({ streaming: false });
       }
+      void refreshChatList();
     }
   }
 
+  function applyTitle(chatId: string, title: string) {
+    if (isOpen(chatId)) set((s) => ({ chat: s.chat ? { ...s.chat, title } : s.chat }));
+    queryClient.setQueriesData<{ id: string; title: string }[]>({ queryKey: chatsKey }, (list) =>
+      list?.map((c) => (c.id === chatId ? { ...c, title } : c)),
+    );
+  }
+
+  /** Create the chat on the backend if this is its first message. */
+  async function ensureChat(selection: Selection): Promise<ChatMeta> {
+    const existing = get().chat;
+    if (existing) return existing;
+    const { temporary, draft } = get();
+    const chat = await createChat({
+      temporary,
+      endpoint_id: selection.endpointId,
+      model_id: selection.modelId,
+      ...(draft.system_prompt !== null ? { system_prompt: draft.system_prompt } : {}),
+      ...(Object.keys(draft.params).length ? { params: draft.params } : {}),
+    });
+    set({ chat, draft: emptyDraft() });
+    if (!chat.temporary) {
+      useUi.getState().navigate({ view: "chat", chatId: chat.id });
+      void refreshChatList();
+    }
+    return chat;
+  }
+
+  function leave() {
+    controller?.abort();
+    controller = null;
+    discard(get().chat);
+  }
+
   return {
-    messages: [],
-    streaming: false,
-    send(text, selection) {
+    ...blank(),
+    temporary: false,
+
+    async open(chatId) {
+      if (get().chat?.id === chatId) return;
+      leave();
+      set({ ...blank(), loading: true, temporary: false, chat: null });
+      try {
+        const full = await getChat(chatId);
+        const { messages: serverMessages, generating, ...chat } = full;
+        const messages: Record<string, Msg> = {};
+        for (const m of serverMessages) {
+          const msg = fromServer(m);
+          if (msg) messages[msg.id] = msg;
+        }
+        set({ chat, messages, leafId: chat.active_leaf_id, loading: false });
+        if (chat.endpoint_id && chat.model_id) {
+          useSelection.getState().select({ endpointId: chat.endpoint_id, modelId: chat.model_id });
+        }
+        if (generating) void run({ kind: "attach", chatId }, {});
+      } catch (e) {
+        set({ loading: false, loadError: e instanceof Error ? e.message : String(e) });
+      }
+    },
+
+    newChat(opts) {
+      leave();
+      set({ ...blank(), temporary: opts?.temporary ?? false });
+    },
+
+    setTemporary(on) {
+      if (!get().chat) set({ temporary: on });
+    },
+
+    async send(text, selection) {
       const content = text.trim();
       if (!content || get().streaming) return;
-      set((s) => ({ messages: [...s.messages, { id: uid(), role: "user", content }] }));
-      void run(selection);
+      const user: Msg = {
+        id: tempId(),
+        parentId: get().leafId,
+        role: "user",
+        content,
+        reasoning: "",
+        model: null,
+        status: "done",
+        createdAt: nowIso(),
+      };
+      const reply = placeholder(user.id, selection.modelId);
+      addMsgs(user, reply);
+      set({ streaming: true });
+      let chat: ChatMeta;
+      try {
+        chat = await ensureChat(selection);
+      } catch (e) {
+        set({ streaming: false });
+        set((s) => ({
+          messages: {
+            ...s.messages,
+            [reply.id]: {
+              ...reply,
+              status: "error",
+              error: e instanceof Error ? e.message : String(e),
+            },
+          },
+        }));
+        return;
+      }
+      await run(
+        {
+          kind: "send",
+          chatId: chat.id,
+          content,
+          parentId: user.parentId,
+          endpointId: selection.endpointId,
+          model: selection.modelId,
+        },
+        { userId: user.id, replyId: reply.id },
+      );
     },
-    retry(selection) {
-      if (get().streaming) return;
-      const msgs = get().messages;
-      const lastUser = msgs.findLastIndex((m) => m.role === "user");
-      if (lastUser < 0) return;
-      set({ messages: msgs.slice(0, lastUser + 1) });
-      void run(selection);
+
+    async edit(messageId, text, selection) {
+      const content = text.trim();
+      const { chat, messages, streaming } = get();
+      const original = messages[messageId];
+      if (!content || !chat || streaming || !original) return;
+      const user: Msg = { ...original, id: tempId(), content, createdAt: nowIso() };
+      const reply = placeholder(user.id, selection.modelId);
+      addMsgs(user, reply);
+      await run(
+        {
+          kind: "send",
+          chatId: chat.id,
+          content,
+          parentId: original.parentId,
+          endpointId: selection.endpointId,
+          model: selection.modelId,
+        },
+        { userId: user.id, replyId: reply.id },
+      );
     },
+
+    async regenerate(messageId, selection) {
+      const { chat, messages, streaming } = get();
+      const target = messages[messageId];
+      if (!chat || streaming || !target) return;
+      const parentId = target.role === "assistant" ? target.parentId : target.id;
+      const reply = placeholder(parentId, selection.modelId);
+      addMsgs(reply);
+      await run(
+        {
+          kind: "regenerate",
+          chatId: chat.id,
+          messageId,
+          endpointId: selection.endpointId,
+          model: selection.modelId,
+        },
+        { replyId: reply.id },
+      );
+    },
+
+    switchBranch(messageId, dir) {
+      const { chat, messages, streaming } = get();
+      if (!chat || streaming) return;
+      const { list, index } = siblingsOf(messages, messageId);
+      const target = list[index + dir];
+      if (!target) return;
+      const leafId = newestLeaf(messages, target.id);
+      set({ leafId });
+      if (!leafId.startsWith("tmp-")) {
+        void updateChat(chat.id, { active_leaf_id: leafId }).catch(() => {});
+      }
+    },
+
     stop() {
-      controller?.abort();
+      const chat = get().chat;
+      if (!chat || !get().streaming) return;
+      stopRequested = true;
+      // The backend saves what was written so far and ends the stream with `done: cancelled`.
+      void stopChat(chat.id).catch(() => controller?.abort());
     },
-    reset() {
-      controller?.abort();
-      controller = null;
-      set({ messages: [], streaming: false });
+
+    async update(patch) {
+      const chat = get().chat;
+      if (!chat) {
+        set((s) => ({
+          draft: {
+            system_prompt:
+              patch.system_prompt !== undefined ? patch.system_prompt : s.draft.system_prompt,
+            params: patch.params !== undefined ? (patch.params ?? {}) : s.draft.params,
+          },
+        }));
+        return;
+      }
+      const updated = await updateChat(chat.id, patch);
+      if (isOpen(chat.id)) set({ chat: updated });
+      if (patch.title !== undefined) applyTitle(chat.id, updated.title);
+    },
+
+    async keep() {
+      const chat = get().chat;
+      if (!chat?.temporary) return;
+      const kept = await keepChat(chat.id);
+      if (!isOpen(chat.id)) return;
+      set({ chat: kept, temporary: false });
+      useUi.getState().navigate({ view: "chat", chatId: kept.id }, { replace: true });
+      void refreshChatList();
+    },
+
+    dropIfOpen(chatIds) {
+      const chat = get().chat;
+      if (chat && chatIds.includes(chat.id)) {
+        controller?.abort();
+        controller = null;
+        set({ ...blank(), temporary: false });
+      }
     },
   };
 });
+
+/** The messages on the active path, root first. */
+export const selectPath = (s: Pick<ChatState, "messages" | "leafId">) =>
+  pathTo(s.messages, s.leafId);
+
+if (typeof window !== "undefined") {
+  // Closing or reloading the tab ends a temporary chat.
+  window.addEventListener("pagehide", () => {
+    const chat = useChat.getState().chat;
+    if (chat?.temporary) {
+      void fetch(`/api/chats/${chat.id}`, { method: "DELETE", keepalive: true }).catch(() => {});
+    }
+  });
+}
