@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Yudus Chat: new chat</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#262624}
+a{color:#E8A386;text-decoration:none}a:hover{color:#F2C2AC;text-decoration:underline}
+button{font-family:inherit;cursor:pointer}
+button:focus-visible,input:focus-visible,textarea:focus-visible,a:focus-visible{outline:2px solid #D97757;outline-offset:2px}
+.hov:hover{background:#3A3936 !important}
+textarea::placeholder,input::placeholder{color:#8C8A80}
+</style>
+</helmet>
+<div style="height: 100vh; min-height: 760px; display: flex; background: #262624; color: #F3F1EA; font-family: Inter, system-ui, sans-serif; font-size: 14px; overflow: hidden">
+  <sc-if value="{{ sidebarOpen }}" hint-placeholder-val="{{ true }}">
+  <nav aria-label="Chats" style="width: 264px; flex-shrink: 0; background: #1F1E1D; border-right: 1px solid #3A3936; display: flex; flex-direction: column; padding: 12px; box-sizing: border-box; gap: 12px">
+    <div style="display: flex; align-items: center; justify-content: space-between; padding: 4px 4px 4px 8px">
+      <span style="font-family: 'Source Serif 4', Georgia, serif; font-size: 19px; font-weight: 600; letter-spacing: -0.01em">Yudus Chat</span>
+      <button aria-label="Collapse sidebar" onClick="{{ toggleSidebar }}" class="hov" style="width: 36px; height: 36px; border: 0; border-radius: 8px; background: transparent; color: #A8A69C; display: flex; align-items: center; justify-content: center">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"></rect><path d="M9 4v16"></path></svg>
+      </button>
+    </div>
+    <a href="NewChat.dc.html" class="hov" style="display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 12px; border-radius: 10px; background: #3A3936; color: #F3F1EA; font-weight: 500; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#D97757" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
+      New chat
+      <span style="margin-left: auto; font-size: 12px; color: #8C8A80">Ctrl K</span>
+    </a>
+    <label style="display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid #3A3936; color: #8C8A80">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+      <input aria-label="Search chats" placeholder="Search chats" style="flex: 1; min-width: 0; border: 0; background: transparent; color: #F3F1EA; font: inherit; outline: none">
+    </label>
+    <div style="flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; margin: 0 -4px; padding: 0 4px">
+      <div style="font-size: 12px; color: #8C8A80; padding: 10px 8px 4px">Today</div>
+      <a href="Main.dc.html" class="hov" style="display: block; padding: 9px 10px; border-radius: 8px; color: #CFCDC4; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">uv vs pip for project deps</a>
+      <a href="#" class="hov" style="display: block; padding: 9px 10px; border-radius: 8px; color: #CFCDC4; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Regex for ISO dates</a>
+      <div style="font-size: 12px; color: #8C8A80; padding: 14px 8px 4px">Yesterday</div>
+      <a href="#" class="hov" style="display: block; padding: 9px 10px; border-radius: 8px; color: #CFCDC4; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Refactor FastAPI streaming route</a>
+      <a href="#" class="hov" style="display: block; padding: 9px 10px; border-radius: 8px; color: #CFCDC4; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Summarize this RFC</a>
+      <div style="font-size: 12px; color: #8C8A80; padding: 14px 8px 4px">Previous 7 days</div>
+      <a href="#" class="hov" style="display: block; padding: 9px 10px; border-radius: 8px; color: #CFCDC4; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Rust lifetimes explained simply</a>
+      <a href="#" class="hov" style="display: block; padding: 9px 10px; border-radius: 8px; color: #CFCDC4; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Translate release notes to Vietnamese</a>
+      <a href="#" class="hov" style="display: block; padding: 9px 10px; border-radius: 8px; color: #CFCDC4; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Postgres index for JSONB lookups</a>
+    </div>
+    <a href="Settings.dc.html" class="hov" style="display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 10px; border-radius: 8px; color: #CFCDC4; text-decoration: none; border-top: 1px solid #3A3936">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"></path></svg>
+      Settings
+    </a>
+  </nav>
+  </sc-if>
+
+  <main style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+    <header style="height: 56px; flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 0 16px">
+      <sc-if value="{{ sidebarClosed }}" hint-placeholder-val="{{ false }}">
+        <button aria-label="Open sidebar" onClick="{{ toggleSidebar }}" class="hov" style="width: 36px; height: 36px; border: 0; border-radius: 8px; background: transparent; color: #A8A69C; display: flex; align-items: center; justify-content: center">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"></rect><path d="M9 4v16"></path></svg>
+        </button>
+      </sc-if>
+      <button class="hov" style="display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px; border: 0; border-radius: 10px; background: transparent; color: #F3F1EA; font-size: 15px; font-weight: 500">
+        <span style="width: 8px; height: 8px; border-radius: 50%; background: #8FBF7A"></span>qwen3-30b-a3b-instruct<span style="font-size: 12px; color: #8C8A80; font-weight: 400">llama.cpp</span>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#A8A69C" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+      </button>
+      <button onClick="{{ toggleTemp }}" aria-pressed="{{ temp }}" style="margin-left: auto; display: flex; align-items: center; gap: 7px; height: 36px; padding: 0 12px; border-radius: 10px; font-size: 13px; {{ tempStyle }}">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="3 3" aria-hidden="true"><path d="M7 4h10a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-6l-5 3v-3a3 3 0 0 1-2-3V7a3 3 0 0 1 3-3z"></path></svg>
+        Temporary chat
+      </button>
+    </header>
+    <div style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px 24px 15vh; gap: 28px">
+      <sc-if value="{{ notTemp }}" hint-placeholder-val="{{ true }}"><h1 style="margin: 0; font-family: 'Source Serif 4', Georgia, serif; font-weight: 400; font-size: 38px; letter-spacing: -0.01em; color: #F3F1EA; text-align: center">What are we working on?</h1></sc-if>
+      <sc-if value="{{ temp }}" hint-placeholder-val="{{ false }}">
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center">
+          <h1 style="margin: 0; font-family: 'Source Serif 4', Georgia, serif; font-weight: 400; font-size: 38px; letter-spacing: -0.01em; color: #F3F1EA">Temporary chat</h1>
+          <p style="margin: 0; max-width: 460px; color: #A8A69C; line-height: 1.55">This chat won't appear in your history and isn't saved to disk. It's gone when you close it or start a new chat.</p>
+        </div>
+      </sc-if>
+      <form style="width: 100%; max-width: 720px; background: #30302E; {{ formBorder }}; border-radius: 20px; padding: 14px 12px 10px 16px; box-sizing: border-box; box-shadow: 0 6px 24px rgba(0,0,0,0.25)">
+        <label style="position: absolute; left: -9999px" for="first">Message</label>
+        <textarea id="first" rows="3" placeholder="Ask anything. Turn on web search for current info." style="width: 100%; box-sizing: border-box; resize: none; border: 0; background: transparent; color: #F3F1EA; font: inherit; font-size: 15.5px; line-height: 1.5; outline: none"></textarea>
+        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
+          <button type="button" aria-label="Attach file or image" class="hov" style="width: 34px; height: 34px; border: 1px solid #45433F; border-radius: 10px; background: transparent; color: #CFCDC4; display: flex; align-items: center; justify-content: center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m21 11-8.6 8.6a5 5 0 0 1-7-7L14 4a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4L15.6 7"></path></svg></button>
+          <button type="button" onClick="{{ toggleWeb }}" aria-pressed="{{ webOn }}" style="display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: 10px; font-size: 13px; {{ webStyle }}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"></path></svg>Web search</button>
+          <button type="button" class="hov" style="display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border: 1px solid #45433F; border-radius: 10px; background: transparent; color: #A8A69C; font-size: 13px"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"></path></svg>Tools · 3</button>
+          <button type="submit" aria-label="Send" style="margin-left: auto; width: 36px; height: 36px; border: 0; border-radius: 10px; background: #D97757; color: #1F1E1D; display: flex; align-items: center; justify-content: center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"></path></svg></button>
+        </div>
+      </form>
+      <p style="margin: 0; font-size: 12.5px; color: #8C8A80; text-align: center">2 endpoints online · 4 models detected · <a href="Settings.dc.html">Manage</a></p>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { sidebar: true, web: false, temp: false }; }
+  renderVals() {
+    const s = this.state;
+    const on = 'border: 1px solid #D97757; background: rgba(217,119,87,0.14); color: #F2C2AC;';
+    const off = 'border: 1px solid #45433F; background: transparent; color: #A8A69C;';
+    return {
+      sidebarOpen: s.sidebar, sidebarClosed: !s.sidebar, toggleSidebar: () => this.setState({ sidebar: !s.sidebar }),
+      temp: s.temp, notTemp: !s.temp, toggleTemp: () => this.setState({ temp: !s.temp }),
+      tempStyle: s.temp ? on : off, formBorder: s.temp ? 'border: 1px dashed #D97757' : 'border: 1px solid #45433F',
+      webOn: s.web, webStyle: s.web ? on : off, toggleWeb: () => this.setState({ web: !s.web })
+    };
+  }
+}
+</script>
+</body>
+</html>

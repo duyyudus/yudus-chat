@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Yudus Chat: conversation</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#262624}
+a{color:#E8A386;text-decoration:none}a:hover{color:#F2C2AC;text-decoration:underline}
+button{font-family:inherit;cursor:pointer}
+button:focus-visible,input:focus-visible,textarea:focus-visible,a:focus-visible{outline:2px solid #D97757;outline-offset:2px}
+.hov:hover{background:#3A3936 !important}
+textarea::placeholder,input::placeholder{color:#8C8A80}
+</style>
+</helmet>
+<div style="height: 100vh; min-height: 760px; display: flex; background: #262624; color: #F3F1EA; font-family: Inter, system-ui, sans-serif; font-size: 14px; overflow: hidden">
+
+  <sc-if value="{{ sidebarOpen }}" hint-placeholder-val="{{ true }}">
+  <nav aria-label="Chats" style="width: 264px; flex-shrink: 0; background: #1F1E1D; border-right: 1px solid #3A3936; display: flex; flex-direction: column; padding: 12px; box-sizing: border-box; gap: 12px">
+    <div style="display: flex; align-items: center; justify-content: space-between; padding: 4px 4px 4px 8px">
+      <span style="font-family: 'Source Serif 4', Georgia, serif; font-size: 19px; font-weight: 600; letter-spacing: -0.01em">Yudus Chat</span>
+      <button aria-label="Collapse sidebar" onClick="{{ toggleSidebar }}" class="hov" style="width: 36px; height: 36px; border: 0; border-radius: 8px; background: transparent; color: #A8A69C; display: flex; align-items: center; justify-content: center">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"></rect><path d="M9 4v16"></path></svg>
+      </button>
+    </div>
+    <a href="NewChat.dc.html" class="hov" style="display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 12px; border-radius: 10px; background: #30302E; color: #F3F1EA; font-weight: 500; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#D97757" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
+      New chat
+      <span style="margin-left: auto; font-size: 12px; color: #8C8A80">Ctrl K</span>
+    </a>
+    <label style="display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid #3A3936; color: #8C8A80">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+      <input aria-label="Search chats" placeholder="Search chats" style="flex: 1; min-width: 0; border: 0; background: transparent; color: #F3F1EA; font: inherit; outline: none">
+    </label>
+    <div style="display: flex; align-items: center; justify-content: space-between; padding: 0 4px 0 8px; margin-bottom: -6px">
+      <span style="font-size: 12px; font-weight: 500; color: #A8A69C">Chats</span>
+      <button onClick="{{ toggleSelect }}" aria-pressed="{{ selecting }}" class="hov" style="height: 28px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: #CFCDC4; font-size: 12.5px; display: flex; align-items: center; gap: 6px">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"></rect><path d="m8 12 3 3 5-6"></path></svg>{{ selectLabel }}</button>
+    </div>
+    <sc-if value="{{ notSelecting }}" hint-placeholder-val="{{ true }}">
+    <div style="flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; margin: 0 -4px; padding: 0 4px">
+      <div style="font-size: 12px; color: #8C8A80; padding: 10px 8px 4px">Today</div>
+      <div style="position: relative; display: flex; align-items: center; border-radius: 8px; background: #30302E">
+        <a href="#" style="flex: 1; min-width: 0; padding: 9px 4px 9px 10px; color: #F3F1EA; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">uv vs pip for project deps</a>
+        <button aria-label="Chat options" aria-haspopup="menu" aria-expanded="{{ menuOpen }}" onClick="{{ toggleMenu }}" class="hov" style="width: 30px; height: 30px; margin-right: 4px; border: 0; border-radius: 6px; background: transparent; color: #CFCDC4; display: flex; align-items: center; justify-content: center; flex-shrink: 0"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="12" r="1"></circle><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle></svg></button>
+        <sc-if value="{{ menuOpen }}" hint-placeholder-val="{{ false }}">
+          <div role="menu" style="position: absolute; top: 38px; right: 0; z-index: 20; width: 180px; background: #30302E; border: 1px solid #45433F; border-radius: 10px; padding: 5px; box-shadow: 0 12px 32px rgba(0,0,0,0.45)">
+            <button role="menuitem" class="hov" style="width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 0; border-radius: 7px; background: transparent; font-size: 13.5px; text-align: left; color: #F3F1EA"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg>Rename</button>
+            <button role="menuitem" class="hov" style="width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 0; border-radius: 7px; background: transparent; font-size: 13.5px; text-align: left; color: #F3F1EA"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"></path></svg>Export as Markdown</button>
+            <button role="menuitem" onClick="{{ askDelete }}" class="hov" style="width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 0; border-radius: 7px; background: transparent; font-size: 13.5px; text-align: left; color: #EFA493"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"></path></svg>Delete</button>
+          </div>
+        </sc-if>
+      </div>
+      <a href="#" class="hov" style="display: block; padding: 9px 10px; border-radius: 8px; color: #CFCDC4; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Regex for ISO dates</a>
+      <div style="font-size: 12px; color: #8C8A80; padding: 14px 8px 4px">Yesterday</div>
+      <a href="#" class="hov" style="display: block; padding: 9px 10px; border-radius: 8px; color: #CFCDC4; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Refactor FastAPI streaming route</a>
+      <a href="#" class="hov" style="display: block; padding: 9px 10px; border-radius: 8px; color: #CFCDC4; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Summarize this RFC</a>
+      <div style="font-size: 12px; color: #8C8A80; padding: 14px 8px 4px">Previous 7 days</div>
+      <a href="#" class="hov" style="display: block; padding: 9px 10px; border-radius: 8px; color: #CFCDC4; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Rust lifetimes explained simply</a>
+      <a href="#" class="hov" style="display: block; padding: 9px 10px; border-radius: 8px; color: #CFCDC4; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Translate release notes to Vietnamese</a>
+      <a href="#" class="hov" style="display: block; padding: 9px 10px; border-radius: 8px; color: #CFCDC4; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Postgres index for JSONB lookups</a>
+    </div>
+    <a href="Settings.dc.html" class="hov" style="display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 10px; border-radius: 8px; color: #CFCDC4; text-decoration: none; border-top: 1px solid #3A3936">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"></path></svg>
+      Settings
+    </a>
+    </sc-if>
+    <sc-if value="{{ selecting }}" hint-placeholder-val="{{ false }}">
+    <div style="flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; margin: 0 -4px; padding: 0 4px">
+      <sc-for list="{{ chatGroups }}" as="g" hint-placeholder-count="3">
+        <div style="font-size: 12px; color: #8C8A80; padding: 10px 8px 4px">{{ g.label }}</div>
+        <sc-for list="{{ g.chats }}" as="c" hint-placeholder-count="2">
+          <label class="hov" style="display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; color: #F3F1EA; cursor: pointer; background: {{ c.bg }}">
+            <input type="checkbox" checked="{{ c.checked }}" onChange="{{ c.toggle }}" style="width: 16px; height: 16px; margin: 0; accent-color: #D97757; flex-shrink: 0">
+            <span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{ c.title }}</span>
+          </label>
+        </sc-for>
+      </sc-for>
+    </div>
+    <div style="border-top: 1px solid #3A3936; padding-top: 10px; display: flex; flex-direction: column; gap: 8px">
+      <div style="display: flex; align-items: center; justify-content: space-between; padding: 0 4px; font-size: 12.5px; color: #CFCDC4">
+        <span>{{ selectedCount }} selected</span>
+        <button onClick="{{ selectAll }}" class="hov" style="height: 28px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: #E8A386; font-size: 12.5px">{{ selectAllLabel }}</button>
+      </div>
+      <div style="display: flex; gap: 6px">
+        <button onClick="{{ toggleSelect }}" class="hov" style="flex: 1; height: 36px; border: 1px solid #45433F; border-radius: 8px; background: transparent; color: #F3F1EA; font-size: 13px">Cancel</button>
+        <button onClick="{{ askBulkDelete }}" disabled="{{ noneSelected }}" style="flex: 1; height: 36px; border: 0; border-radius: 8px; font-size: 13px; font-weight: 600; {{ deleteBtnStyle }}">Delete {{ selectedCount }}</button>
+      </div>
+    </div>
+    </sc-if>
+  </nav>
+  </sc-if>
+
+  <main style="flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative">
+    <header style="height: 56px; flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 0 16px; border-bottom: 1px solid #30302E">
+      <sc-if value="{{ sidebarClosed }}" hint-placeholder-val="{{ false }}">
+        <button aria-label="Open sidebar" onClick="{{ toggleSidebar }}" class="hov" style="width: 36px; height: 36px; border: 0; border-radius: 8px; background: transparent; color: #A8A69C; display: flex; align-items: center; justify-content: center">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"></rect><path d="M9 4v16"></path></svg>
+        </button>
+      </sc-if>
+      <div style="position: relative">
+        <button onClick="{{ toggleModel }}" aria-haspopup="listbox" aria-expanded="{{ modelOpen }}" class="hov" style="display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px; border: 0; border-radius: 10px; background: transparent; color: #F3F1EA; font-size: 15px; font-weight: 500">
+          <span style="width: 8px; height: 8px; border-radius: 50%; background: #8FBF7A"></span>
+          {{ currentModel }}
+          <span style="font-size: 12px; color: #8C8A80; font-weight: 400">{{ currentEndpoint }}</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#A8A69C" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+        </button>
+        <sc-if value="{{ modelOpen }}" hint-placeholder-val="{{ false }}">
+          <div role="listbox" aria-label="Detected models" style="position: absolute; top: 44px; left: 0; z-index: 10; width: 380px; background: #30302E; border: 1px solid #45433F; border-radius: 12px; padding: 6px; box-shadow: 0 12px 32px rgba(0,0,0,0.45)">
+            <label style="display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; margin-bottom: 4px; border-radius: 8px; background: #262624; color: #8C8A80">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+              <input aria-label="Filter models" placeholder="Filter models" style="flex: 1; min-width: 0; border: 0; background: transparent; color: #F3F1EA; font: inherit; outline: none">
+            </label>
+            <sc-for list="{{ groups }}" as="g" hint-placeholder-count="3">
+              <div style="display: flex; justify-content: space-between; font-size: 12px; color: #A8A69C; padding: 8px 10px 4px"><span>{{ g.name }}</span><span style="font-family: 'JetBrains Mono', monospace; color: #8C8A80">{{ g.url }}</span></div>
+              <sc-for list="{{ g.models }}" as="m" hint-placeholder-count="2">
+                <button role="option" onClick="{{ m.pick }}" class="hov" style="width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 0; border-radius: 8px; background: {{ m.bg }}; color: #F3F1EA; text-align: left; font-size: 13.5px">
+                  <span style="flex: 1">{{ m.id }}</span>
+                  <span style="font-size: 11.5px; color: #A8A69C">{{ m.ctx }}</span>
+                  <sc-if value="{{ m.selected }}" hint-placeholder-val="{{ false }}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#D97757" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="m5 12 5 5 9-10"></path></svg></sc-if>
+                </button>
+              </sc-for>
+            </sc-for>
+            <div style="display: flex; gap: 6px; border-top: 1px solid #45433F; margin-top: 6px; padding-top: 6px">
+              <button class="hov" style="flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; height: 34px; border: 0; border-radius: 8px; background: transparent; color: #CFCDC4; font-size: 13px">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"></path><path d="M21 3v5h-5"></path></svg>Refresh models</button>
+              <a href="Settings.dc.html" class="hov" style="flex: 1; display: flex; align-items: center; justify-content: center; height: 34px; border-radius: 8px; color: #CFCDC4; font-size: 13px; text-decoration: none">Manage endpoints</a>
+            </div>
+          </div>
+        </sc-if>
+      </div>
+      <div style="margin-left: auto; display: flex; align-items: center; gap: 4px">
+        <span style="font-size: 12px; color: #8C8A80; margin-right: 6px">Context 6.4k / 32k</span>
+        <button aria-label="Chat settings (system prompt, sampling)" class="hov" style="width: 36px; height: 36px; border: 0; border-radius: 8px; background: transparent; color: #A8A69C; display: flex; align-items: center; justify-content: center">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"></path><circle cx="16" cy="6" r="2"></circle><circle cx="10" cy="12" r="2"></circle><circle cx="18" cy="18" r="2"></circle></svg>
+        </button>
+      </div>
+    </header>
+
+    <div style="flex: 1; overflow-y: auto; padding: 32px 24px 200px">
+      <div style="max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 28px">
+
+        <div style="align-self: flex-end; max-width: 80%; background: #30302E; border-radius: 18px; padding: 12px 16px; line-height: 1.55">Should I move my Python projects from pip + requirements.txt to uv? Check the current docs before answering.</div>
+
+        <article style="display: flex; flex-direction: column; gap: 12px">
+          <button onClick="{{ toggleThink }}" aria-expanded="{{ thinkOpen }}" style="align-self: flex-start; display: flex; align-items: center; gap: 6px; border: 0; background: transparent; color: #A8A69C; font-size: 13px; padding: 4px 0">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"></path></svg>
+            Thought for 6s
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true" style="transform: {{ thinkRot }}"><path d="m6 9 6 6 6-6"></path></svg>
+          </button>
+          <sc-if value="{{ thinkOpen }}" hint-placeholder-val="{{ false }}">
+            <div style="border-left: 2px solid #45433F; padding: 2px 0 2px 14px; color: #A8A69C; font-size: 13.5px; line-height: 1.6">The user wants a recommendation grounded in current docs. Search for uv's project workflow, then read the official page on projects and lockfiles before comparing.</div>
+          </sc-if>
+
+          <div style="border: 1px solid #3A3936; border-radius: 12px; background: #2B2A28; overflow: hidden">
+            <button onClick="{{ toggleSearch }}" aria-expanded="{{ searchOpen }}" style="width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 0; background: transparent; color: #F3F1EA; text-align: left; font-size: 13.5px">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#D97757" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"></path></svg>
+              <span>Searched the web</span>
+              <span style="color: #A8A69C">“uv vs pip project dependency management”</span>
+              <span style="margin-left: auto; color: #8C8A80; font-size: 12px">5 results</span>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#A8A69C" stroke-width="2.4" stroke-linecap="round" aria-hidden="true" style="transform: {{ searchRot }}"><path d="m6 9 6 6 6-6"></path></svg>
+            </button>
+            <sc-if value="{{ searchOpen }}" hint-placeholder-val="{{ true }}">
+              <ol style="list-style: none; margin: 0; padding: 0 8px 8px; display: flex; flex-direction: column; gap: 2px">
+                <sc-for list="{{ results }}" as="r" hint-placeholder-count="5">
+                  <li><a href="#" class="hov" style="display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 8px; color: #F3F1EA; text-decoration: none; font-size: 13px">
+                    <span style="width: 20px; height: 20px; border-radius: 5px; background: #3A3936; color: #CFCDC4; font-size: 11px; display: flex; align-items: center; justify-content: center; flex-shrink: 0">{{ r.n }}</span>
+                    <span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{ r.title }}</span>
+                    <span style="color: #8C8A80; font-size: 12px">{{ r.domain }}</span>
+                  </a></li>
+                </sc-for>
+              </ol>
+            </sc-if>
+          </div>
+
+          <div style="display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid #3A3936; border-radius: 12px; background: #2B2A28; font-size: 13.5px">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#D97757" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"></path><path d="M14 3v6h6M8 13h8M8 17h5"></path></svg>
+            <span>Read page</span>
+            <a href="#" style="font-family: 'JetBrains Mono', monospace; font-size: 12.5px">docs.astral.sh/uv/concepts/projects</a>
+            <span style="margin-left: auto; color: #8C8A80; font-size: 12px">page 1 of 2 · 0.8s</span>
+          </div>
+
+          <div style="font-family: 'Source Serif 4', Georgia, serif; font-size: 16.5px; line-height: 1.7; color: #F3F1EA; display: flex; flex-direction: column; gap: 14px">
+            <p style="margin: 0">For most projects, yes. uv covers what pip, pip-tools and virtualenv do separately, and adds a real lockfile <a href="#" style="font-family: Inter, sans-serif; font-size: 11px; padding: 1px 6px; border-radius: 6px; background: #3A3936; color: #E8A386">1</a> <a href="#" style="font-family: Inter, sans-serif; font-size: 11px; padding: 1px 6px; border-radius: 6px; background: #3A3936; color: #E8A386">2</a></p>
+            <ul style="margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px">
+              <li><strong style="font-weight: 600">Dependencies live in pyproject.toml</strong>, and <code style="font-family: 'JetBrains Mono', monospace; font-size: 13.5px; background: #30302E; padding: 2px 6px; border-radius: 5px">uv.lock</code> pins the exact resolution for every platform.</li>
+              <li><strong style="font-weight: 600">The venv is managed for you</strong>: <code style="font-family: 'JetBrains Mono', monospace; font-size: 13.5px; background: #30302E; padding: 2px 6px; border-radius: 5px">uv run</code> syncs it before each command.</li>
+              <li><strong style="font-weight: 600">Keep pip</strong> if you only install into an existing environment you don't own.</li>
+            </ul>
+            <div style="border: 1px solid #3A3936; border-radius: 10px; overflow: hidden; background: #1F1E1D">
+              <div style="display: flex; align-items: center; justify-content: space-between; padding: 6px 12px; background: #2B2A28; font-family: Inter, sans-serif; font-size: 12px; color: #A8A69C">bash<button style="border: 0; background: transparent; color: #A8A69C; font-size: 12px">Copy</button></div>
+              <pre style="margin: 0; padding: 12px 14px; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 1.6; color: #E9E6DC; overflow-x: auto"><span style="color: #8C8A80"># migrate an existing project</span>
+uv init --bare
+uv add -r requirements.txt
+uv run pytest</pre>
+            </div>
+          </div>
+
+          <div style="display: flex; align-items: center; gap: 2px; color: #A8A69C">
+            <button aria-label="Copy" class="hov" style="width: 32px; height: 32px; border: 0; border-radius: 8px; background: transparent; color: inherit; display: flex; align-items: center; justify-content: center"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15V5a2 2 0 0 1 2-2h10"></path></svg></button>
+            <button aria-label="Regenerate" class="hov" style="width: 32px; height: 32px; border: 0; border-radius: 8px; background: transparent; color: inherit; display: flex; align-items: center; justify-content: center"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"></path><path d="M21 3v5h-5"></path></svg></button>
+            <button aria-label="Branch from here" class="hov" style="width: 32px; height: 32px; border: 0; border-radius: 8px; background: transparent; color: inherit; display: flex; align-items: center; justify-content: center"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="8" r="2"></circle><path d="M6 7v10M18 10c0 4-6 3-12 7"></path></svg></button>
+            <span style="font-size: 12px; color: #8C8A80; margin-left: 8px">‹ 2 / 2 ›</span>
+            <span style="font-size: 12px; color: #8C8A80; margin-left: auto">{{ currentModel }} · 41 tok/s · 612 tokens</span>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <div style="position: absolute; left: 0; right: 0; bottom: 0; padding: 0 24px 16px; background: linear-gradient(rgba(38,38,36,0), #262624 28px)">
+      <form style="max-width: 760px; margin: 0 auto; background: #30302E; border: 1px solid #45433F; border-radius: 20px; padding: 12px 12px 10px 16px; box-shadow: 0 6px 24px rgba(0,0,0,0.25)">
+        <label style="position: absolute; left: -9999px" for="msg">Message</label>
+        <textarea id="msg" rows="2" placeholder="Reply to {{ currentModel }}…" style="width: 100%; box-sizing: border-box; resize: none; border: 0; background: transparent; color: #F3F1EA; font: inherit; font-size: 15px; line-height: 1.5; outline: none"></textarea>
+        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
+          <button type="button" aria-label="Attach file or image" class="hov" style="width: 34px; height: 34px; border: 1px solid #45433F; border-radius: 10px; background: transparent; color: #CFCDC4; display: flex; align-items: center; justify-content: center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m21 11-8.6 8.6a5 5 0 0 1-7-7L14 4a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4L15.6 7"></path></svg></button>
+          <button type="button" onClick="{{ toggleWeb }}" aria-pressed="{{ webOn }}" style="display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: 10px; font-size: 13px; {{ webStyle }}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"></path></svg>Web search</button>
+          <button type="button" onClick="{{ toggleTools }}" aria-pressed="{{ toolsOn }}" style="display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: 10px; font-size: 13px; {{ toolsStyle }}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"></path></svg>Tools · 3</button>
+          <button type="button" class="hov" style="display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 10px; border: 0; border-radius: 10px; background: transparent; color: #A8A69C; font-size: 13px">Think: auto<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+          <button type="submit" aria-label="Send" style="margin-left: auto; width: 36px; height: 36px; border: 0; border-radius: 10px; background: #D97757; color: #1F1E1D; display: flex; align-items: center; justify-content: center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"></path></svg></button>
+        </div>
+      </form>
+    </div>
+  </main>
+  <sc-if value="{{ confirmOpen }}" hint-placeholder-val="{{ false }}">
+    <div style="position: fixed; inset: 0; z-index: 50; background: rgba(15,14,13,0.6); display: flex; align-items: center; justify-content: center; padding: 24px">
+      <div role="alertdialog" aria-modal="true" aria-labelledby="del-title" style="width: 100%; max-width: 420px; background: #30302E; border: 1px solid #45433F; border-radius: 16px; padding: 22px 22px 18px; box-shadow: 0 24px 60px rgba(0,0,0,0.5)">
+        <h2 id="del-title" style="margin: 0 0 8px; font-size: 17px; font-weight: 600">{{ delTitle }}</h2>
+        <p style="margin: 0 0 20px; color: #CFCDC4; line-height: 1.55">{{ delBody }}</p>
+        <div style="display: flex; justify-content: flex-end; gap: 8px">
+          <button onClick="{{ cancelDelete }}" class="hov" style="height: 38px; padding: 0 16px; border: 1px solid #45433F; border-radius: 9px; background: transparent; color: #F3F1EA; font-size: 13.5px">Cancel</button>
+          <button onClick="{{ confirmDelete }}" style="height: 38px; padding: 0 16px; border: 0; border-radius: 9px; background: #C9553F; color: #FFFFFF; font-size: 13.5px; font-weight: 600">Delete</button>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { sidebar: true, modelOpen: false, model: 'qwen3-30b-a3b-instruct', web: true, tools: true, search: true, think: false, menu: false, confirm: false, bulk: false, selecting: false, picked: {}, deleted: {} };
+  }
+  selectVals(s) {
+    const groups = [
+      ['Today', ['uv vs pip for project deps', 'Regex for ISO dates']],
+      ['Yesterday', ['Refactor FastAPI streaming route', 'Summarize this RFC']],
+      ['Previous 7 days', ['Rust lifetimes explained simply', 'Translate release notes to Vietnamese', 'Postgres index for JSONB lookups']]
+    ];
+    const alive = groups.map(([label, ts]) => [label, ts.filter((t) => !s.deleted[t])]).filter(([, ts]) => ts.length);
+    const all = alive.flatMap(([, ts]) => ts);
+    const n = all.filter((t) => s.picked[t]).length;
+    const allPicked = n === all.length && n > 0;
+    return {
+      selecting: s.selecting, notSelecting: !s.selecting,
+      selectLabel: s.selecting ? 'Done' : 'Select',
+      toggleSelect: () => this.setState({ selecting: !s.selecting, picked: {}, menu: false }),
+      chatGroups: alive.map(([label, ts]) => ({ label, chats: ts.map((t) => ({ title: t, checked: !!s.picked[t], bg: s.picked[t] ? '#3A3936' : 'transparent',
+        toggle: () => this.setState({ picked: { ...s.picked, [t]: !s.picked[t] } }) })) })),
+      selectedCount: n, noneSelected: n === 0,
+      selectAllLabel: allPicked ? 'Clear' : 'Select all',
+      selectAll: () => this.setState({ picked: allPicked ? {} : Object.fromEntries(all.map((t) => [t, true])) }),
+      deleteBtnStyle: n ? 'background: #C9553F; color: #FFFFFF; cursor: pointer;' : 'background: #3A3936; color: #8C8A80; cursor: not-allowed;',
+      askBulkDelete: () => n && this.setState({ confirm: true, bulk: true }),
+      delTitle: s.bulk ? 'Delete ' + n + (n === 1 ? ' chat?' : ' chats?') : 'Delete this chat?',
+      delBody: s.bulk ? 'These chats and all their replies will be deleted from this computer. This can\'t be undone.' : '“uv vs pip for project deps” and all its replies will be deleted from this computer. This can\'t be undone.',
+      confirmDelete: () => s.bulk
+        ? this.setState({ confirm: false, deleted: { ...s.deleted, ...s.picked }, picked: {} })
+        : this.setState({ confirm: false })
+    };
+  }
+  renderVals() {
+    const s = this.state;
+    const data = [
+      { name: 'llama.cpp', url: 'localhost:8080', models: [['qwen3-30b-a3b-instruct', '32k'], ['gemma-3-27b-it', '16k']] },
+      { name: 'LM Studio', url: '192.168.1.20:1234', models: [['mistral-small-3.2-24b', '32k'], ['gpt-oss-20b', '128k']] }
+    ];
+    let endpoint = '';
+    const groups = data.map((g) => ({ name: g.name, url: g.url, models: g.models.map(([id, ctx]) => {
+      const selected = id === s.model;
+      if (selected) endpoint = g.name;
+      return { id, ctx, selected, bg: selected ? '#3A3936' : 'transparent', pick: () => this.setState({ model: id, modelOpen: false }) };
+    }) }));
+    const on = 'border: 1px solid #D97757; background: rgba(217,119,87,0.14); color: #F2C2AC;';
+    const off = 'border: 1px solid #45433F; background: transparent; color: #A8A69C;';
+        return {
+      sidebarOpen: s.sidebar, sidebarClosed: !s.sidebar,
+      toggleSidebar: () => this.setState({ sidebar: !s.sidebar }),
+      modelOpen: s.modelOpen, toggleModel: () => this.setState({ modelOpen: !s.modelOpen }),
+      groups, currentModel: s.model, currentEndpoint: endpoint,
+      webOn: s.web, webStyle: s.web ? on : off, toggleWeb: () => this.setState({ web: !s.web }),
+      toolsOn: s.tools, toolsStyle: s.tools ? on : off, toggleTools: () => this.setState({ tools: !s.tools }),
+      searchOpen: s.search, searchRot: s.search ? 'rotate(180deg)' : 'none', toggleSearch: () => this.setState({ search: !s.search }),
+      thinkOpen: s.think, thinkRot: s.think ? 'rotate(180deg)' : 'none', toggleThink: () => this.setState({ think: !s.think }),
+      menuOpen: s.menu, toggleMenu: () => this.setState({ menu: !s.menu }),
+      askDelete: () => this.setState({ menu: false, confirm: true, bulk: false }), confirmOpen: s.confirm, cancelDelete: () => this.setState({ confirm: false }),
+      ...this.selectVals(s),
+      results: [
+        { n: 1, title: 'Working on projects | uv', domain: 'docs.astral.sh' },
+        { n: 2, title: 'Locking and syncing | uv', domain: 'docs.astral.sh' },
+        { n: 3, title: 'Migrating from pip to a uv project', domain: 'docs.astral.sh' },
+        { n: 4, title: 'User guide: requirements files | pip', domain: 'pip.pypa.io' },
+        { n: 5, title: 'astral-sh/uv: An extremely fast Python package manager', domain: 'github.com' }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,416 @@
+# Yudus Chat: implementation plan
+
+A minimal, chat-only web UI for local LLMs served over OpenAI-compatible APIs (llama.cpp, LM Studio, Ollama, vLLM, TabbyAPI…). It does chat, tool calling and keyless web search, and nothing else.
+
+UI mockup: screenshots and source in [`mockup/`](mockup/README.md) (three screens: conversation, new chat, settings). Interactive version: https://claude.ai/artifact/FVm4mYxYk1PT2XjXqmrN13 (private to the owner).
+
+### Decisions so far (2026-12-18)
+- **Python backend**: confirmed.
+- **React frontend**: confirmed over plain JavaScript, for streaming Markdown (`streamdown`), the amount of UI state, and no runtime cost (Node only at build time). The frontend talks to the backend over HTTP/SSE only, never through pywebview's JS bridge, so browser mode keeps working.
+- **Desktop shell**: pywebview is the leading candidate (not final). The same app also runs in a normal browser tab. See §2.1.
+- **Reply font**: serif for replies, sans for the interface, as claude.ai does. It's a setting (serif / sans). See §8.
+- **Tools**: web search and page reading are required. A Python code tool and MCP support are included because each is about a day of work on top of the tool loop (§7.3, §7.4).
+
+---
+
+## 1. Scope
+
+### In scope
+- ChatGPT/Claude-style layout: collapsible chat sidebar, conversation column (~760 px), bottom composer.
+- Any number of **custom OpenAI-compatible endpoints** (base URL + optional API key), with **automatic model detection**.
+- Streaming chat with Markdown, code highlighting, math, and collapsible reasoning ("Thought for 6s").
+- **Tool calling** through the standard OpenAI `tools` API, with a visible tool timeline in each reply.
+- **Web search with no API key** (metasearch through `ddgs`, the same approach as Unsloth Studio) plus a **page reader** tool.
+- Optional tools, off by default: a **Python code tool** and **MCP servers**, both asking before each run.
+- Runs in a browser tab or as a **desktop window** (pywebview).
+- Chat history kept locally: search, rename, regenerate, edit and resend, branch versions (`‹ 2 / 2 ›`).
+- **Delete chat**: one at a time, several at once (select mode), or all from Settings, and **temporary chats** that are never saved (§3.1).
+- Per-chat system prompt and sampling, global defaults, per-model overrides.
+- Image and text-file attachments (images only for vision models).
+- Warm dark theme by default, with light mode as an option.
+
+### Explicit non-goals (keeps it from bloating)
+- No memory, personas/characters, knowledge base/RAG or "assistant" features.
+- No cloud providers (OpenAI, Anthropic, Gemini…). It works with them anyway if they speak the OpenAI API, but there is no special code for them.
+- No launching, downloading or managing LLM servers.
+- No voice, image generation, canvas/artifacts, agents, browser automation, plugins marketplace.
+- No multi-user accounts. It is a single-user, local app.
+
+Rule of thumb: if a feature needs its own settings page, it probably doesn't belong.
+
+---
+
+## 2. Architecture
+
+```
+Browser (React SPA)  ──HTTP/SSE──▶  Python backend (FastAPI)  ──HTTP──▶  LLM servers (OpenAI-compatible)
+                                         │                       └──▶  Web (ddgs search, page fetch)
+                                         └── SQLite (chats, endpoints, settings)
+```
+
+**Why a backend, instead of a browser-only app?**
+- Web search and page fetching can't run in the browser (CORS, scraping).
+- Many local servers don't send CORS headers, so the browser can't call them directly.
+- The tool loop (model → tool → model…) is simpler and safer server-side, and keeps running if the tab reloads.
+- `ddgs` is a Python library, so Python is the natural backend language.
+
+### Stack
+
+| Layer | Choice | Why |
+|---|---|---|
+| Backend | Python 3.12, **FastAPI**, uvicorn | Small, async, SSE-friendly |
+| LLM client | **httpx** (async, streaming) | Plain OpenAI REST; no SDK needed, and it tolerates server quirks |
+| Web search | **ddgs** (≥ 9.16) | Keyless metasearch over Brave, DuckDuckGo, Mojeek, Wikipedia, Google, Yahoo… |
+| Page reader | **trafilatura** (main-content → Markdown), fallback to a plain HTML-to-text pass | Clean article text for the model |
+| Storage | **SQLite** (stdlib `sqlite3` via `aiosqlite`), data dir from `platformdirs` | Zero setup; works on Windows |
+| Frontend | **React 19 + Vite + TypeScript**, **Tailwind CSS v4** | Fast dev loop, utility CSS matches the mockup tokens |
+| Markdown | **streamdown** (streaming-safe Markdown; includes Shiki highlighting and KaTeX) | Same renderer Unsloth uses; handles half-finished code fences while streaming |
+| State | **zustand** + TanStack Query for server data | Small, no boilerplate |
+| Packaging | **uv**; the backend serves the built SPA | One command: `uvx yudus-chat` or `uv run yudus-chat` |
+| Desktop shell (candidate) | **pywebview** (6.x) | Native window without Electron; uses Edge WebView2 on Windows |
+| MCP | official **`mcp`** Python SDK (2.x) | `stdio_client` and `streamable_http_client` are built in |
+
+Deliberately not used: `assistant-ui` (powerful, but it pulls in far more than needed), LangChain or any agent framework, an ORM.
+
+### 2.1 Desktop shell: pywebview
+
+The frontend is a plain web app served by the backend, so the shell is a thin wrapper:
+
+```python
+# yudus_chat/desktop.py
+import threading, uvicorn, webview
+from .main import app
+
+def run(port: int = 0):
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port or 8765, log_level="warning"))
+    threading.Thread(target=server.run, daemon=True).start()
+    webview.create_window("Yudus Chat", f"http://127.0.0.1:{server.config.port}",
+                          width=1280, height=840, min_size=(720, 520), background_color="#262624")
+    webview.start(private_mode=False)   # keep localStorage between runs
+    server.should_exit = True
+```
+
+- Entry points: `yudus-chat` (browser mode, prints the URL) and `yudus-chat --app` (pywebview window). Develop in browser mode, with Vite's hot reload.
+- On Windows pywebview uses the Edge WebView2 runtime, which ships with Windows 10/11. No Chromium is bundled, so the app stays small.
+- Things that need care in the window (not in a browser): file save dialogs for export (use `window.create_file_dialog` through a small `js_api`), opening links in the system browser instead of inside the window, and remembering window size.
+- Optional later: a single-file build with PyInstaller. Keep it out of scope until the app is stable.
+- If pywebview is dropped, nothing else changes: browser mode is the same app.
+
+### Repo layout
+
+```
+yudus-chat/
+├─ pyproject.toml                # uv project; entry point `yudus-chat`
+├─ backend/yudus_chat/
+│  ├─ main.py                    # FastAPI app, static SPA mount, CLI (host/port/data-dir/--app)
+│  ├─ desktop.py                 # pywebview shell
+│  ├─ db.py                      # schema + migrations (PRAGMA user_version)
+│  ├─ routes/{endpoints,models,chats,settings}.py
+│  ├─ llm/
+│  │  ├─ client.py               # streaming /chat/completions, delta parsing
+│  │  ├─ discovery.py            # model detection per server type
+│  │  └─ reasoning.py            # reasoning_content + <think> splitting
+│  ├─ tools/
+│  │  ├─ registry.py             # tool specs, arg aliasing, dispatch, result truncation
+│  │  ├─ web_search.py           # ddgs tiers
+│  │  ├─ fetch_page.py           # SSRF guard, extraction, paging, cache
+│  │  ├─ run_python.py           # code tool (asks before each run)
+│  │  └─ mcp_tools.py            # MCP client: servers → tools in the registry
+│  └─ agent_loop.py              # model ↔ tools loop, emits SSE events
+├─ frontend/
+│  ├─ src/{app,components,features/{chat,sidebar,composer,settings},lib,styles}
+│  └─ vite.config.ts             # proxies /api to backend in dev
+└─ tests/
+```
+
+---
+
+## 3. Data model (SQLite)
+
+```sql
+endpoints(id TEXT PK, name TEXT, base_url TEXT, api_key TEXT NULL, enabled INT,
+          kind TEXT,             -- 'auto' | 'llamacpp' | 'lmstudio' | 'ollama' | 'vllm' | 'generic'
+          sort INT, created_at)
+model_overrides(endpoint_id, model_id, hidden INT, context_len INT NULL,
+          caps_json TEXT NULL,   -- {"tools":true,"vision":false,"reasoning":true}
+          params_json TEXT NULL, -- temperature, top_p, min_p, max_tokens, extra body
+          PRIMARY KEY(endpoint_id, model_id))
+chats(id TEXT PK, title TEXT, endpoint_id, model_id, system_prompt TEXT NULL,
+      params_json TEXT NULL, tools_json TEXT NULL,  -- which tools are on for this chat
+      active_leaf_id TEXT, created_at, updated_at)
+messages(id TEXT PK, chat_id, parent_id NULL,       -- tree: regenerate/edit creates siblings
+      role TEXT,                                    -- system|user|assistant|tool
+      content_json TEXT,                            -- OpenAI content parts (text, image_url)
+      reasoning TEXT NULL, tool_calls_json NULL, tool_call_id NULL, tool_name NULL,
+      model_id NULL, stats_json NULL,               -- tokens, tok/s, durations, finish_reason
+      created_at)
+settings(key TEXT PK, value_json TEXT)
+mcp_servers(id TEXT PK, name TEXT, transport TEXT,  -- 'stdio' | 'http'
+      command TEXT NULL, args_json NULL, env_json NULL, url TEXT NULL, headers_json NULL,
+      enabled INT, tool_policy_json NULL)          -- per-tool: auto | ask | off
+-- FTS5 over messages.content for sidebar search
+```
+
+The conversation sent to the model is the path from root to `chats.active_leaf_id`. Regenerate adds a sibling assistant message; editing a user message adds a sibling user message. The `‹ n / m ›` switcher changes the active leaf.
+
+---
+
+### 3.1 Temporary chats and deleting
+
+**Temporary chat**
+- Started from the "Temporary chat" button on the new-chat screen. The heading changes to "Temporary chat", the composer gets a dashed accent border, and the chat never shows in the sidebar.
+- Kept **in memory only** on the backend (a dict of chat id → message tree), never written to SQLite or logs. Attachments stay in memory too.
+- Gone when you start another chat, close the tab/window, or restart the app. The backend also drops any temporary chat idle for 2 hours.
+- Everything else works the same: tools, web search, regenerate, branches.
+- "Keep this chat" in the header turns it into a normal chat (writes it to SQLite) if you change your mind.
+- Leaving a temporary chat that has messages shows a small "This chat will be deleted" confirm, which can be turned off.
+
+**Delete chat**
+- From the `⋯` menu on a sidebar row (Rename · Export as Markdown · Delete) and from the chat header menu. `Ctrl+Shift+Backspace` deletes the open chat.
+- A confirm dialog names the chat and says it can't be undone. Deleting the open chat goes to a new chat.
+- Deletes the chat, all its messages and branches, and its attachment files, in one transaction.
+- SQLite runs with `PRAGMA secure_delete = ON`, so deleted text is overwritten in the database file instead of lingering in free pages.
+- Settings › Appearance & data keeps "Delete all chats" (type-to-confirm).
+
+**Delete several chats (select mode)**
+- A "Select" button above the chat list switches the sidebar into select mode: each row gets a checkbox, and the Settings link is replaced by a bar with "N selected", Select all / Clear, Cancel and "Delete N".
+- Shift+click selects a range; Ctrl+click on a row in normal mode also enters select mode with that row picked. Esc leaves select mode.
+- Search still works in select mode, and Select all then means "all matching chats", so you can search for a topic and delete every match.
+- "Delete N" opens the same confirm dialog ("Delete 3 chats?"). Rows disappear when the request succeeds; if the open chat was among them, you land on a new chat.
+- One request, one transaction: `POST /chats/delete` with the list of ids.
+
+## 4. Backend API
+
+All JSON, under `/api`. Streaming endpoints use Server-Sent Events.
+
+| Method & path | Purpose |
+|---|---|
+| `GET/POST /endpoints`, `PATCH/DELETE /endpoints/{id}` | Manage endpoints |
+| `POST /endpoints/{id}/test` | Latency + model count |
+| `POST /endpoints/scan` | Probe localhost defaults: 8080 llama.cpp, 1234 LM Studio, 11434 Ollama, 8000 vLLM, 5000 TabbyAPI |
+| `GET /models?refresh=1` | All models from enabled endpoints, merged with overrides, cached 60 s |
+| `PUT /models/{endpoint_id}/{model_id}` | Save override (hidden, context, caps, params) |
+| `GET /chats?q=` / `POST /chats` `{temporary?: bool}` | List/search (saved chats only), create |
+| `GET/PATCH/DELETE /chats/{id}` | Read (with message tree), rename/update settings, delete (chat, messages, attachments) |
+| `POST /chats/{id}/keep` | Turn a temporary chat into a saved one |
+| `POST /chats/delete` `{ids: [...]}` | Delete several chats in one transaction; returns the ids deleted |
+| `DELETE /chats` `{confirm: "delete all"}` | Delete all saved chats |
+| `POST /chats/{id}/messages` | **SSE**: append user message, run the loop, stream the reply |
+| `POST /chats/{id}/regenerate` `{message_id}` | **SSE**: new sibling reply |
+| `POST /chats/{id}/stop` | Cancel the running generation |
+| `POST /chats/{id}/tool-approval` `{call_id, approve}` | For tools that ask first |
+| `GET/PUT /settings` | Defaults, tool settings, appearance |
+| `GET /export`, `POST /import` | JSON backup |
+| `GET/POST /mcp-servers`, `PATCH/DELETE /mcp-servers/{id}` | Manage MCP servers |
+| `POST /mcp-servers/{id}/restart` | Reconnect and list its tools again |
+| `GET /tools` | Every available tool (built-in + MCP) with its on/off and approval state |
+
+### SSE event stream
+
+```
+event: message_start     {message_id, parent_id, model}
+event: reasoning_delta   {text}
+event: content_delta     {text}
+event: tool_call         {call_id, name, arguments}          # complete args
+event: tool_status       {call_id, status: running|needs_approval}
+event: tool_result       {call_id, ok, summary, result_preview, duration_ms}
+event: message_start     {...}                               # next assistant turn after tools
+event: usage             {prompt_tokens, completion_tokens, tok_per_s}
+event: done              {finish_reason}
+event: error             {message}
+```
+
+The frontend renders a reply as a sequence of blocks: reasoning → tool calls → text, possibly repeated across tool rounds.
+
+---
+
+## 5. Endpoints and model detection
+
+1. `GET {base_url}/models` (OpenAI standard) gives the model IDs. This works on all target servers.
+2. Server-specific extras, detected once per endpoint (`kind: auto` tries them in order and remembers what answered):
+   - **llama.cpp**: `GET {root}/props` for `n_ctx`, chat template and modalities.
+   - **LM Studio**: `GET {root}/api/v0/models` for `type` (llm / vlm / embeddings), `max_context_length` and load state.
+   - **Ollama**: `POST {root}/api/show` per model for context length and `capabilities` (tools, vision, thinking).
+   - **vLLM**: `/v1/models` already includes `max_model_len`.
+3. Hide embedding/rerank models automatically (by type when reported, else name heuristics like `embed`, `rerank`).
+4. Anything not reported can be set by the user under Overrides. Unknown capabilities default to "tools on", since most current local models handle tools.
+5. The model picker groups by endpoint, has a filter box and "Refresh models", and shows a status dot per endpoint.
+
+---
+
+## 6. Chat completion and the tool loop
+
+`agent_loop.run(chat, new_user_msg)`:
+
+1. Build messages: system prompt (with `{date}` filled in) + active path. Images become `image_url` parts only if the model has vision.
+2. Call `POST {base}/chat/completions` with `stream: true`, `stream_options: {include_usage: true}`, sampling params, and `tools` for the tools enabled in this chat.
+3. Parse deltas:
+   - `delta.reasoning_content` (llama.cpp, vLLM, LM Studio) or `delta.reasoning` → reasoning block.
+   - `<think>…</think>` inside content → also reasoning (streaming-safe splitter).
+   - `delta.tool_calls[i]` → accumulate `name` and `arguments` by index.
+4. If the turn ended with tool calls:
+   - Parse the arguments JSON (repair trailing commas or unclosed braces; on failure, return the error to the model as the tool result).
+   - **Normalize argument aliases**, as Unsloth does, because local models often say `q`/`search_query` instead of `query`, or `uri`/`href` instead of `url`.
+   - Run the calls (in parallel when there are several), each with a timeout; truncate results to the configured limit (default 12,000 chars).
+   - Append `assistant(tool_calls)` and `tool` messages, and loop.
+5. Stop after **max tool rounds** (default 8). On the last allowed round send `tool_choice: "none"` so the model must answer.
+6. Fallback for servers or templates that don't produce native tool calls: detect `<tool_call>{json}</tool_call>` (Hermes/Qwen style) in content and treat it the same. This is behind a per-model override, off unless needed.
+7. Duplicate-call guard: an identical call (same name and args) within one reply returns the cached result.
+8. Cancellation: `/stop` cancels the httpx stream and any running tool; the partial reply is saved with `finish_reason: "cancelled"`.
+
+**Thinking control** (composer "Think: auto/on/off"): sent only where the model supports it, e.g. `chat_template_kwargs: {enable_thinking: false}` for Qwen3-style templates on llama.cpp/vLLM, or `reasoning_effort` for gpt-oss. "auto" sends nothing.
+
+---
+
+## 7. Tools
+
+Tools are plain OpenAI function definitions in a small registry. Each has `name`, `description`, JSON schema, `needs_approval`, `timeout`, and an async `run(args) -> ToolResult(text, summary, meta)`.
+
+### 7.1 `web_search` (keyless)
+
+```json
+{"name": "web_search",
+ "description": "Search the web. Returns numbered results with title, URL and snippet. Use fetch_page to read a result in full.",
+ "parameters": {"type": "object",
+   "properties": {"query": {"type": "string"}, "max_results": {"type": "integer", "default": 5}},
+   "required": ["query"]}}
+```
+
+Implementation, following Unsloth Studio's approach:
+- `DDGS().text(query, max_results=N, region=..., safesearch=..., backend="brave, duckduckgo, mojeek, wikipedia")` in `asyncio.to_thread` with a ~10 s budget.
+- **Tiered engines**: if tier 1 returns fewer than N non-Wikipedia results, try tier 2 `"google, yahoo"` (startpage as an extra). Merge and dedupe by URL.
+- Short connect timeout per engine, so one blocked engine doesn't eat the whole budget.
+- Format results compactly for the model: `[1] Title — url\nsnippet`. The UI gets the structured list for the expandable "Searched the web" card and citation chips.
+- Cache identical queries for 10 minutes.
+- Settings: results per search, region (`wt-wt` default), safe search.
+- Risk: scraped engines change or rate-limit. Keep `ddgs` pinned, update it on a schedule, and show "Search failed: try again" as a normal tool result rather than an error that breaks the reply.
+
+### 7.2 `fetch_page`
+
+```json
+{"name": "fetch_page",
+ "description": "Read a web page as Markdown. If the result says it was cut off, call again with start set to the given offset.",
+ "parameters": {"type": "object",
+   "properties": {"url": {"type": "string"}, "start": {"type": "integer", "default": 0}},
+   "required": ["url"]}}
+```
+
+- httpx GET with a browser-like User-Agent, 15 s timeout, 5 MB cap, at most 5 redirects.
+- **SSRF guard**: resolve the host, refuse private, loopback, link-local and multicast addresses, and re-check after every redirect. Since the app runs on your LAN, this stops a prompt-injected page from making the model probe your network.
+- Extract with `trafilatura.extract(html, output_format="markdown", include_links=True)`, falling back to a plain text pass. Plain text and JSON pass through; PDFs are optional (pypdf) later.
+- Paginate by characters (12k a page). Append `[Page cut off: call fetch_page again with start=12000]`.
+- Cache by URL for 10 minutes so paging doesn't refetch.
+
+(Unsloth folds both into one `web_search` tool with an optional `url` parameter. Two tools with tight descriptions are clearer for small models; it's a one-line change if a model does better with one.)
+
+### 7.3 `run_python` (included, off by default)
+
+```json
+{"name": "run_python",
+ "description": "Run a Python snippet and return stdout, stderr and the value of the last expression. Use for maths, data wrangling and checking code.",
+ "parameters": {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]}}
+```
+
+- Runs `python -I -c` (or a temp file) in a **separate subprocess** with its own temp working directory, a 30 s timeout, an output cap (20k chars) and a minimal environment (no API keys from the app's env).
+- Uses its own small venv in the data dir, created on first use, so it can't break the app. `numpy`, `pandas` and `sympy` are optional extras the user can add from Settings.
+- **Asks before every run by default**, showing the code in the tool card with Run / Skip. "Always allow in this chat" is a per-chat switch.
+- Not a real sandbox. On Windows the process runs with your user's rights, so it stays off until you turn it on, and asking stays the default. The Settings card says so plainly.
+- Effort: about a day, mostly the approval flow, which MCP tools reuse.
+
+### 7.4 MCP servers (included)
+
+- Uses the official `mcp` Python SDK: `stdio_client` for local servers (`command` + `args` + `env`) and `streamable_http_client` for remote ones (`url` + headers).
+- Config can be pasted in the common `{"mcpServers": {...}}` JSON shape, so existing server configs copy straight in.
+- On startup (and on "Restart") each enabled server is connected once and kept running; `list_tools()` results go into the registry as `servername__toolname`, with the server's description and JSON schema.
+- Calls go through `call_tool()`. Text content becomes the tool result, image content is shown in the card, and errors are returned to the model as text.
+- Every MCP tool **asks first by default**; Settings lets you switch each tool to auto or off.
+- Only tools are supported. Resources, prompts and sampling stay out, to keep it small.
+- Effort: about a day, plus the Settings screen.
+
+### Approval
+`web_search` and `fetch_page` run automatically. `run_python` and MCP tools ask by default: the stream pauses with `tool_status: needs_approval` and the tool card shows Run / Skip.
+
+---
+
+## 8. Frontend
+
+### Screens (as in the mockup)
+1. **Conversation**: sidebar (new chat `Ctrl+K`, search, chats grouped Today / Yesterday / Previous 7 days / older, Settings at the bottom); header with model picker, context meter (`6.4k / 32k`) and chat settings (system prompt, sampling); message column; floating composer.
+2. **New chat**: centered heading and composer, endpoint/model status line.
+3. **Settings**: Endpoints, Models, Tools, Chat defaults, Appearance & data.
+
+### Main components
+- `Sidebar`, `ChatList` (virtualized once it's long), `ChatSearch`
+- `ModelPicker` (grouped listbox, filter, refresh, keyboard navigation)
+- `MessageList`, `UserMessage` (edit), `AssistantMessage` = blocks of `ReasoningBlock` | `ToolCallCard` | `MarkdownBlock`, plus `MessageActions` (copy, regenerate, branch, `‹ n/m ›`, stats)
+- `ToolCallCard` variants: `WebSearchCard` (query, result count, expandable numbered results), `FetchPageCard` (URL, page, timing), generic JSON card for other tools
+- `Composer`: auto-growing textarea, attach, Web search toggle, Tools toggle (count), Think control, Send/Stop; Enter sends, Shift+Enter newline; drag-and-drop and paste images
+- `CitationChip`: `[1]` in the answer links to the matching search result
+- `SettingsPage` sections
+
+### Streaming
+- `fetch` + ReadableStream SSE parser (not `EventSource`, because it needs POST).
+- Deltas buffered and flushed once per animation frame, so long replies don't re-render on every token.
+- Auto-scroll only while the user is at the bottom; a "Jump to latest" button otherwise.
+
+### Theme tokens (from the mockup)
+
+| Token | Dark | Use |
+|---|---|---|
+| `bg` | `#262624` | Main background |
+| `sidebar` | `#1F1E1D` | Sidebar, code blocks |
+| `surface` | `#30302E` | User bubble, composer, menus |
+| `surface-2` | `#3A3936` | Hover, selected |
+| `card` | `#2B2A28` | Tool cards |
+| `border` | `#45433F` | Inputs, menus |
+| `text` | `#F3F1EA` | Primary text |
+| `text-muted` | `#A8A69C` | Secondary |
+| `text-faint` | `#8C8A80` | Labels, meta |
+| `accent` | `#D97757` | Send, toggles, active pills |
+| `link` | `#E8A386` | Links, citations |
+
+Fonts: claude.ai uses Anthropic's own typefaces, a serif for replies and a sans for the interface. Those aren't freely licensed, so this app uses free fonts in the same roles: **Source Serif 4** for replies, **Inter** for the interface, **JetBrains Mono** for code. Fonts are bundled (no Google Fonts call at runtime), so the desktop app works offline. Settings › Appearance has "Reply font: serif / sans" and a size slider. A light theme uses the same roles on an ivory base (`#FAF9F5` / `#141413`).
+
+---
+
+## 9. Milestones
+
+Each milestone ends in something usable.
+
+| # | Milestone | Contents | Size |
+|---|---|---|---|
+| M0 | Scaffold | uv project, FastAPI app serving a Vite build, dev proxy, lint/format (ruff, eslint, prettier), tests (checks run locally, no CI) | ½ day |
+| M1 | Talk to a model | Endpoints CRUD, `/v1/models` detection, model picker, streaming chat (no persistence), Markdown + code | 1–2 days |
+| M2 | Real chat app | SQLite, sidebar with history and search, rename, delete chat (single and multi-select, confirm, cascade, secure_delete), temporary chats, auto-title, regenerate, edit and resend, branches, stop, per-chat system prompt and sampling | 2–3 days |
+| M3 | Tools + web search | Tool registry, agent loop, `web_search` (ddgs tiers), `fetch_page` (SSRF guard, trafilatura, paging), tool cards, citations, composer toggles, arg aliasing, text tool-call fallback | 2–3 days |
+| M4 | More tools | Approval flow, `run_python`, MCP client and its Settings screen | 2 days |
+| M5 | Polish | Reasoning blocks + think control, server-specific detection (llama.cpp/LM Studio/Ollama), overrides, context meter, image and text attachments, endpoint scan, export/import, light theme, font setting, keyboard shortcuts | 2–3 days |
+| M6 | Desktop app | pywebview window (`--app`), external links, save dialogs, window state; optional PyInstaller build | 1 day |
+
+---
+
+## 10. Testing
+
+- **Backend unit tests** (pytest): SSE delta parsing (reasoning_content, `<think>` split across chunks, tool-call deltas split across chunks), argument repair and aliasing, SSRF guard (IPv4/IPv6, redirects to private IPs, DNS rebinding), page pagination, message-tree path building, delete cascade (no rows or files left), temporary chats never touching SQLite (assert the DB is unchanged after a temporary conversation).
+- **Agent loop tests** against a fake OpenAI server (`respx`) that scripts multi-round tool calls, max-round cutoff and cancellation.
+- **Search**: mock `DDGS` for the tier logic; one opt-in live test (`-m live`) to notice when engines break.
+- **Manual matrix** before each release: llama.cpp, LM Studio and Ollama, each with one tool-capable model (Qwen3, Gemma 3, gpt-oss) and one vision model.
+- **run_python**: timeout, output cap, env stripping, approval required. **MCP**: a tiny stdio test server in `tests/` checks list/call/error paths and restart.
+- Frontend: Vitest for the stream parser and stores; a Playwright smoke test (send a message to the fake server, see the tool card and reply).
+
+---
+
+## 11. Security and ops
+
+- Binds to `127.0.0.1` by default. `--host 0.0.0.0` for LAN use requires setting an access token (`--token` or env), checked on every `/api` call.
+- API keys are stored in SQLite in the user data dir, never sent to the frontend after saving (shown masked).
+- Model output rendered as Markdown with raw HTML disabled; links open with `rel="noopener noreferrer"`.
+- Fetched page text goes to the model wrapped as untrusted data, and the system prompt tells the model to treat it as such.
+- Logs: one line per request and tool call, no message content unless `--debug`.
+
+---
+
+## 12. Still open
+
+1. pywebview or browser-only: decide after M3, once the app is usable in a browser tab. Nothing before M6 depends on it.
+2. Python packages for `run_python`: start with the standard library only, or bundle `numpy`/`pandas`/`sympy`?
