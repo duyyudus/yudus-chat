@@ -5,6 +5,9 @@ from __future__ import annotations
 import argparse
 import contextlib
 import logging
+import os
+import re
+import secrets
 import sys
 import threading
 from collections.abc import AsyncIterator
@@ -21,6 +24,7 @@ from platformdirs import user_data_dir
 from . import __version__, db, mcp_store, settings_store
 from .chat_store import Chats
 from .generation import Generations
+from .guard import AccessGuard, is_loopback
 from .routes import backup, chats, endpoints, mcp, settings, tools
 from .tools import default_registry
 from .tools.fetch_page import close_client
@@ -28,13 +32,18 @@ from .tools.mcp_tools import McpManager
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
+TOKEN_ENV = "YUDUS_CHAT_TOKEN"
 STATIC_DIR = Path(__file__).parent / "static"
 
 
-def create_app(static_dir: Path | None = STATIC_DIR, data_dir: Path | None = None) -> FastAPI:
+def create_app(
+    static_dir: Path | None = STATIC_DIR, data_dir: Path | None = None, token: str | None = None
+) -> FastAPI:
     """Build the app. `static_dir` holds the built SPA; None or missing means API only.
 
     `data_dir` holds the SQLite database; None keeps everything in memory (tests).
+    `token` is the access token needed beyond loopback (see `guard.py`); None means only
+    loopback names are accepted.
     """
 
     @asynccontextmanager
@@ -94,6 +103,7 @@ def create_app(static_dir: Path | None = STATIC_DIR, data_dir: Path | None = Non
     if static_dir is not None and (static_dir / "index.html").is_file():
         _mount_spa(app, static_dir)
 
+    app.add_middleware(AccessGuard, token=token)
     return app
 
 
@@ -158,9 +168,16 @@ def cli(argv: list[str] | None = None, *, default_app: bool = False) -> None:
     parser.add_argument(
         "--open", action="store_true", help="browser mode: open the app in the default browser"
     )
+    parser.add_argument(
+        "--token",
+        default=os.environ.get(TOKEN_ENV),
+        help=f"access token, needed when --host isn't loopback (or set {TOKEN_ENV}); "
+        "'new' makes a random one",
+    )
     parser.add_argument("--debug", action="store_true", help="desktop window: allow DevTools")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     args = parser.parse_args(argv)
+    token = _check_token(parser, args.host, args.token)
 
     args.data_dir.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(format="%(levelname)s %(name)s: %(message)s")
@@ -172,23 +189,48 @@ def cli(argv: list[str] | None = None, *, default_app: bool = False) -> None:
         from . import desktop
 
         desktop.run(
-            lambda: create_app(data_dir=args.data_dir),
+            lambda: create_app(data_dir=args.data_dir, token=token),
             args.host,
             args.port,
             args.data_dir,
             debug=args.debug,
+            token=token,
         )
         return
 
-    app = create_app(data_dir=args.data_dir)
-    url = f"http://{args.host}:{args.port}"
-    print(f"Yudus Chat running at {url}", flush=True)
+    app = create_app(data_dir=args.data_dir, token=token)
+    host = "127.0.0.1" if args.host in ("", "0.0.0.0", "::") else args.host
+    sign_in = f"/?token={token}" if token else ""
+    if ":" in host:
+        host = f"[{host}]"
+    print(f"Yudus Chat running at http://{host}:{args.port}{sign_in}", flush=True)
+    if token and args.host in ("", "0.0.0.0", "::"):
+        print("From another device, use this machine's address in place of 127.0.0.1.")
     if args.open:
         import webbrowser
 
-        host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
-        threading.Timer(1.0, webbrowser.open, [f"http://{host}:{args.port}"]).start()
+        threading.Timer(1.0, webbrowser.open, [f"http://{host}:{args.port}{sign_in}"]).start()
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+
+
+TOKEN_RE = re.compile(r"[A-Za-z0-9._~-]{16,}")
+
+
+def _check_token(parser: argparse.ArgumentParser, host: str, token: str | None) -> str | None:
+    """A token is required beyond loopback; `new` makes one. Tokens go in a URL and a cookie,
+    so they're limited to URL-safe characters."""
+    if token == "new":
+        return secrets.token_urlsafe(24)
+    if token:
+        if not TOKEN_RE.fullmatch(token):
+            parser.error("--token: use at least 16 letters, digits or . _ ~ -")
+        return token
+    if not is_loopback(host):
+        parser.error(
+            f"--host {host} lets other machines connect: set an access token with --token "
+            f"(or {TOKEN_ENV}); --token new makes a random one"
+        )
+    return None
 
 
 if __name__ == "__main__":

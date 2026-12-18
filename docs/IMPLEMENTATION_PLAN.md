@@ -476,7 +476,9 @@ M6 is done (2026-12-18). What it delivered:
 
 ## 11. Security and ops
 
-- Binds to `127.0.0.1` by default. `--host 0.0.0.0` for LAN use requires setting an access token (`--token` or env), checked on every `/api` call.
+- Binds to `127.0.0.1` by default. `guard.py`, an ASGI middleware in front of the SPA and `/api`, decides who may connect (added after M6):
+  - **Other websites**: a request whose `Origin` is another site (or `null`) gets 403; loopback origins pass, for the Vite dev proxy. Without a token, `Host` must be a loopback name (`127.0.0.1`, `localhost`, `[::1]`, `*.localhost`), else 421. That stops **DNS rebinding**, where a page rebinds its own name to 127.0.0.1 and would otherwise reach the whole API (MCP stdio commands, `run_python`).
+  - **LAN**: a host that isn't loopback needs `--token` (or `YUDUS_CHAT_TOKEN`; `--token new` makes one, at least 16 URL-safe characters). The printed `/?token=…` link sets an HttpOnly, SameSite=Strict cookie and redirects without the token; scripts send `Authorization: Bearer`. With a token every request needs it, loopback included, and `Host` isn't checked (the token covers rebinding). The desktop window signs itself in the same way.
 - API keys are stored in SQLite in the user data dir, never sent to the frontend after saving (shown masked).
 - Model output rendered as Markdown with raw HTML disabled; links open with `rel="noopener noreferrer"`.
 - Fetched page text goes to the model wrapped as untrusted data, and the system prompt tells the model to treat it as such.

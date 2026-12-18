@@ -135,8 +135,9 @@ class DesktopApi:
     """Exposed to the page as `window.pywebview.api`. Only save dialogs go through here:
     everything else stays on HTTP so browser mode is the same app."""
 
-    def __init__(self, base_url: str) -> None:
+    def __init__(self, base_url: str, token: str | None = None) -> None:
         self._base_url = base_url
+        self._headers = _auth(token)
         self._window: Any = None
 
     def version(self) -> str:
@@ -160,7 +161,9 @@ class DesktopApi:
         tmp = Path(path + ".part")
         try:
             with (
-                httpx.stream("GET", self._base_url + url_path, timeout=300) as res,
+                httpx.stream(
+                    "GET", self._base_url + url_path, headers=self._headers, timeout=300
+                ) as res,
                 tmp.open("wb") as f,
             ):
                 res.raise_for_status()
@@ -188,9 +191,13 @@ class DesktopApi:
 # --- server ------------------------------------------------------------------------------------
 
 
-def _is_yudus(base_url: str) -> bool:
+def _auth(token: str | None) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
+def _is_yudus(base_url: str, token: str | None = None) -> bool:
     try:
-        res = httpx.get(base_url + "/api/health", timeout=1.5)
+        res = httpx.get(base_url + "/api/health", headers=_auth(token), timeout=1.5)
         return res.status_code == 200 and res.json().get("status") == "ok"
     except (httpx.HTTPError, ValueError):
         return False
@@ -237,7 +244,14 @@ def start_server(app: Any, host: str, port: int) -> tuple[uvicorn.Server, thread
 # --- entry point -------------------------------------------------------------------------------
 
 
-def run(app_factory: Any, host: str, port: int, data_dir: Path, debug: bool = False) -> None:
+def run(
+    app_factory: Any,
+    host: str,
+    port: int,
+    data_dir: Path,
+    debug: bool = False,
+    token: str | None = None,
+) -> None:
     """Open the window. If this port already serves Yudus Chat (another copy, or browser mode),
     the window uses that server instead of starting a second one on the same data."""
     try:
@@ -247,7 +261,7 @@ def run(app_factory: Any, host: str, port: int, data_dir: Path, debug: bool = Fa
 
     existing = f"http://{_browser_host(host)}:{port}"
     server = thread = None
-    if _is_yudus(existing):
+    if _is_yudus(existing, token):
         log.info("Using the Yudus Chat already running at %s", existing)
         base_url = existing
     else:
@@ -259,7 +273,7 @@ def run(app_factory: Any, host: str, port: int, data_dir: Path, debug: bool = Fa
         screens = []
     state = load_window_state(data_dir, screens)
     tracker = WindowTracker(state)
-    api = DesktopApi(base_url)
+    api = DesktopApi(base_url, token)
 
     # target=_blank links open in the system browser; other downloads get a save dialog.
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
@@ -267,7 +281,7 @@ def run(app_factory: Any, host: str, port: int, data_dir: Path, debug: bool = Fa
 
     window = webview.create_window(
         TITLE,
-        base_url,
+        base_url + (f"/?token={token}" if token else ""),  # signs the window in (guard.py)
         js_api=api,
         width=state["width"],
         height=state["height"],

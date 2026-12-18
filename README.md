@@ -24,6 +24,14 @@ uv run yudus-chat --app
 
 Other options: `--open` (open the browser), `--port`, `--data-dir`, `--host`; `--help` lists them.
 
+Only this machine can connect by default, and only through `127.0.0.1` or `localhost`: other websites open in your browser can't call the app. To use it from other devices, serve on your LAN with an access token:
+
+```
+uv run yudus-chat --host 0.0.0.0 --token new
+```
+
+`--token new` makes a random token (or pass your own, at least 16 characters, or set `YUDUS_CHAT_TOKEN`). Open the printed `…/?token=…` link once in each browser: it signs that browser in with a cookie. Scripts can send `Authorization: Bearer <token>`.
+
 ## Windows app
 
 ```bat

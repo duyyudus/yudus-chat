@@ -136,7 +136,12 @@ def test_cli_app_flag_opens_the_window(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(desktop, "run", lambda *a, **k: calls.append((a, k)))
     main.cli(["--app", "--port", "9999", "--data-dir", str(tmp_path)])
     (_factory, host, port, data_dir), kw = calls[0]
-    assert (host, port, data_dir, kw) == ("127.0.0.1", 9999, tmp_path, {"debug": False})
+    assert (host, port, data_dir, kw) == (
+        "127.0.0.1",
+        9999,
+        tmp_path,
+        {"debug": False, "token": None},
+    )
 
 
 def test_cli_windowed_default_and_browser_override(tmp_path: Path, monkeypatch) -> None:
