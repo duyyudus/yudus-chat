@@ -1,45 +1,46 @@
-import { useEffect, useState } from "react";
-import { getHealth, type Health } from "@/lib/api";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useEffect } from "react";
+import { ChatView } from "@/features/chat/ChatView";
+import { useSelection } from "@/features/chat/store";
+import { SettingsView } from "@/features/settings/SettingsView";
+import { Sidebar } from "@/features/sidebar/Sidebar";
+import { findModel, firstModel, useModels } from "@/lib/models";
+import { useUi } from "./ui";
 
-type BackendState =
-  { kind: "checking" } | { kind: "ok"; health: Health } | { kind: "down"; error: string };
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1 } },
+});
 
-export function App() {
-  const [backend, setBackend] = useState<BackendState>({ kind: "checking" });
-
+/** Keep a usable model selected: if the saved one is gone or offline, pick the first available. */
+function useAutoSelectModel() {
+  const { data } = useModels();
+  const { selection, select } = useSelection();
   useEffect(() => {
-    const ctrl = new AbortController();
-    getHealth(ctrl.signal)
-      .then((health) => setBackend({ kind: "ok", health }))
-      .catch((e: unknown) => {
-        if (!ctrl.signal.aborted) setBackend({ kind: "down", error: String(e) });
-      });
-    return () => ctrl.abort();
-  }, []);
+    if (!data) return;
+    if (findModel(data, selection?.endpointId, selection?.modelId)) return;
+    // Keep a selection whose endpoint is only temporarily unreachable.
+    const ep = data.find((e) => e.endpoint.id === selection?.endpointId);
+    if (ep && ep.status === "offline" && data.every((e) => e.status !== "online")) return;
+    const first = firstModel(data);
+    select(first ? { endpointId: first.entry.endpoint.id, modelId: first.model.id } : null);
+  }, [data, selection, select]);
+}
 
+function Shell() {
+  const { view, sidebarOpen } = useUi();
+  useAutoSelectModel();
   return (
     <div className="flex h-full">
-      <aside className="hidden w-64 shrink-0 bg-sidebar p-3 md:block">
-        <div className="px-2 py-1.5 text-sm font-semibold">Yudus Chat</div>
-      </aside>
-      <main className="flex flex-1 flex-col items-center justify-center gap-4 px-6">
-        <h1 className="font-serif text-3xl">What can I help with?</h1>
-        <p className="flex items-center gap-2 text-sm text-text-faint">
-          <span
-            className={
-              "size-2 rounded-full " +
-              (backend.kind === "ok"
-                ? "bg-emerald-500"
-                : backend.kind === "down"
-                  ? "bg-red-500"
-                  : "bg-text-faint")
-            }
-          />
-          {backend.kind === "ok" && `Backend v${backend.health.version} connected`}
-          {backend.kind === "checking" && "Connecting to backend…"}
-          {backend.kind === "down" && `Backend unreachable: ${backend.error}`}
-        </p>
-      </main>
+      {sidebarOpen && <Sidebar />}
+      {view === "settings" ? <SettingsView /> : <ChatView />}
     </div>
+  );
+}
+
+export function App() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <Shell />
+    </QueryClientProvider>
   );
 }

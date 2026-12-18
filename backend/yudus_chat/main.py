@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
+import httpx
 import uvicorn
 from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from platformdirs import user_data_dir
 
-from . import __version__
+from . import __version__, db
+from .routes import chat, endpoints
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -19,12 +23,29 @@ STATIC_DIR = Path(__file__).parent / "static"
 
 
 def create_app(static_dir: Path | None = STATIC_DIR, data_dir: Path | None = None) -> FastAPI:
-    """Build the app. `static_dir` holds the built SPA; None or missing means API only."""
+    """Build the app. `static_dir` holds the built SPA; None or missing means API only.
+
+    `data_dir` holds the SQLite database; None keeps everything in memory (tests).
+    """
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.db = await db.connect(data_dir)
+        # No default timeout: each call sets its own (model listing vs. long generations).
+        app.state.http = httpx.AsyncClient(timeout=None, follow_redirects=True)
+        app.state.models = endpoints.ModelCache()
+        try:
+            yield
+        finally:
+            await app.state.http.aclose()
+            await app.state.db.close()
+
     app = FastAPI(
         title="Yudus Chat",
         version=__version__,
         docs_url="/api/docs",
         openapi_url="/api/openapi.json",
+        lifespan=lifespan,
     )
     app.state.data_dir = data_dir
 
@@ -34,6 +55,10 @@ def create_app(static_dir: Path | None = STATIC_DIR, data_dir: Path | None = Non
     async def health() -> dict[str, str]:
         return {"status": "ok", "version": __version__}
 
+    api.include_router(endpoints.router)
+    api.include_router(chat.router)
+
+    # Last, so it only catches paths no router above matched.
     @api.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
     async def api_not_found(path: str) -> None:
         # Keep unknown /api paths from falling through to the SPA's index.html.

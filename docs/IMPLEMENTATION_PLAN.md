@@ -377,15 +377,29 @@ Fonts: claude.ai uses Anthropic's own typefaces, a serif for replies and a sans 
 
 Each milestone ends in something usable.
 
-| # | Milestone | Contents | Size |
-|---|---|---|---|
-| M0 | Scaffold | uv project, FastAPI app serving a Vite build, dev proxy, lint/format (ruff, eslint, prettier), tests (checks run locally, no CI) | ½ day |
-| M1 | Talk to a model | Endpoints CRUD, `/v1/models` detection, model picker, streaming chat (no persistence), Markdown + code | 1–2 days |
-| M2 | Real chat app | SQLite, sidebar with history and search, rename, delete chat (single and multi-select, confirm, cascade, secure_delete), temporary chats, auto-title, regenerate, edit and resend, branches, stop, per-chat system prompt and sampling | 2–3 days |
-| M3 | Tools + web search | Tool registry, agent loop, `web_search` (ddgs tiers), `fetch_page` (SSRF guard, trafilatura, paging), tool cards, citations, composer toggles, arg aliasing, text tool-call fallback | 2–3 days |
-| M4 | More tools | Approval flow, `run_python`, MCP client and its Settings screen | 2 days |
-| M5 | Polish | Reasoning blocks + think control, server-specific detection (llama.cpp/LM Studio/Ollama), overrides, context meter, image and text attachments, endpoint scan, export/import, light theme, font setting, keyboard shortcuts | 2–3 days |
-| M6 | Desktop app | pywebview window (`--app`), external links, save dialogs, window state; optional PyInstaller build | 1 day |
+**Progress (2026-12-18):** M0 is done and merged into `main`. What it delivered:
+- Backend: FastAPI app in `backend/yudus_chat/main.py` with `/api/health`, a JSON 404 for unknown `/api` paths, and the built SPA served with client-route fallback. CLI: `--host`, `--port` (default 8765), `--data-dir` (default from `platformdirs`); `--app` is reserved for M6.
+- Frontend: React 19, Vite 8, TypeScript, Tailwind v4 with the theme tokens from §8. `npm run build` writes into `backend/yudus_chat/static/` (gitignored, shipped in the wheel); `npm run dev` proxies `/api` to the backend.
+- Tooling: ruff, ESLint, Prettier; pytest (6 tests) and Vitest (2 tests). No CI: checks run locally (commands in `README.md`). `.gitattributes` keeps LF line endings.
+
+M1 is done (2026-12-18), tested against llama.cpp serving Qwen4-35B-A3B. What it delivered:
+- Backend: SQLite (`db.py`, migrations by `PRAGMA user_version`) with the `endpoints` table only; endpoints CRUD and `POST /endpoints/{id}/test`; `GET /models` (per-endpoint status, latency, detected server, models with context length and vision where `/v1/models` reports them, embedding/rerank models hidden; cached 60 s, `?refresh=1` bypasses). A base URL with no path gets `/v1`. API keys are never returned (`has_api_key` only).
+- Streaming chat: `POST /api/chat` takes the whole conversation (no persistence yet) and streams the §4 events (`message_start`, `reasoning_delta`, `content_delta`, `usage`, `done`, `error`). `reasoning_content` / `reasoning` and `<think>` tags are split out already (`llm/reasoning.py`), since thinking models are the norm; tok/s comes from llama.cpp `timings` when present. Closing the stream (Stop) closes the upstream request, so the server stops generating. M2 replaces `/api/chat` with `/chats/{id}/messages` and keeps the same events.
+- Frontend: TanStack Query for endpoints/models, zustand for the chat; model picker (grouped by endpoint, filter, keyboard navigation, refresh, context size); Settings › Endpoints (add, edit on blur, enable toggle, test, remove); composer (Enter / Shift+Enter, Stop); replies via `streamdown/core` (no raw HTML) with Shiki code blocks and KaTeX (`$…$`, `$$…$$`, and `\(…\)` / `\[…\]` rewritten); collapsible "Thought for Ns"; copy, retry, tok/s; auto-scroll with "Jump to latest"; deltas applied once per frame.
+- Tests: pytest 21 (respx fake server), Vitest 14 (SSE parser, chat store, math delimiters).
+- Not done yet, by plan: sidebar history (M2), think control, server-specific `/props` probes and the context meter (M5), bundled fonts (M5). The JS bundle is ~1.2 MB (Shiki + KaTeX); lazy-loading the Markdown renderer is an option if it matters.
+
+Next: M2.
+
+| # | Milestone | Contents | Size | Status |
+|---|---|---|---|---|
+| M0 | Scaffold | uv project, FastAPI app serving a Vite build, dev proxy, lint/format (ruff, eslint, prettier), tests (checks run locally, no CI) | ½ day | ✅ Done (2026-12-18) |
+| M1 | Talk to a model | Endpoints CRUD, `/v1/models` detection, model picker, streaming chat (no persistence), Markdown + code | 1–2 days | ✅ Done (2026-12-18) |
+| M2 | Real chat app | SQLite, sidebar with history and search, rename, delete chat (single and multi-select, confirm, cascade, secure_delete), temporary chats, auto-title, regenerate, edit and resend, branches, stop, per-chat system prompt and sampling | 2–3 days | Not started |
+| M3 | Tools + web search | Tool registry, agent loop, `web_search` (ddgs tiers), `fetch_page` (SSRF guard, trafilatura, paging), tool cards, citations, composer toggles, arg aliasing, text tool-call fallback | 2–3 days | Not started |
+| M4 | More tools | Approval flow, `run_python`, MCP client and its Settings screen | 2 days | Not started |
+| M5 | Polish | Reasoning blocks + think control, server-specific detection (llama.cpp/LM Studio/Ollama), overrides, context meter, image and text attachments, endpoint scan, export/import, light theme, font setting, keyboard shortcuts | 2–3 days | Not started |
+| M6 | Desktop app | pywebview window (`--app`), external links, save dialogs, window state; optional PyInstaller build | 1 day | Not started |
 
 ---
 

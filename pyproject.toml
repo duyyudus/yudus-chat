@@ -9,6 +9,8 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.32",
     "platformdirs>=4.3",
+    "httpx>=0.29.0",
+    "aiosqlite>=0.22.1",
 ]
 
 [project.scripts]
@@ -16,9 +18,10 @@ yudus-chat = "yudus_chat.main:cli"
 
 [dependency-groups]
 dev = [
-    "httpx>=0.28",
     "httpx2>=2.18.1",
     "pytest>=8.3",
+    "pytest-asyncio>=1.5.0",
+    "respx>=0.23.1",
     "ruff>=0.8",
 ]
 
@@ -46,3 +49,4 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "ASYNC", "RUF"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"

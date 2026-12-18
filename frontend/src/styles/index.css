@@ -1,5 +1,10 @@
 @import "tailwindcss";
 
+/* Let Tailwind see the classes streamdown and its plugins use. */
+@source "../../node_modules/streamdown/dist/*.js";
+@source "../../node_modules/@streamdown/code/dist/*.js";
+@source "../../node_modules/@streamdown/math/dist/*.js";
+
 /* Theme tokens from docs/IMPLEMENTATION_PLAN.md §8. Dark is the default. */
 @theme {
   --color-bg: #262624;
@@ -9,15 +14,36 @@
   --color-card: #2b2a28;
   --color-border: #45433f;
   --color-text: #f3f1ea;
+  --color-text-soft: #cfcdc4;
   --color-text-muted: #a8a69c;
   --color-text-faint: #8c8a80;
   --color-accent: #d97757;
   --color-link: #e8a386;
+  --color-online: #8fbf7a;
+  --color-warn: #d9a54a;
+  --color-danger: #d9534f;
 
   /* Fonts get bundled in M5; until then fall back to system faces. */
   --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-serif: "Source Serif 4", ui-serif, Georgia, serif;
   --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", monospace;
+}
+
+/* shadcn-style variables that streamdown's code blocks and tables read. */
+:root {
+  --background: var(--color-sidebar);
+  --foreground: var(--color-text);
+  --card: var(--color-card);
+  --card-foreground: var(--color-text);
+  --muted: var(--color-surface);
+  --muted-foreground: var(--color-text-muted);
+  --border: var(--color-surface-2);
+  --input: var(--color-border);
+  --primary: var(--color-text);
+  --primary-foreground: var(--color-bg);
+  --sidebar: var(--color-sidebar);
+  --radius: 0.75rem;
+  color-scheme: dark;
 }
 
 html,
@@ -31,4 +57,81 @@ body {
   color: var(--color-text);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+}
+
+button {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: default;
+}
+
+/* Replies: serif body text, as in the mockup. */
+.reply {
+  font-family: var(--font-serif);
+  font-size: 16.5px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.reply :where(a) {
+  color: var(--color-link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.reply :where(code):not(pre code) {
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+  background: var(--color-surface);
+  border-radius: 5px;
+  padding: 0.15em 0.4em;
+}
+.reply :where(pre, pre code, [data-streamdown="code-block"]) {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.reply :where(table) {
+  font-family: var(--font-sans);
+  font-size: 14px;
+}
+
+.typing-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--color-text-faint);
+  animation: typing 1s ease-in-out infinite;
+}
+@keyframes typing {
+  0%,
+  100% {
+    opacity: 0.3;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+.thinking-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--color-text-faint) 0%,
+    var(--color-text) 50%,
+    var(--color-text-faint) 100%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 2s linear infinite;
+}
+@keyframes shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
 }
