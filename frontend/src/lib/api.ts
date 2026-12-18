@@ -151,12 +151,15 @@ export interface MessageStats {
   duration_ms?: number;
 }
 
+export type ToolCallStatus =
+  "running" | "needs_approval" | "done" | "error" | "skipped" | "cancelled";
+
 /** One finished (or cancelled) tool call, as saved with the reply. */
 export interface ServerToolCall {
   id: string;
   name: string;
   arguments: unknown;
-  status: "running" | "done" | "error" | "cancelled";
+  status: ToolCallStatus;
   ok?: boolean;
   summary?: string;
   meta?: Record<string, unknown>;
@@ -193,6 +196,8 @@ export interface ChatMeta {
   params: Params;
   /** Tool name → on/off for this chat; null means every tool's default. */
   tools: ToolSwitches | null;
+  /** Tools that run without asking in this chat. */
+  allow_tools: string[];
   active_leaf_id: string | null;
   temporary: boolean;
   created_at: string;
@@ -212,6 +217,8 @@ export interface ChatPatch {
   system_prompt?: string | null;
   params?: Params | null;
   tools?: ToolSwitches | null;
+  /** null clears the list. */
+  allow_tools?: string[] | null;
   active_leaf_id?: string;
 }
 
@@ -234,6 +241,15 @@ export interface Settings {
   tool_result_limit: number;
   search: SearchSettings;
   text_tool_calls: boolean;
+  /** Built-in tools: ask before each run, or run automatically. Missing = the tool's default. */
+  tool_approval: Record<string, "ask" | "auto">;
+  run_python: PythonSettings;
+  mcp_enabled: boolean;
+}
+
+export interface PythonSettings {
+  timeout: number;
+  packages: string;
 }
 
 export interface ToolInfo {
@@ -243,6 +259,51 @@ export interface ToolInfo {
   needs_approval: boolean;
   default_on: boolean;
   available: boolean;
+  /** The MCP server the tool comes from; null for built-in tools. */
+  server: string | null;
+}
+
+export type ToolPolicy = "auto" | "ask" | "off";
+
+export interface McpTool {
+  /** The name the server uses. */
+  name: string;
+  /** The name the model sees: `server__tool`. */
+  id: string;
+  title: string | null;
+  description: string;
+  policy: ToolPolicy;
+}
+
+export interface McpServerInput {
+  name: string;
+  transport: "stdio" | "http";
+  command?: string | null;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string | null;
+  headers?: Record<string, string>;
+  enabled?: boolean;
+}
+
+export interface McpServer extends Required<McpServerInput> {
+  id: string;
+  tool_policy: Record<string, ToolPolicy>;
+  created_at: string;
+  status: "connecting" | "connected" | "error" | "stopped" | "disabled";
+  error: string | null;
+  tools: McpTool[];
+}
+
+/** Values the backend never sends back (env, headers); sending it back keeps the saved one. */
+export const SECRET_MASK = "********";
+
+export interface PythonEnv {
+  exists: boolean;
+  path: string | null;
+  version: string | null;
+  ok?: boolean;
+  log?: string;
 }
 
 export const listChats = (q = "") =>
@@ -266,6 +327,30 @@ export const keepChat = (id: string) => apiPost<ChatMeta>(`/chats/${id}/keep`);
 export const stopChat = (id: string) => apiPost<{ stopped: boolean }>(`/chats/${id}/stop`);
 
 export const listTools = () => apiGet<ToolInfo[]>("/tools");
+
+export const answerToolCall = (chatId: string, callId: string, approve: boolean, always = false) =>
+  apiPost<{ ok: boolean; tool: string }>(`/chats/${chatId}/tool-approval`, {
+    call_id: callId,
+    approve,
+    always,
+  });
+
+export const getPythonEnv = () => apiGet<PythonEnv>("/tools/run_python/env");
+export const setupPythonEnv = (packages: string) =>
+  apiPost<PythonEnv>("/tools/run_python/env", { packages });
+
+export const listMcpServers = () => apiGet<McpServer[]>("/mcp-servers");
+export const createMcpServer = (input: McpServerInput) => apiPost<McpServer>("/mcp-servers", input);
+export const importMcpServers = (config: unknown) =>
+  apiPost<{ added: McpServer[]; skipped: string[]; errors: string[] }>("/mcp-servers/import", {
+    config,
+  });
+export const updateMcpServer = (
+  id: string,
+  patch: Partial<McpServerInput> & { tool_policy?: Record<string, ToolPolicy> },
+) => apiPatch<McpServer>(`/mcp-servers/${id}`, patch);
+export const deleteMcpServer = (id: string) => apiDelete(`/mcp-servers/${id}`);
+export const restartMcpServer = (id: string) => apiPost<McpServer>(`/mcp-servers/${id}/restart`);
 
 export const getSettings = () => apiGet<Settings>("/settings");
 export const putSettings = (patch: Partial<Settings>) =>

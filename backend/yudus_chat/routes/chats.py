@@ -45,6 +45,8 @@ class ChatPatch(BaseModel):
     params: dict[str, Any] | None = None
     # Tool name → on/off; null resets every tool to its default.
     tools: dict[str, bool] | None = None
+    # Tools that run without asking in this chat; null clears the list.
+    allow_tools: list[str] | None = Field(default=None, max_length=1000)
     active_leaf_id: str | None = None
 
 
@@ -62,6 +64,13 @@ class Regenerate(BaseModel):
     message_id: str
     endpoint_id: str | None = None
     model: str | None = None
+
+
+class ToolApproval(BaseModel):
+    call_id: str
+    approve: bool
+    # Also run this tool without asking for the rest of the chat.
+    always: bool = False
 
 
 class DeleteMany(BaseModel):
@@ -144,6 +153,11 @@ async def update_chat(request: Request, chat_id: str, body: ChatPatch) -> dict[s
         del fields["active_leaf_id"]
     if "params" in fields and fields["params"] is None:
         fields["params"] = {}
+    if "allow_tools" in fields:
+        fields["allow_tools"] = list(dict.fromkeys(fields["allow_tools"] or []))
+        gen = _gens(request).get(chat_id)
+        if gen is not None:
+            gen.approvals.allowed = set(fields["allow_tools"])
     for k in ("endpoint_id", "model_id"):
         if k in fields and fields[k] is None:
             del fields[k]
@@ -225,7 +239,7 @@ async def _start_reply(
     reply = new_reply(chat.id, parent.id, model)
     await store.add_message(reply)
     history = await history_for(store, chat.id, parent.id)
-    gen = Generation(chat.id, reply.id)
+    gen = Generation(chat.id, reply.id, chat.allow_tools)
     if user_message is not None:
         await gen.emit("user_message", user_message.to_json())
     start = {
@@ -252,6 +266,7 @@ async def _start_reply(
             settings=settings,
             title_from=title_from,
             tools=tools,
+            data_dir=request.app.state.data_dir,
         )
 
     return _stream(_gens(request).start(gen, run))
@@ -317,6 +332,20 @@ async def regenerate(request: Request, chat_id: str, body: Regenerate) -> Stream
 async def stop(request: Request, chat_id: str) -> dict[str, bool]:
     await _find(request, chat_id)
     return {"stopped": await _gens(request).stop(chat_id)}
+
+
+@router.post("/chats/{chat_id}/tool-approval")
+async def tool_approval(request: Request, chat_id: str, body: ToolApproval) -> dict[str, Any]:
+    """Run or skip a tool call that is waiting for approval."""
+    store, chat = await _find(request, chat_id)
+    gen = _gens(request).get(chat_id)
+    tool = gen.approvals.tool_of(body.call_id) if gen else None
+    if gen is None or tool is None:
+        raise HTTPException(404, "No tool call is waiting for approval")
+    if body.approve and body.always and tool not in chat.allow_tools:
+        await store.update(chat_id, allow_tools=[*chat.allow_tools, tool])
+    gen.approvals.answer(body.call_id, body.approve, body.always)
+    return {"ok": True, "tool": tool}
 
 
 @router.get("/chats/{chat_id}/stream", response_model=None)

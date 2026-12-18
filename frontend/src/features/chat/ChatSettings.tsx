@@ -183,6 +183,41 @@ export function ChatSettingsPanel({ onClose }: { onClose: () => void }) {
         placeholders={settings?.params}
         onChange={(p) => void save({ params: p })}
       />
+      {chat && chat.allow_tools.length > 0 && (
+        <>
+          <h3 className="mt-4 mb-1 flex items-center justify-between text-[12.5px] text-text-muted">
+            Runs without asking in this chat
+            <button
+              type="button"
+              onClick={() => void save({ allow_tools: null })}
+              className="text-link hover:underline"
+            >
+              Ask again for all
+            </button>
+          </h3>
+          <ul className="flex flex-wrap gap-1.5">
+            {chat.allow_tools.map((name) => (
+              <li
+                key={name}
+                className="flex items-center gap-1 rounded-md border border-border py-0.5 pr-1 pl-2 font-mono text-[12px] text-text-soft"
+              >
+                {name}
+                <button
+                  type="button"
+                  aria-label={`Ask before running ${name}`}
+                  title="Ask before each run again"
+                  onClick={() =>
+                    void save({ allow_tools: chat.allow_tools.filter((n) => n !== name) })
+                  }
+                  className="flex size-5 items-center justify-center rounded text-text-faint hover:bg-surface-2 hover:text-text"
+                >
+                  <XIcon size={11} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {err && <p className="mt-3 text-[12.5px] text-danger">{err}</p>}
     </aside>
   );

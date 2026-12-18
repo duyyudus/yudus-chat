@@ -1,6 +1,14 @@
 import { useState } from "react";
-import { ChevronDownIcon, GlobeIcon, PageIcon, WrenchIcon } from "@/components/icons";
-import type { ToolCall } from "./store";
+import {
+  ChevronDownIcon,
+  CodeIcon,
+  GlobeIcon,
+  PageIcon,
+  PlugIcon,
+  WrenchIcon,
+} from "@/components/icons";
+import { Markdown } from "@/components/Markdown";
+import { useChat, type ToolCall } from "./store";
 
 export interface SearchResult {
   n: number;
@@ -45,6 +53,12 @@ function Spinner() {
 
 /** The right-hand status text: spinner while running, else the summary and timing. */
 function Status({ call, extra }: { call: ToolCall; extra?: string }) {
+  if (call.status === "needs_approval") {
+    return <span className="ml-auto shrink-0 pl-2 text-xs text-[#F2C2AC]">Waiting for you</span>;
+  }
+  if (call.status === "skipped") {
+    return <span className="ml-auto shrink-0 pl-2 text-xs text-text-faint">Skipped</span>;
+  }
   if (call.status === "running") {
     return (
       <span className="ml-auto flex items-center gap-2 text-xs text-text-faint">
@@ -150,20 +164,150 @@ export function FetchPageCard({ call }: { call: ToolCall }) {
   );
 }
 
-export function GenericToolCard({ call }: { call: ToolCall }) {
-  const [open, setOpen] = useState(false);
-  const args =
-    typeof call.arguments === "string" ? call.arguments : JSON.stringify(call.arguments, null, 2);
+const pre =
+  "max-h-60 overflow-auto rounded-lg bg-sidebar p-3 font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-text-soft";
+const smallLabel = "mb-1 text-[11.5px] tracking-wide text-text-faint uppercase";
+
+/** Run / Skip buttons for a call that waits for the user. */
+function ApprovalBar({ call, what }: { call: ToolCall; what: string }) {
+  const answer = useChat((s) => s.answerTool);
+  if (call.status !== "needs_approval") return null;
+  const btn = "h-8 rounded-lg px-3 text-[13px]";
   return (
-    <div className={card}>
+    <div className="flex flex-wrap items-center gap-2 border-t border-surface-2 px-3.5 py-2.5">
+      <span className="mr-auto text-[12.5px] text-text-muted">Run {what}?</span>
+      <button
+        type="button"
+        onClick={() => void answer(call.id, false)}
+        className={`${btn} border border-border text-text-soft hover:bg-surface-2`}
+      >
+        Skip
+      </button>
+      <button
+        type="button"
+        onClick={() => void answer(call.id, true, true)}
+        title="Run this tool without asking for the rest of this chat"
+        className={`${btn} border border-border text-text-soft hover:bg-surface-2`}
+      >
+        Always allow in this chat
+      </button>
+      <button
+        type="button"
+        onClick={() => void answer(call.id, true)}
+        className={`${btn} bg-accent text-white hover:brightness-110`}
+      >
+        Run
+      </button>
+    </div>
+  );
+}
+
+/** Code in a fence longer than any backtick run inside it. */
+function fenced(code: string, lang: string): string {
+  const longest = Math.max(2, ...(code.match(/`+/g) ?? []).map((m) => m.length));
+  const fence = "`".repeat(longest + 1);
+  return `${fence}${lang}\n${code}\n${fence}`;
+}
+
+export function PythonCard({ call }: { call: ToolCall }) {
+  const waiting = call.status === "needs_approval";
+  const [opened, setOpen] = useState<boolean | null>(null);
+  const open = opened ?? waiting;
+  const code = arg(call, "code") || arg(call, "python");
+  const m = call.meta ?? {};
+  const stdout = (m.stdout as string | undefined) ?? "";
+  const stderr = (m.stderr as string | undefined) ?? "";
+  const result = m.result as string | null | undefined;
+  const firstLine = code.split("\n").find((l) => l.trim()) ?? "";
+  const title = waiting
+    ? "Wants to run Python"
+    : call.status === "running"
+      ? "Running Python"
+      : call.status === "skipped"
+        ? "Python (skipped)"
+        : "Ran Python";
+  return (
+    <div className={`${card} ${waiting ? "border-accent/60" : ""}`}>
       <button
         type="button"
         onClick={() => setOpen(!open)}
         aria-expanded={open}
         className={`${row} hover:bg-surface/40`}
       >
-        <WrenchIcon size={16} className="shrink-0 text-accent" />
-        <span className="shrink-0 font-mono text-[12.5px]">{call.name}</span>
+        <CodeIcon size={16} className="shrink-0 text-accent" />
+        <span className="shrink-0">{title}</span>
+        {!open && firstLine && (
+          <span className="min-w-0 truncate font-mono text-[12px] text-text-muted">
+            {firstLine}
+          </span>
+        )}
+        <Status call={call} extra={call.ok === false ? call.summary : undefined} />
+        <ChevronDownIcon
+          size={12}
+          strokeWidth={2.4}
+          className={`shrink-0 text-text-muted ${open ? "rotate-180" : ""}`}
+        />
+      </button>
+      {open && (
+        <div className="flex flex-col gap-2.5 px-3.5 pb-3">
+          <div className="tool-code">
+            <Markdown>{fenced(code, "python")}</Markdown>
+          </div>
+          {stdout && (
+            <div>
+              <div className={smallLabel}>Output</div>
+              <pre className={pre}>{stdout}</pre>
+            </div>
+          )}
+          {stderr && (
+            <div>
+              <div className={smallLabel}>Errors</div>
+              <pre className={`${pre} text-[#F0A3A3]`}>{stderr}</pre>
+            </div>
+          )}
+          {result != null && (
+            <div>
+              <div className={smallLabel}>Result</div>
+              <pre className={pre}>{result}</pre>
+            </div>
+          )}
+        </div>
+      )}
+      <ApprovalBar call={call} what="this code" />
+    </div>
+  );
+}
+
+interface ToolImage {
+  mime_type: string;
+  data: string;
+}
+
+/** MCP tools and anything else: arguments, the result, and images the tool returned. */
+export function GenericToolCard({ call }: { call: ToolCall }) {
+  const waiting = call.status === "needs_approval";
+  const [opened, setOpen] = useState<boolean | null>(null);
+  const open = opened ?? waiting;
+  const args =
+    typeof call.arguments === "string" ? call.arguments : JSON.stringify(call.arguments, null, 2);
+  const split = call.name.indexOf("__");
+  const server = split > 0 ? call.name.slice(0, split) : null;
+  const tool = split > 0 ? call.name.slice(split + 2) : call.name;
+  const preview = call.meta?.preview as string | undefined;
+  const images = (call.meta?.images as ToolImage[] | undefined) ?? [];
+  const Icon = server ? PlugIcon : WrenchIcon;
+  return (
+    <div className={`${card} ${waiting ? "border-accent/60" : ""}`}>
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        className={`${row} hover:bg-surface/40`}
+      >
+        <Icon size={16} className="shrink-0 text-accent" />
+        {server && <span className="shrink-0 text-text-muted">{server}</span>}
+        {server && <span className="shrink-0 text-text-faint">›</span>}
+        <span className="min-w-0 truncate font-mono text-[12.5px]">{tool}</span>
         <Status call={call} />
         <ChevronDownIcon
           size={12}
@@ -172,10 +316,28 @@ export function GenericToolCard({ call }: { call: ToolCall }) {
         />
       </button>
       {open && (
-        <pre className="mx-3 mb-3 max-h-60 overflow-auto rounded-lg bg-sidebar p-3 font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-text-soft">
-          {args}
-        </pre>
+        <div className="flex flex-col gap-2.5 px-3.5 pb-3">
+          <div>
+            <div className={smallLabel}>Arguments</div>
+            <pre className={pre}>{args}</pre>
+          </div>
+          {preview && (
+            <div>
+              <div className={smallLabel}>Result</div>
+              <pre className={pre}>{preview}</pre>
+            </div>
+          )}
+          {images.map((img, i) => (
+            <img
+              key={i}
+              src={`data:${img.mime_type};base64,${img.data}`}
+              alt={`Image ${i + 1} returned by ${tool}`}
+              className="max-h-80 max-w-full self-start rounded-lg"
+            />
+          ))}
+        </div>
       )}
+      <ApprovalBar call={call} what={server ? `${tool} from ${server}` : tool} />
     </div>
   );
 }
@@ -183,5 +345,6 @@ export function GenericToolCard({ call }: { call: ToolCall }) {
 export function ToolCard({ call }: { call: ToolCall }) {
   if (call.name === "web_search") return <WebSearchCard call={call} />;
   if (call.name === "fetch_page") return <FetchPageCard call={call} />;
+  if (call.name === "run_python") return <PythonCard call={call} />;
   return <GenericToolCard call={call} />;
 }

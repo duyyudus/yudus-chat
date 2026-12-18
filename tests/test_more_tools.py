@@ -1,0 +1,450 @@
+"""M4: the approval flow, run_python and MCP servers."""
+
+import asyncio
+import sys
+import threading
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from test_chats import FakeLLM, delta
+from test_tools import call_chunks, chat, client, llm, send  # noqa: F401 (fixtures)
+from yudus_chat import db as dbmod
+from yudus_chat import mcp_store
+from yudus_chat.agent_loop import Approvals
+from yudus_chat.mcp_store import MASK
+from yudus_chat.tools import run_python as rp
+from yudus_chat.tools.mcp_tools import McpManager, convert_result, tool_name
+from yudus_chat.tools.registry import Registry, Tool, ToolContext, ToolResult
+
+ECHO_SERVER = str(Path(__file__).with_name("mcp_echo_server.py"))
+
+# --- approvals -------------------------------------------------------------------------
+
+
+async def test_approvals_answer_and_always() -> None:
+    a = Approvals()
+    w1 = asyncio.create_task(a.wait("c1", "t"))
+    w2 = asyncio.create_task(a.wait("c2", "t"))
+    w3 = asyncio.create_task(a.wait("c3", "other"))
+    await asyncio.sleep(0)
+    assert sorted(a.pending()) == ["c1", "c2", "c3"]
+    assert a.answer("nope", True) is False
+    # Always allow answers the other waiting call of the same tool too.
+    assert a.answer("c1", True, always=True)
+    assert await w1 and await w2
+    assert a.is_allowed("t") and not a.is_allowed("other")
+    a.answer("c3", False)
+    assert await w3 is False
+    assert a.pending() == []
+
+
+class Recorder:
+    """A tool that asks first and records its runs."""
+
+    def __init__(self) -> None:
+        self.runs: list[dict] = []
+
+    async def __call__(self, args: dict, ctx: ToolContext) -> ToolResult:
+        self.runs.append(args)
+        return ToolResult(f"ran {args.get('x')}", summary="ran")
+
+    def tool(self) -> Tool:
+        params = {"type": "object", "properties": {"x": {"type": "string"}}}
+        return Tool("risky", "Risky", "Does things", params, self, needs_approval=True)
+
+
+@pytest.fixture
+def risky(client: TestClient) -> Recorder:  # noqa: F811
+    rec = Recorder()
+    client.app.state.tools.add(rec.tool())  # type: ignore[attr-defined]
+    return rec
+
+
+def send_in_background(client: TestClient, chat_id: str, content: str) -> tuple[Any, dict]:  # noqa: F811
+    box: dict = {}
+    t = threading.Thread(target=lambda: box.update(events=send(client, chat_id, content)))
+    t.start()
+    return t, box
+
+
+def answer(
+    client: TestClient,  # noqa: F811
+    chat_id: str,
+    call_id: str,
+    approve: bool = True,
+    always: bool = False,
+) -> dict:
+    """Answer the call as soon as it is waiting."""
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        r = client.post(
+            f"/api/chats/{chat_id}/tool-approval",
+            json={"call_id": call_id, "approve": approve, "always": always},
+        )
+        if r.status_code == 200:
+            return r.json()
+        assert r.status_code == 404, r.text
+        time.sleep(0.02)
+    raise AssertionError(f"{call_id} never waited for approval")
+
+
+def test_run_and_skip(client: TestClient, llm: FakeLLM, chat: dict, risky: Recorder) -> None:  # noqa: F811
+    llm.reply(*call_chunks(("c1", "risky", {"x": "a"}), ("c2", "risky", {"x": "b"})))
+    llm.say("Done.")
+    t, box = send_in_background(client, chat["id"], "go")
+    assert answer(client, chat["id"], "c1")["tool"] == "risky"
+    answer(client, chat["id"], "c2", approve=False)
+    t.join(5)
+    events = box["events"]
+    statuses = [(d["call_id"], d["status"]) for e, d in events if e == "tool_status"]
+    assert ("c1", "needs_approval") in statuses and ("c2", "needs_approval") in statuses
+    waiting = {
+        d["call_id"]: d["arguments"]
+        for e, d in events
+        if e == "tool_status" and d["status"] == "needs_approval"
+    }
+    assert waiting == {"c1": {"x": "a"}, "c2": {"x": "b"}}
+    res = {d["call_id"]: d for e, d in events if e == "tool_result"}
+    assert res["c1"]["status"] == "done" and res["c2"]["status"] == "skipped"
+    assert risky.runs == [{"x": "a"}]
+    tool_msgs = [m for m in llm.requests[1]["messages"] if m["role"] == "tool"]
+    assert tool_msgs[0]["content"] == "ran a"
+    assert "chose not to run" in tool_msgs[1]["content"]
+    reply = client.get(f"/api/chats/{chat['id']}").json()["messages"][1]
+    assert [c["status"] for c in reply["tool_calls"][0]["calls"]] == ["done", "skipped"]
+    # Nothing waits now.
+    r = client.post(
+        f"/api/chats/{chat['id']}/tool-approval", json={"call_id": "c1", "approve": True}
+    )
+    assert r.status_code == 404
+
+
+def test_always_allow_in_this_chat(
+    client: TestClient,  # noqa: F811
+    llm: FakeLLM,  # noqa: F811
+    chat: dict,  # noqa: F811
+    risky: Recorder,
+) -> None:
+    llm.reply(*call_chunks(("c1", "risky", {"x": "a"}), ("c2", "risky", {"x": "b"})))
+    llm.say("Done.")
+    t, _ = send_in_background(client, chat["id"], "go")
+    answer(client, chat["id"], "c1", always=True)
+    t.join(5)
+    assert not t.is_alive()
+    assert sorted(r["x"] for r in risky.runs) == ["a", "b"]
+    assert client.get(f"/api/chats/{chat['id']}").json()["allow_tools"] == ["risky"]
+
+    # The next reply runs it without asking.
+    llm.reply(*call_chunks(("c3", "risky", {"x": "c"})))
+    llm.say("Again.")
+    events = send(client, chat["id"], "again")
+    assert not any(e == "tool_status" and d["status"] == "needs_approval" for e, d in events)
+    assert risky.runs[-1] == {"x": "c"}
+
+    # Clearing the list makes it ask again.
+    r = client.patch(f"/api/chats/{chat['id']}", json={"allow_tools": None})
+    assert r.json()["allow_tools"] == []
+
+
+def test_stop_while_waiting(
+    client: TestClient,  # noqa: F811
+    llm: FakeLLM,  # noqa: F811
+    chat: dict,  # noqa: F811
+    risky: Recorder,
+) -> None:
+    llm.reply(delta(content="Let me try."), *call_chunks(("c1", "risky", {"x": "a"})))
+    t, box = send_in_background(client, chat["id"], "go")
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        gen = client.app.state.generations.get(chat["id"])  # type: ignore[attr-defined]
+        if gen and gen.approvals.pending():
+            break
+        time.sleep(0.02)
+    assert client.post(f"/api/chats/{chat['id']}/stop").json() == {"stopped": True}
+    t.join(5)
+    assert box["events"][-1][0] == "done"
+    assert risky.runs == []
+    reply = client.get(f"/api/chats/{chat['id']}").json()["messages"][1]
+    assert reply["stats"]["status"] == "stopped"
+    assert reply["tool_calls"][0]["calls"][0]["status"] == "cancelled"
+
+
+def test_approval_settings(client: TestClient) -> None:  # noqa: F811
+    py = next(t for t in client.get("/api/tools").json() if t["name"] == "run_python")
+    assert py["needs_approval"] and not py["available"]
+    client.put(
+        "/api/settings",
+        json={"tools_enabled": {"run_python": True}, "tool_approval": {"run_python": "auto"}},
+    )
+    py = next(t for t in client.get("/api/tools").json() if t["name"] == "run_python")
+    assert py["available"] and not py["needs_approval"]
+    assert client.put("/api/settings", json={"tool_approval": {"x": "maybe"}}).status_code == 422
+    assert client.put("/api/settings", json={"run_python": {"timeout": 0}}).status_code == 422
+
+
+# --- run_python ------------------------------------------------------------------------
+
+
+async def run_snippet(code: str, **settings: Any) -> ToolResult:
+    ctx = ToolContext(http=None, settings={"run_python": settings})  # type: ignore[arg-type]
+    return await rp.run({"code": code}, ctx)
+
+
+async def test_python_output_and_last_expression() -> None:
+    r = await run_snippet("print('hi')\nx = 6\nx * 7")
+    assert r.ok and r.meta["stdout"] == "hi" and r.meta["result"] == "42"
+    assert r.text == "stdout:\nhi\n\nresult:\n42"
+    r = await run_snippet("x = 1")
+    assert r.ok and "no output" in r.text
+
+
+async def test_python_errors_show_the_snippet_only() -> None:
+    r = await run_snippet("def f():\n    return 1 / 0\nf()")
+    assert not r.ok and r.summary == "Exit code 1"
+    assert 'File "<snippet>", line 2, in f' in r.meta["stderr"]
+    assert "ZeroDivisionError" in r.meta["stderr"]
+    assert "RUNNER" not in r.meta["stderr"] and "<string>" not in r.meta["stderr"]
+    r = await run_snippet("x = (")
+    assert not r.ok and "SyntaxError" in r.text
+
+
+async def test_python_timeout_and_output_cap() -> None:
+    started = time.monotonic()
+    r = await run_snippet("while True: pass", timeout=1)
+    assert not r.ok and r.meta["timed_out"] and "time limit" in r.text
+    assert time.monotonic() - started < 10
+    r = await run_snippet("print('x' * 50_000)")
+    assert len(r.meta["stdout"]) == rp.OUTPUT_CAP and "[stdout cut off]" in r.text
+
+
+async def test_python_env_is_stripped(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("YUDUS_SECRET_KEY", "sk-123")
+    r = await run_snippet("import os\nsorted(os.environ)")
+    assert "YUDUS_SECRET_KEY" not in r.meta["result"]
+    r = await run_snippet("import os\nos.getcwd()")
+    assert "yudus-py-" in r.meta["result"]
+
+
+async def test_python_stop_kills_the_process() -> None:
+    task = asyncio.create_task(run_snippet("import time\ntime.sleep(30)"))
+    await asyncio.sleep(0.5)
+    task.cancel()
+    started = time.monotonic()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert time.monotonic() - started < 5
+
+
+def test_parse_packages() -> None:
+    assert rp.parse_packages("numpy, pandas>=2  sympy --index-url x") == [
+        "numpy",
+        "pandas>=2",
+        "sympy",
+        "x",
+    ]
+
+
+def test_run_python_through_a_reply(client: TestClient, llm: FakeLLM, chat: dict) -> None:  # noqa: F811
+    client.put("/api/settings", json={"tools_enabled": {"run_python": True}})
+    llm.reply(*call_chunks(("c1", "run_python", {"python": "sum(range(10))"})))
+    llm.say("It is 45.")
+    t, box = send_in_background(client, chat["id"], "add 0..9")
+    answer(client, chat["id"], "c1")
+    t.join(10)
+    first, second = llm.requests
+    assert "run_python" in [x["function"]["name"] for x in first["tools"]]
+    assert "run_python" in first["messages"][0]["content"]
+    result = next(d for e, d in box["events"] if e == "tool_result")
+    assert result["ok"] and result["meta"]["result"] == "45"
+    tool_msg = second["messages"][-1]
+    assert tool_msg == {"role": "tool", "tool_call_id": "c1", "content": "result:\n45"}
+
+
+# --- MCP -------------------------------------------------------------------------------
+
+
+def echo_server(**over: Any) -> mcp_store.McpServer:
+    fields: dict[str, Any] = {
+        "id": "s1",
+        "name": "echo",
+        "transport": "stdio",
+        "created_at": "",
+        "command": sys.executable,
+        "args": [ECHO_SERVER],
+        "env": {"ECHO_TOKEN": "tok-1"},
+    }
+    return mcp_store.McpServer(**{**fields, **over})
+
+
+def test_tool_names_and_config_import() -> None:
+    assert tool_name("my server", "do.it") == "my_server__do_it"
+    assert len(tool_name("s" * 40, "t" * 40)) == 64
+    stdio = mcp_store.from_config(
+        "files", {"command": "npx", "args": ["-y", "srv", 1], "env": {"A": "b"}}
+    )
+    assert stdio == {
+        "name": "files",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "srv", "1"],
+        "env": {"A": "b"},
+        "enabled": True,
+    }
+    http = mcp_store.from_config("remote one", {"url": "https://x.dev/mcp", "headers": {"K": "v"}})
+    assert http["transport"] == "http" and http["name"] == "remote-one"
+    with pytest.raises(ValueError, match="command"):
+        mcp_store.from_config("x", {"args": []})
+
+
+def test_convert_result() -> None:
+    from mcp_types import CallToolResult, ImageContent, TextContent
+
+    ok = convert_result(
+        CallToolResult(
+            content=[
+                TextContent(type="text", text="line one\nline two"),
+                ImageContent(type="image", data="aGk=", mime_type="image/png"),
+            ]
+        )
+    )
+    assert ok.ok and ok.summary == "line one"
+    assert ok.text == "line one\nline two\n\n[image: image/png]"
+    assert ok.meta["images"] == [{"mime_type": "image/png", "data": "aGk="}]
+    no = [TextContent(type="text", text="no")]
+    bad = convert_result(CallToolResult(content=no, is_error=True))
+    assert not bad.ok and bad.text == "Error: no"
+    structured = convert_result(CallToolResult(content=[], structured_content={"a": 1}))
+    assert '"a": 1' in structured.text
+
+
+async def test_mcp_stdio_server_tools_and_policies() -> None:
+    registry = Registry()
+    manager = McpManager(registry)
+    server = echo_server(tool_policy={"fail": "auto", "token": "off"})
+    try:
+        await manager.restart(server, wait=30)
+        status = manager.status(server)
+        assert status["status"] == "connected", status
+        assert sorted(t["name"] for t in status["tools"]) == ["add", "fail", "shout", "token"]
+        names = sorted(t.name for t in registry.all())
+        assert names == ["echo__add", "echo__fail", "echo__shout"]  # token is off
+        add = registry.get("echo__add")
+        assert add is not None and add.needs_approval and add.server == "echo"
+        assert add.parameters["properties"].keys() == {"a", "b"}
+        fail = registry.get("echo__fail")
+        assert fail is not None and not fail.needs_approval
+
+        ctx = ToolContext(http=None, settings={})  # type: ignore[arg-type]
+        r = await add.run({"a": 2, "b": 3}, ctx)
+        assert r.ok and r.text == "5"
+        r = await fail.run({}, ctx)
+        assert not r.ok and r.text.startswith("Error:")
+
+        # A policy change re-registers without reconnecting; the env reaches the server.
+        server.tool_policy = {"token": "auto"}
+        manager.update_server(server)
+        token = registry.get("echo__token")
+        assert token is not None and (await token.run({}, ctx)).text == "tok-1"
+    finally:
+        await manager.close()
+    assert registry.all() == []
+    assert manager.status(server)["status"] == "stopped"
+
+
+async def test_mcp_bad_command_reports_the_error() -> None:
+    manager = McpManager(Registry())
+    server = echo_server(command=sys.executable, args=["-c", "import sys; sys.exit('boom')"])
+    try:
+        await manager.restart(server, wait=30)
+        status = manager.status(server)
+        assert status["status"] == "error" and status["error"]
+    finally:
+        await manager.close()
+
+
+@pytest.fixture
+def mcp_client() -> Iterator[TestClient]:
+    from yudus_chat.main import create_app
+
+    with TestClient(create_app(static_dir=None)) as c:
+        yield c
+
+
+def test_mcp_servers_api(mcp_client: TestClient) -> None:
+    c = mcp_client
+    r = c.post(
+        "/api/mcp-servers/import",
+        json={
+            "config": {
+                "mcpServers": {
+                    "echo": {
+                        "command": sys.executable,
+                        "args": [ECHO_SERVER],
+                        "env": {"ECHO_TOKEN": "secret"},
+                    },
+                    "broken": {"args": []},
+                }
+            }
+        },
+    )
+    body = r.json()
+    assert [s["name"] for s in body["added"]] == ["echo"] and len(body["errors"]) == 1
+    (echo,) = c.get("/api/mcp-servers").json()
+    assert echo["env"] == {"ECHO_TOKEN": MASK}  # never sent back
+    assert echo["status"] == "stopped"  # MCP servers are off app-wide by default
+    assert c.post(f"/api/mcp-servers/{echo['id']}/restart").status_code == 409
+
+    c.put("/api/settings", json={"mcp_enabled": True})
+    s = c.post(f"/api/mcp-servers/{echo['id']}/restart").json()
+    assert s["status"] == "connected", s
+    assert {t["id"] for t in s["tools"]} >= {"echo__add", "echo__shout"}
+    tools = {t["name"]: t for t in c.get("/api/tools").json()}
+    assert tools["echo__add"]["server"] == "echo" and tools["echo__add"]["needs_approval"]
+
+    s = c.patch(
+        f"/api/mcp-servers/{echo['id']}", json={"tool_policy": {"add": "auto", "shout": "off"}}
+    ).json()
+    assert s["status"] == "connected"
+    tools = {t["name"]: t for t in c.get("/api/tools").json()}
+    assert not tools["echo__add"]["needs_approval"] and "echo__shout" not in tools
+
+    # The masked value keeps the saved secret.
+    c.patch(f"/api/mcp-servers/{echo['id']}", json={"env": {"ECHO_TOKEN": MASK}})
+    server = c.portal.call(_get_server, c, echo["id"])  # type: ignore[union-attr]
+    assert server.env == {"ECHO_TOKEN": "secret"}
+
+    assert c.post("/api/mcp-servers", json={"name": "echo", "transport": "http"}).status_code in (
+        409,
+        422,
+    )
+    assert (
+        c.post(
+            "/api/mcp-servers", json={"name": "web", "transport": "http", "url": "ftp://x"}
+        ).status_code
+        == 422
+    )
+
+    c.delete(f"/api/mcp-servers/{echo['id']}")
+    assert c.get("/api/mcp-servers").json() == []
+    assert not any(t["server"] for t in c.get("/api/tools").json())
+
+
+async def _get_server(c: TestClient, server_id: str) -> mcp_store.McpServer:
+    s = await mcp_store.get(c.app.state.db, server_id)  # type: ignore[attr-defined]
+    assert s is not None
+    return s
+
+
+async def test_migration_adds_m4_tables() -> None:
+    db = await dbmod.connect(None)
+    async with db.execute("PRAGMA user_version") as cur:
+        row = await cur.fetchone()
+    assert row is not None and row[0] == len(dbmod.MIGRATIONS) == 3
+    s = await mcp_store.create(db, name="a", transport="http", url="https://x")
+    assert (await mcp_store.get(db, s.id)) == s
+    await db.close()

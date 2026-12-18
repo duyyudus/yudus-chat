@@ -15,11 +15,12 @@ import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 import httpx
 
-from .agent_loop import DEFAULT_MAX_ROUNDS, ReplyState, round_messages, run_loop
+from .agent_loop import DEFAULT_MAX_ROUNDS, Approvals, ReplyState, round_messages, run_loop
 from .chat_store import Chat, MemoryChats, Message, SqliteChats, new_id, now, path_to
 from .endpoint_store import Endpoint
 from .llm.client import UpstreamError, complete
@@ -64,11 +65,19 @@ WEB_GUIDANCE = (
 )
 
 
+PYTHON_GUIDANCE = (
+    "You can run Python code with run_python for calculations, data work and checking code. "
+    "Each run starts fresh (no state is kept between runs); print what you need to see."
+)
+
+
 def tool_guidance(tools: list[Tool]) -> str:
     names = {t.name for t in tools}
     parts = [f"Today's date is {date.today().isoformat()}."]
     if names & {"web_search", "fetch_page"}:
         parts.append(WEB_GUIDANCE)
+    if "run_python" in names:
+        parts.append(PYTHON_GUIDANCE)
     return " ".join(parts)
 
 
@@ -188,9 +197,11 @@ async def write_title(
 class Generation:
     """One running reply. Keeps every event so late subscribers get the whole stream."""
 
-    def __init__(self, chat_id: str, message_id: str) -> None:
+    def __init__(self, chat_id: str, message_id: str, allow_tools: list[str] | None = None) -> None:
         self.chat_id = chat_id
         self.message_id = message_id
+        # Tool calls waiting for the user's Run / Skip.
+        self.approvals = Approvals(allow_tools)
         self.events: list[str] = []
         self.finished = False
         self.task: asyncio.Task[None] | None = None
@@ -271,6 +282,7 @@ async def run_reply(
     settings: dict[str, Any],
     title_from: str | None,
     tools: list[Tool] | None = None,
+    data_dir: Path | None = None,
 ) -> None:
     """Stream one reply into `reply` (already stored, empty) and save it when it ends.
 
@@ -308,10 +320,16 @@ async def run_reply(
             ep=ep,
             body=body,
             tools=tools,
-            ctx=ToolContext(http=http, settings=settings, next_cite=next_citation(history)),
+            ctx=ToolContext(
+                http=http,
+                settings=settings,
+                next_cite=next_citation(history),
+                data_dir=data_dir,
+            ),
             state=state,
             max_rounds=int(settings.get("max_tool_rounds") or DEFAULT_MAX_ROUNDS),
             text_tools=bool(settings.get("text_tool_calls")),
+            approvals=gen.approvals,
         )
     except asyncio.CancelledError:
         status, finish_reason = "stopped", "cancelled"

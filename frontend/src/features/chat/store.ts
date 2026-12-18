@@ -20,7 +20,9 @@ import {
   type Params,
   type ServerMessage,
   type ServerRound,
+  type ToolCallStatus,
   type ToolSwitches,
+  answerToolCall,
 } from "@/lib/api";
 import { streamChat, type ChatEvent, type StreamRequest, type Usage } from "@/lib/chatStream";
 import { chatsKey, queryClient, refreshChatList } from "@/lib/queryClient";
@@ -47,7 +49,7 @@ export interface ToolCall {
   id: string;
   name: string;
   arguments: unknown;
-  status: "running" | "done" | "error" | "cancelled";
+  status: ToolCallStatus;
   ok?: boolean;
   summary?: string;
   meta?: Record<string, unknown>;
@@ -109,8 +111,12 @@ interface ChatState {
   regenerate: (messageId: string, selection: Selection) => Promise<void>;
   switchBranch: (messageId: string, dir: -1 | 1) => void;
   stop: () => void;
+  /** Run or skip a tool call that waits for approval; `always` allows the tool in this chat. */
+  answerTool: (callId: string, approve: boolean, always?: boolean) => Promise<void>;
   /** System prompt, sampling or title; before the chat exists this edits the draft. */
-  update: (patch: Pick<ChatPatch, "title" | "system_prompt" | "params" | "tools">) => Promise<void>;
+  update: (
+    patch: Pick<ChatPatch, "title" | "system_prompt" | "params" | "tools" | "allow_tools">,
+  ) => Promise<void>;
   keep: () => Promise<void>;
   /** Forget the open chat without touching the backend (it was deleted elsewhere). */
   dropIfOpen: (chatIds: string[]) => void;
@@ -138,6 +144,8 @@ const nextFrame: (cb: () => void) => void =
   typeof requestAnimationFrame === "function"
     ? (cb) => requestAnimationFrame(cb)
     : (cb) => setTimeout(cb, 16);
+
+const isPending = (c: ToolCall) => c.status === "running" || c.status === "needs_approval";
 
 export function contentText(content: ServerMessage["content"]): string {
   if (typeof content === "string") return content;
@@ -309,11 +317,11 @@ export const useChat = create<ChatState>()((set, get) => {
       patchMsg(chatId, replyId, (m) => ({
         ...patch,
         rounds: m.rounds.map((r) =>
-          r.calls.some((c) => c.status === "running")
+          r.calls.some(isPending)
             ? {
                 ...r,
                 calls: r.calls.map((c) =>
-                  c.status === "running" ? { ...c, status: "cancelled" as const } : c,
+                  isPending(c) ? { ...c, status: "cancelled" as const } : c,
                 ),
               }
             : r,
@@ -419,12 +427,17 @@ export const useChat = create<ChatState>()((set, get) => {
             break;
           }
           case "tool_status":
-            if (replyId) patchCall(chatId, replyId, ev.call_id, () => ({ status: "running" }));
+            if (replyId) {
+              patchCall(chatId, replyId, ev.call_id, () => ({
+                status: ev.status,
+                ...(ev.arguments !== undefined ? { arguments: ev.arguments } : {}),
+              }));
+            }
             break;
           case "tool_result":
             if (replyId) {
               patchCall(chatId, replyId, ev.call_id, () => ({
-                status: ev.ok ? "done" : "error",
+                status: ev.status ?? (ev.ok ? "done" : "error"),
                 ok: ev.ok,
                 summary: ev.summary,
                 meta: ev.meta,
@@ -661,6 +674,33 @@ export const useChat = create<ChatState>()((set, get) => {
       stopRequested = true;
       // The backend saves what was written so far and ends the stream with `done: cancelled`.
       void stopChat(chat.id).catch(() => controller?.abort());
+    },
+
+    async answerTool(callId, approve, always = false) {
+      const chat = get().chat;
+      if (!chat) return;
+      const leaf = get().leafId;
+      // Shown at once; the stream confirms with tool_status / tool_result.
+      if (leaf) {
+        patchCall(chat.id, leaf, callId, () => ({ status: approve ? "running" : "skipped" }));
+      }
+      try {
+        const { tool } = await answerToolCall(chat.id, callId, approve, always);
+        if (always && isOpen(chat.id)) {
+          set((s) =>
+            s.chat && !s.chat.allow_tools.includes(tool)
+              ? { chat: { ...s.chat, allow_tools: [...s.chat.allow_tools, tool] } }
+              : {},
+          );
+        }
+      } catch {
+        // Couldn't answer: show the buttons again while the reply still runs.
+        if (leaf && get().messages[leaf]?.status === "streaming") {
+          patchCall(chat.id, leaf, callId, (c) =>
+            c.status === "running" || c.status === "skipped" ? { status: "needs_approval" } : {},
+          );
+        }
+      }
     },
 
     async update(patch) {

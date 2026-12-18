@@ -14,7 +14,8 @@ import json
 import re
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -38,6 +39,8 @@ class ToolContext:
     settings: dict[str, Any]
     # Search results are numbered across the conversation, so `[n]` citations stay unique.
     next_cite: int = 1
+    # The app's data directory (run_python keeps its venv there). None in tests.
+    data_dir: Path | None = None
 
 
 class ArgumentError(ValueError):
@@ -54,9 +57,15 @@ class Tool:
     # alias (lowercase) → parameter name
     aliases: dict[str, str] = field(default_factory=dict)
     timeout: float = 30.0
+    # Ask the user before each run (unless the chat allows it). Settings can override this.
     needs_approval: bool = False
     # On in a chat unless the chat turns it off.
     default_on: bool = True
+    # Available app-wide unless Settings turns it off. Tools that can harm stay off until
+    # the user turns them on.
+    default_available: bool = True
+    # The MCP server this tool comes from; None for built-in tools.
+    server: str | None = None
 
     def spec(self) -> dict[str, Any]:
         return {
@@ -75,6 +84,7 @@ class Tool:
             "description": self.description,
             "needs_approval": self.needs_approval,
             "default_on": self.default_on,
+            "server": self.server,
         }
 
 
@@ -136,6 +146,9 @@ def parse_arguments(raw: Any) -> dict[str, Any]:
 def normalize_arguments(tool: Tool, args: dict[str, Any]) -> dict[str, Any]:
     """Map aliases to parameter names, drop unknown keys, coerce simple types."""
     props: dict[str, Any] = tool.parameters.get("properties", {})
+    if not props:
+        # A schema that names no parameters (some MCP tools): pass the arguments through.
+        return dict(args)
     out: dict[str, Any] = {}
     for key, value in args.items():
         name = key if key in props else tool.aliases.get(key.lower().replace("-", "_"))
@@ -180,6 +193,20 @@ class CallOutcome:
     result: ToolResult
     duration_ms: int
     cached: bool = False
+    skipped: bool = False  # the user chose not to run it
+
+    @property
+    def status(self) -> str:
+        return "skipped" if self.skipped else "done" if self.result.ok else "error"
+
+
+# Asked before a tool that needs approval runs: (call id, tool, arguments) → run it?
+Approve = Callable[[str, "Tool", dict[str, Any]], Awaitable[bool]]
+
+SKIPPED_TEXT = (
+    "The user chose not to run this tool call. Don't call it again with the same arguments; "
+    "continue without it or ask the user what they want."
+)
 
 
 class Registry:
@@ -191,29 +218,44 @@ class Registry:
     def add(self, tool: Tool) -> None:
         self._tools[tool.name] = tool
 
+    def remove_server(self, server: str) -> None:
+        """Drop every tool that came from one MCP server."""
+        for name in [n for n, t in self._tools.items() if t.server == server]:
+            del self._tools[name]
+
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
 
     def all(self) -> list[Tool]:
         return list(self._tools.values())
 
+    def available(self, tool: Tool, settings: dict[str, Any]) -> bool:
+        return bool((settings.get("tools_enabled") or {}).get(tool.name, tool.default_available))
+
+    def needs_approval(self, tool: Tool, settings: dict[str, Any]) -> bool:
+        """Settings' `tool_approval` ("ask" | "auto") overrides a built-in tool's default."""
+        policy = (settings.get("tool_approval") or {}).get(tool.name)
+        if tool.server is None and policy in ("ask", "auto"):
+            return policy == "ask"
+        return tool.needs_approval
+
     def enabled(self, settings: dict[str, Any], chat_tools: dict[str, Any] | None) -> list[Tool]:
         """Tools available app-wide (Settings) and on in this chat (composer)."""
-        available: dict[str, Any] = settings.get("tools_enabled") or {}
         chat_tools = chat_tools or {}
         return [
-            t
+            replace(t, needs_approval=self.needs_approval(t, settings))
             for t in self._tools.values()
-            if available.get(t.name, True) and chat_tools.get(t.name, t.default_on)
+            if self.available(t, settings) and chat_tools.get(t.name, t.default_on)
         ]
 
 
 class CallRunner:
     """Runs one reply's tool calls. Identical calls within the reply reuse the first result."""
 
-    def __init__(self, tools: list[Tool], ctx: ToolContext) -> None:
+    def __init__(self, tools: list[Tool], ctx: ToolContext, approve: Approve | None = None) -> None:
         self.tools = {t.name: t for t in tools}
         self.ctx = ctx
+        self.approve = approve
         self._cache: dict[str, ToolResult] = {}
 
     @property
@@ -223,11 +265,13 @@ class CallRunner:
     async def run(self, call_id: str, name: str, raw_args: Any) -> CallOutcome:
         started = time.perf_counter()
 
-        def done(result: ToolResult, args: Any, cached: bool = False) -> CallOutcome:
+        def done(
+            result: ToolResult, args: Any, cached: bool = False, skipped: bool = False
+        ) -> CallOutcome:
             if not cached:
                 result.text = truncate(result.text, self.limit)
             ms = round((time.perf_counter() - started) * 1000)
-            return CallOutcome(call_id, name, args, result, ms, cached)
+            return CallOutcome(call_id, name, args, result, ms, cached, skipped)
 
         tool = self.tools.get(name)
         if tool is None:
@@ -248,6 +292,12 @@ class CallRunner:
         key = name + json.dumps(args, sort_keys=True, ensure_ascii=False)
         if key in self._cache:
             return done(self._cache[key], args, cached=True)
+        if tool.needs_approval and self.approve is not None:
+            if not await self.approve(call_id, tool, args):
+                skipped = ToolResult(SKIPPED_TEXT, summary="Skipped", ok=False)
+                return done(skipped, args, skipped=True)
+            # Time spent waiting for the user isn't the tool's run time.
+            started = time.perf_counter()
         try:
             result = await asyncio.wait_for(tool.run(args, self.ctx), tool.timeout)
         except TimeoutError:

@@ -14,12 +14,13 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from platformdirs import user_data_dir
 
-from . import __version__, db
+from . import __version__, db, mcp_store, settings_store
 from .chat_store import Chats
 from .generation import Generations
-from .routes import chats, endpoints, settings, tools
+from .routes import chats, endpoints, mcp, settings, tools
 from .tools import default_registry
 from .tools.fetch_page import close_client
+from .tools.mcp_tools import McpManager
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -41,10 +42,17 @@ def create_app(static_dir: Path | None = STATIC_DIR, data_dir: Path | None = Non
         app.state.chats = Chats(app.state.db)
         app.state.generations = Generations()
         app.state.tools = default_registry()
+        app.state.mcp = McpManager(app.state.tools)
+        # Servers connect in the background; the app is usable meanwhile.
+        await app.state.mcp.apply(
+            await mcp_store.list_all(app.state.db),
+            bool((await settings_store.get_all(app.state.db)).get("mcp_enabled")),
+        )
         try:
             yield
         finally:
             await app.state.generations.stop_all()
+            await app.state.mcp.close()
             await app.state.http.aclose()
             await close_client()
             await app.state.db.close()
@@ -68,6 +76,7 @@ def create_app(static_dir: Path | None = STATIC_DIR, data_dir: Path | None = Non
     api.include_router(chats.router)
     api.include_router(settings.router)
     api.include_router(tools.router)
+    api.include_router(mcp.router)
 
     # Last, so it only catches paths no router above matched.
     @api.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])

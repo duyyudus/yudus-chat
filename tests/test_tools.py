@@ -490,10 +490,11 @@ def send(client: TestClient, chat_id: str, content: str) -> list[tuple[str, dict
 
 def test_tools_listed_and_toggled(client: TestClient) -> None:
     tools = client.get("/api/tools").json()
-    assert [t["name"] for t in tools] == ["web_search", "fetch_page"]
-    assert all(t["available"] and t["default_on"] and not t["needs_approval"] for t in tools)
+    assert [t["name"] for t in tools] == ["web_search", "fetch_page", "run_python"]
+    web = tools[:2]
+    assert all(t["available"] and t["default_on"] and not t["needs_approval"] for t in web)
     client.put("/api/settings", json={"tools_enabled": {"fetch_page": False}})
-    assert [t["available"] for t in client.get("/api/tools").json()] == [True, False]
+    assert [t["available"] for t in client.get("/api/tools").json()] == [True, False, False]
     r = client.put("/api/settings", json={"search": {"max_results": 99}})
     assert r.status_code == 422
 

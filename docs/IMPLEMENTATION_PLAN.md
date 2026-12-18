@@ -137,6 +137,7 @@ model_overrides(endpoint_id, model_id, hidden INT, context_len INT NULL,
           PRIMARY KEY(endpoint_id, model_id))
 chats(id TEXT PK, title TEXT, endpoint_id, model_id, system_prompt TEXT NULL,
       params_json TEXT NULL, tools_json TEXT NULL,  -- which tools are on for this chat
+      allow_tools_json TEXT NULL,                   -- tools that run without asking here (M4)
       active_leaf_id TEXT, created_at, updated_at)
 messages(id TEXT PK, chat_id, parent_id NULL,       -- tree: regenerate/edit creates siblings
       role TEXT,                                    -- system|user|assistant|tool
@@ -199,12 +200,14 @@ All JSON, under `/api`. Streaming endpoints use Server-Sent Events.
 | `POST /chats/{id}/regenerate` `{message_id}` | **SSE**: new sibling reply |
 | `POST /chats/{id}/stop` | Cancel the running generation |
 | `GET /chats/{id}/stream` | **SSE**: re-attach to a reply still being written (replays from the start); 204 if none |
-| `POST /chats/{id}/tool-approval` `{call_id, approve}` | For tools that ask first |
+| `POST /chats/{id}/tool-approval` `{call_id, approve, always?}` | For tools that ask first; `always` allows the tool for the rest of the chat |
 | `GET/PUT /settings` | Defaults, tool settings, appearance |
 | `GET /export`, `POST /import` | JSON backup |
 | `GET/POST /mcp-servers`, `PATCH/DELETE /mcp-servers/{id}` | Manage MCP servers |
+| `POST /mcp-servers/import` `{config}` | Add servers from a pasted `{"mcpServers": {...}}` config |
 | `POST /mcp-servers/{id}/restart` | Reconnect and list its tools again |
 | `GET /tools` | Every available tool (built-in + MCP) with its on/off and approval state |
+| `GET/POST /tools/run_python/env` `{packages}` | run_python's venv: status; create it and install packages |
 
 ### SSE event stream
 
@@ -413,7 +416,15 @@ M3 is done (2026-12-18), tested against llama.cpp serving Qwen4-35B-A3B (multi-r
 - The page reader sends the headers a browser sends (Chrome user agent, `Accept-Language`, `Sec-Ch-Ua*`, `Sec-Fetch-*`) and nothing more: it doesn't fake a browser's TLS fingerprint. Sites whose bot protection still refuses it (seen: IGN, Wikipedia 403; Reuters 401) get a clear "the site refused automated access; use another source" result.
 - Known: on Windows, remote sites resetting connections log harmless `ConnectionResetError` noise from asyncio's proactor.
 
-Next: M4.
+M4 is done (2026-12-18), tested against llama.cpp serving Qwen4-35B-A3B (Python runs approved, "Always allow" mid-reply, approval after a page reload, MCP calls run and skipped, per-tool policy change). What it delivered:
+- **Approval flow**: a tool call that asks first emits `tool_status {status: needs_approval, arguments}` and waits on a future held by the running reply (`agent_loop.Approvals`); `POST /chats/{id}/tool-approval` answers it. Other calls of the round keep running meanwhile; the tool's timeout starts after the answer. Skip returns a "the user chose not to run this" result to the model (`status: skipped`). "Always allow in this chat" is stored per chat (`chats.allow_tools_json`, migration 3) and also answers the reply's other waiting calls of that tool; the chat settings panel lists and revokes them. Stop while waiting saves the call as cancelled; re-attaching after a reload replays the wait, so the buttons come back.
+- **`run_python`**: off until turned on in Settings, asks by default (`tool_approval: {run_python: "ask" | "auto"}`). Runs `python -I -X utf8` in its own venv (`<data dir>/python-env`, made with `uv venv` when uv is on PATH, else `python -m venv`, on first use), in a fresh temp directory, with a minimal environment (nothing from the app's, so no API keys), a time limit (default 30 s, Settings) and 20k characters per stream. The last expression is printed like the REPL; tracebacks show the snippet's frames only. Stop kills the process tree. Packages: standard library by default, extras installed from Settings (`uv pip install` or pip).
+- **MCP** (`mcp` SDK 2.x): `McpManager` keeps one task per enabled server holding a `Client` over `stdio_client` or `streamable_http_client` (headers via its own httpx2 client); tools go into the registry as `server__tool` and leave it when the server stops or fails. A global switch (`mcp_enabled`, off by default) and one per server; per-tool policy auto / ask (default) / off, applied without reconnecting. Connecting times out after 60 s; errors show with the tail of the server's stderr. Results: text for the model, images shown in the card. Env and header values are never sent back to the UI (`********`, which keeps the saved value on save).
+- Frontend: `PythonCard` (code highlighted, output / errors / result) and a generic card for MCP tools (`server › tool`, arguments, result, images), both with Skip / Always allow in this chat / Run; the Tools menu groups MCP tools by server and marks the ones that ask; Settings › Tools has run_python's warning, ask switch, time limit and packages, and the MCP servers card (add form, paste JSON, edit, restart, remove, per-tool policy, status). The reply now follows content that grows after rendering (code highlighting), so the Run button stays in view.
+- Tests: pytest 107 (approvals, run / skip / always / stop while waiting through the API, run_python output, tracebacks, timeout, cap, env stripping, kill on stop, MCP against a stdio test server in `tests/mcp_echo_server.py`: tools, policies, env, errors, bad command, the `/mcp-servers` API incl. masking); Vitest 32 (approval events and answering, skipped and still-waiting calls).
+- Not tried live: installing extra packages into run_python's venv (the code path is the same `uv pip install` command), and a remote HTTP MCP server (only stdio was tried against a real server).
+
+Next: M5.
 
 | # | Milestone | Contents | Size | Status |
 |---|---|---|---|---|
@@ -421,7 +432,7 @@ Next: M4.
 | M1 | Talk to a model | Endpoints CRUD, `/v1/models` detection, model picker, streaming chat (no persistence), Markdown + code | 1–2 days | ✅ Done (2026-12-18) |
 | M2 | Real chat app | SQLite, sidebar with history and search, rename, delete chat (single and multi-select, confirm, cascade, secure_delete), temporary chats, auto-title, regenerate, edit and resend, branches, stop, per-chat system prompt and sampling | 2–3 days | ✅ Done (2026-12-18) |
 | M3 | Tools + web search | Tool registry, agent loop, `web_search` (ddgs tiers), `fetch_page` (SSRF guard, trafilatura, paging), tool cards, citations, composer toggles, arg aliasing, text tool-call fallback | 2–3 days | ✅ Done (2026-12-18) |
-| M4 | More tools | Approval flow, `run_python`, MCP client and its Settings screen | 2 days | Not started |
+| M4 | More tools | Approval flow, `run_python`, MCP client and its Settings screen | 2 days | ✅ Done (2026-12-18) |
 | M5 | Polish | Reasoning blocks + think control, server-specific detection (llama.cpp/LM Studio/Ollama), overrides, context meter, image and text attachments, endpoint scan, export/import, light theme, font setting, keyboard shortcuts | 2–3 days | Not started |
 | M6 | Desktop app | pywebview window (`--app`), external links, save dialogs, window state; optional PyInstaller build | 1 day | Not started |
 
@@ -451,4 +462,4 @@ Next: M4.
 ## 12. Still open
 
 1. pywebview or browser-only: decide after M3, once the app is usable in a browser tab. Nothing before M6 depends on it.
-2. Python packages for `run_python`: start with the standard library only, or bundle `numpy`/`pandas`/`sympy`?
+2. ~~Python packages for `run_python`~~: decided in M4: standard library only by default; Settings › Tools installs extras (e.g. `numpy pandas sympy`) into its venv.

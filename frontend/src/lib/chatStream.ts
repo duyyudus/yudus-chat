@@ -1,6 +1,6 @@
 /** Streamed replies: `POST /chats/{id}/messages`, `/regenerate`, and `GET /chats/{id}/stream`. */
 
-import { errorFrom, type ServerMessage } from "./api";
+import { errorFrom, type ServerMessage, type ToolCallStatus } from "./api";
 import { parseSse } from "./sse";
 
 export interface Usage {
@@ -28,11 +28,18 @@ export type ChatEvent =
       arguments: unknown;
       think_ms?: number | null;
     }
-  | { type: "tool_status"; call_id: string; status: "running" | "needs_approval" }
+  | {
+      type: "tool_status";
+      call_id: string;
+      status: "running" | "needs_approval";
+      /** With needs_approval: the arguments as the tool will get them. */
+      arguments?: unknown;
+    }
   | {
       type: "tool_result";
       call_id: string;
       ok: boolean;
+      status?: ToolCallStatus;
       summary: string;
       meta: Record<string, unknown>;
       duration_ms: number;

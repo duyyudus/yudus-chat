@@ -251,10 +251,11 @@ export function ChatView() {
       title: t.title,
       description: t.description,
       on: switches[t.name] ?? t.default_on,
+      asks: t.needs_approval && !(chat?.allow_tools ?? []).includes(t.name),
+      server: t.server,
     }));
   const toggleTools = (changes: Record<string, boolean>) =>
     void update({ tools: { ...switches, ...changes } }).catch(() => {});
-  const empty = path.length === 0;
   const isTemp = chat ? chat.temporary : temporary;
 
   // Follow the reply while the user is at the bottom; stop following once they scroll up.
@@ -275,6 +276,17 @@ export function ChatView() {
   useLayoutEffect(() => {
     if (atBottomRef.current) jump(false);
   }, [path, jump]);
+  // Content also grows on its own (code highlighting, tool cards opening): keep following.
+  const empty = path.length === 0;
+  useEffect(() => {
+    const inner = scrollRef.current?.firstElementChild;
+    if (!inner || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (atBottomRef.current) jump(false);
+    });
+    ro.observe(inner);
+    return () => ro.disconnect();
+  }, [empty, chat?.id, jump]);
   // A newly opened chat starts at the bottom.
   const chatId = chat?.id ?? null;
   const [shownChat, setShownChat] = useState(chatId);

@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useUi } from "@/app/ui";
 import {
   ChevronLeftIcon,
+  CodeIcon,
   GlobeIcon,
   PageIcon,
   SidebarIcon,
@@ -23,6 +24,9 @@ import { forgetChats, saveSettings, useSettings, useTools } from "@/features/cha
 import { CommitTextarea, SamplingFields } from "@/features/chat/ChatSettings";
 import { deleteAllChats, listChats, type SearchSettings } from "@/lib/api";
 import { buttonDanger, buttonSecondary, Modal } from "@/components/Dialog";
+import { btn, CommitNumber, field, fieldInput, input, SettingRow, Toggle } from "./controls";
+import { McpSection } from "./McpServers";
+import { PythonToolOptions } from "./PythonTool";
 
 const SECTIONS = [
   { id: "endpoints", label: "Endpoints" },
@@ -31,11 +35,6 @@ const SECTIONS = [
   { id: "data", label: "Appearance & data" },
 ] as const;
 type Section = (typeof SECTIONS)[number]["id"];
-
-const input =
-  "h-[38px] w-full rounded-lg border border-border bg-bg px-3 font-mono text-[13px] text-text outline-none placeholder:font-sans placeholder:text-text-faint focus:border-text-faint";
-const btn =
-  "h-8 rounded-lg border border-border px-3 text-[13px] text-text-soft hover:bg-surface-2 disabled:opacity-50";
 
 export function SettingsView() {
   const { setView, sidebarOpen, toggleSidebar } = useUi();
@@ -406,56 +405,11 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-function Toggle({
-  on,
-  onChange,
-  label,
-}: {
-  on: boolean;
-  onChange: (v: boolean) => void;
-  label: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={on}
-      aria-label={label}
-      onClick={() => onChange(!on)}
-      className={`relative h-5 w-9 rounded-full transition-colors ${on ? "bg-accent" : "bg-surface-2"}`}
-    >
-      <span
-        className={`absolute top-0.5 left-0.5 size-4 rounded-full bg-text transition-transform ${on ? "translate-x-4" : ""}`}
-      />
-    </button>
-  );
-}
-
 function SectionHeading({ title, sub }: { title: string; sub: string }) {
   return (
     <div>
       <h2 className="font-serif text-[22px]">{title}</h2>
       <p className="mt-0.5 text-[13px] text-text-faint">{sub}</p>
-    </div>
-  );
-}
-
-function SettingRow({
-  title,
-  sub,
-  children,
-}: {
-  title: string;
-  sub: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-4 rounded-xl border border-border bg-card px-4 py-3.5">
-      <div className="min-w-0">
-        <div className="text-[14px]">{title}</div>
-        <div className="mt-0.5 text-[12.5px] text-text-faint">{sub}</div>
-      </div>
-      {children}
     </div>
   );
 }
@@ -481,53 +435,19 @@ const REGIONS: [string, string][] = [
   ["ru-ru", "Russia"],
 ];
 
-const field = "flex flex-col gap-1.5 text-[12px] text-text-muted";
-const fieldInput =
-  "h-[38px] w-full rounded-lg border border-border bg-bg px-3 text-[13.5px] text-text outline-none focus:border-text-faint";
-
-/** A number input that saves on blur or Enter, clamped to [min, max]. */
-function CommitNumber({
-  value,
-  min,
-  max,
-  onCommit,
-  label,
-}: {
-  value: number;
-  min: number;
-  max: number;
-  onCommit: (v: number) => void;
-  label: string;
-}) {
-  const [text, setText] = useState(String(value));
-  const [prev, setPrev] = useState(value);
-  if (prev !== value) {
-    setPrev(value);
-    setText(String(value));
-  }
-  const commit = () => {
-    const n = Math.round(Number(text));
-    if (!text.trim() || !Number.isFinite(n)) return setText(String(value));
-    const v = Math.min(max, Math.max(min, n));
-    setText(String(v));
-    if (v !== value) onCommit(v);
-  };
-  return (
-    <input
-      aria-label={label}
-      inputMode="numeric"
-      value={text}
-      onChange={(e) => setText(e.target.value)}
-      onBlur={commit}
-      onKeyDown={(e) => e.key === "Enter" && commit()}
-      className={fieldInput}
-    />
-  );
-}
-
 const TOOL_ICONS: Record<string, typeof GlobeIcon> = {
   web_search: GlobeIcon,
   fetch_page: PageIcon,
+  run_python: CodeIcon,
+};
+
+const TOOL_TEXT: Record<string, string> = {
+  web_search:
+    "Metasearch over public engines; returns titles, links and snippets the model can cite.",
+  fetch_page:
+    "Reads a URL as clean Markdown, in pages of about 12k characters. Blocks private and loopback addresses.",
+  run_python:
+    "Runs a snippet in a separate Python process with a time limit and returns its output. Not a sandbox, so it asks before each run.",
 };
 
 function ToolsSection() {
@@ -535,10 +455,15 @@ function ToolsSection() {
   const { data: tools } = useTools();
   const [err, setErr] = useState<string | null>(null);
 
-  const save = (patch: Parameters<typeof saveSettings>[0]) => {
+  const saveAsync = async (patch: Parameters<typeof saveSettings>[0]) => {
     setErr(null);
-    saveSettings(patch).catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)));
+    try {
+      await saveSettings(patch);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
   };
+  const save = (patch: Parameters<typeof saveSettings>[0]) => void saveAsync(patch);
 
   if (!settings) return error ? <p className="text-sm text-danger">{error.message}</p> : null;
   const search = settings.search;
@@ -550,95 +475,97 @@ function ToolsSection() {
         title="Tools"
         sub="Sent to the model as OpenAI function definitions. The composer toggles which ones a chat can use."
       />
-      {(tools ?? []).map((t) => {
-        const Icon = TOOL_ICONS[t.name] ?? WrenchIcon;
-        const available = settings.tools_enabled[t.name] ?? true;
-        return (
-          <div
-            key={t.name}
-            className="flex flex-col gap-3 rounded-xl border border-border bg-card px-4 py-3.5"
-          >
-            <div className="flex items-start gap-3">
-              <span className="flex size-9 shrink-0 items-center justify-center rounded-[9px] bg-surface">
-                <Icon size={17} className="text-accent" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2 text-[14.5px] font-semibold">
-                  {t.name}
-                  {t.name === "web_search" && (
-                    <span className="rounded-md bg-accent/14 px-1.5 py-0.5 text-[11.5px] font-medium text-[#F2C2AC]">
-                      keyless
-                    </span>
-                  )}
+      {(tools ?? [])
+        .filter((t) => !t.server)
+        .map((t) => {
+          const Icon = TOOL_ICONS[t.name] ?? WrenchIcon;
+          const available = t.available;
+          return (
+            <div
+              key={t.name}
+              className="flex flex-col gap-3 rounded-xl border border-border bg-card px-4 py-3.5"
+            >
+              <div className="flex items-start gap-3">
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-[9px] bg-surface">
+                  <Icon size={17} className="text-accent" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 text-[14.5px] font-semibold">
+                    {t.name}
+                    {t.name === "web_search" && (
+                      <span className="rounded-md bg-accent/14 px-1.5 py-0.5 text-[11.5px] font-medium text-[#F2C2AC]">
+                        keyless
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-0.5 text-[13px] leading-normal text-text-muted">
+                    {TOOL_TEXT[t.name] ?? t.description}
+                  </div>
                 </div>
-                <div className="mt-0.5 text-[13px] leading-normal text-text-muted">
-                  {t.name === "fetch_page"
-                    ? "Reads a URL as clean Markdown, in pages of about 12k characters. Blocks private and loopback addresses."
-                    : t.name === "web_search"
-                      ? "Metasearch over public engines; returns titles, links and snippets the model can cite."
-                      : t.description}
-                </div>
+                <Toggle
+                  label={`Enable ${t.name}`}
+                  on={available}
+                  onChange={(v) =>
+                    save({ tools_enabled: { ...settings.tools_enabled, [t.name]: v } })
+                  }
+                />
               </div>
-              <Toggle
-                label={`Enable ${t.name}`}
-                on={available}
-                onChange={(v) =>
-                  save({ tools_enabled: { ...settings.tools_enabled, [t.name]: v } })
-                }
-              />
+              {t.name === "web_search" && (
+                <>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <label className={field}>
+                      Results per search
+                      <CommitNumber
+                        label="Results per search"
+                        value={search.max_results}
+                        min={1}
+                        max={10}
+                        onCommit={(v) => saveSearch({ max_results: v })}
+                      />
+                    </label>
+                    <label className={field}>
+                      Region
+                      <select
+                        value={search.region}
+                        onChange={(e) => saveSearch({ region: e.target.value })}
+                        className={fieldInput}
+                      >
+                        {REGIONS.map(([code, name]) => (
+                          <option key={code} value={code}>
+                            {name} ({code})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className={field}>
+                      Safe search
+                      <select
+                        value={search.safesearch}
+                        onChange={(e) =>
+                          saveSearch({ safesearch: e.target.value as SearchSettings["safesearch"] })
+                        }
+                        className={fieldInput}
+                      >
+                        <option value="on">Strict</option>
+                        <option value="moderate">Moderate</option>
+                        <option value="off">Off</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div className="text-[12.5px] text-text-muted">
+                    Engines, tried in order:{" "}
+                    <span className="text-text-soft">DuckDuckGo, Mojeek</span> and Wikipedia (when a
+                    region is set), then Google, Yahoo and Startpage as fallback. No API key.
+                  </div>
+                </>
+              )}
+              {t.name === "run_python" && available && (
+                <PythonToolOptions settings={settings} save={save} />
+              )}
             </div>
-            {t.name === "web_search" && (
-              <>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <label className={field}>
-                    Results per search
-                    <CommitNumber
-                      label="Results per search"
-                      value={search.max_results}
-                      min={1}
-                      max={10}
-                      onCommit={(v) => saveSearch({ max_results: v })}
-                    />
-                  </label>
-                  <label className={field}>
-                    Region
-                    <select
-                      value={search.region}
-                      onChange={(e) => saveSearch({ region: e.target.value })}
-                      className={fieldInput}
-                    >
-                      {REGIONS.map(([code, name]) => (
-                        <option key={code} value={code}>
-                          {name} ({code})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className={field}>
-                    Safe search
-                    <select
-                      value={search.safesearch}
-                      onChange={(e) =>
-                        saveSearch({ safesearch: e.target.value as SearchSettings["safesearch"] })
-                      }
-                      className={fieldInput}
-                    >
-                      <option value="on">Strict</option>
-                      <option value="moderate">Moderate</option>
-                      <option value="off">Off</option>
-                    </select>
-                  </label>
-                </div>
-                <div className="text-[12.5px] text-text-muted">
-                  Engines, tried in order:{" "}
-                  <span className="text-text-soft">DuckDuckGo, Mojeek</span> and Wikipedia (when a
-                  region is set), then Google, Yahoo and Startpage as fallback. No API key.
-                </div>
-              </>
-            )}
-          </div>
-        );
-      })}
+          );
+        })}
+      <McpSection settings={settings} save={saveAsync} />
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <label className={field}>
           Max tool rounds per reply

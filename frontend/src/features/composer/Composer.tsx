@@ -6,6 +6,10 @@ export interface ComposerTool {
   title: string;
   description: string;
   on: boolean;
+  /** Asks before each run. */
+  asks?: boolean;
+  /** The MCP server it comes from. */
+  server?: string | null;
 }
 
 interface Props {
@@ -37,8 +41,11 @@ function ToolsMenu({
   onToggle: (changes: Record<string, boolean>) => void;
 }) {
   const [open, setOpen] = useState(false);
+  // The menu opens upwards: never taller than the room above the button.
+  const [room, setRoom] = useState(420);
   const ref = useRef<HTMLDivElement>(null);
   const count = tools.filter((t) => t.on).length;
+  const servers = [...new Set(tools.map((t) => t.server ?? null))];
 
   useEffect(() => {
     if (!open) return;
@@ -62,7 +69,11 @@ function ToolsMenu({
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={() => setOpen(!open)}
+        onClick={() => {
+          const top = ref.current?.getBoundingClientRect().top ?? 436;
+          setRoom(Math.max(160, Math.min(420, top - 16)));
+          setOpen(!open);
+        }}
         className={`${pill} ${count > 0 ? pillOn : pillOff}`}
       >
         <WrenchIcon size={15} />
@@ -71,33 +82,65 @@ function ToolsMenu({
       {open && (
         <div
           role="menu"
-          className="absolute bottom-[calc(100%+8px)] left-0 z-20 w-[300px] rounded-xl border border-border bg-surface p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.4)]"
+          style={{ maxHeight: room }}
+          className="absolute bottom-[calc(100%+8px)] left-0 z-20 w-[320px] overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.4)]"
         >
-          {tools.map((t) => (
-            <button
-              key={t.name}
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={t.on}
-              onClick={() => onToggle({ [t.name]: !t.on })}
-              className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-surface-2"
-            >
-              <span
-                aria-hidden="true"
-                className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border ${
-                  t.on ? "border-accent bg-accent text-white" : "border-border"
-                }`}
-              >
-                {t.on && <CheckIcon size={11} strokeWidth={3} />}
-              </span>
-              <span className="min-w-0">
-                <span className="block font-mono text-[12.5px] text-text">{t.name}</span>
-                <span className="block text-[12px] leading-snug text-text-faint">
-                  {t.description}
-                </span>
-              </span>
-            </button>
-          ))}
+          {servers.map((server) => {
+            const group = tools.filter((t) => (t.server ?? null) === server);
+            const allOn = group.every((t) => t.on);
+            return (
+              <div key={server ?? ""} role="group" aria-label={server ?? "Built-in tools"}>
+                {server && (
+                  <div className="mt-1 flex items-center justify-between px-2.5 pt-1.5 pb-1 text-[11.5px] text-text-faint">
+                    <span className="tracking-wide uppercase">{server}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onToggle(Object.fromEntries(group.map((t) => [t.name, !allOn])))
+                      }
+                      className="text-link hover:underline"
+                    >
+                      {allOn ? "None" : "All"}
+                    </button>
+                  </div>
+                )}
+                {group.map((t) => (
+                  <button
+                    key={t.name}
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={t.on}
+                    onClick={() => onToggle({ [t.name]: !t.on })}
+                    className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-surface-2"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border ${
+                        t.on ? "border-accent bg-accent text-white" : "border-border"
+                      }`}
+                    >
+                      {t.on && <CheckIcon size={11} strokeWidth={3} />}
+                    </span>
+                    <span className="min-w-0">
+                      <span className="flex items-center gap-1.5 font-mono text-[12.5px] text-text">
+                        <span className="truncate">
+                          {t.server ? t.name.slice(t.server.length + 2) || t.name : t.name}
+                        </span>
+                        {t.asks && (
+                          <span className="shrink-0 rounded border border-border px-1 font-sans text-[10.5px] text-text-muted">
+                            asks first
+                          </span>
+                        )}
+                      </span>
+                      <span className="line-clamp-2 block text-[12px] leading-snug text-text-faint">
+                        {t.description}
+                      </span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

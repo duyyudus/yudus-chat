@@ -259,7 +259,9 @@ export function AssistantReply({
   sources,
 }: AssistantProps) {
   const streaming = message.status === "streaming";
-  const toolRunning = message.rounds.some((r) => r.calls.some((c) => c.status === "running"));
+  const toolRunning = message.rounds.some((r) =>
+    r.calls.some((c) => c.status === "running" || c.status === "needs_approval"),
+  );
   const waiting = streaming && !message.content && !message.reasoning && !toolRunning;
   const copyText = replyText(message);
   const stats: string[] = [];

@@ -1,0 +1,395 @@
+"""`run_python`: run a snippet in a separate Python process.
+
+Not a sandbox. The process runs with the user's rights, so the tool is off until the user turns
+it on in Settings, and it asks before every run by default. What it does limit:
+
+- its own venv in the data dir (created on first use), so packages the user adds can't break
+  the app, and the app's own packages aren't importable;
+- a fresh temporary working directory per run, deleted afterwards;
+- a minimal environment: none of the app's environment variables (API keys…) are passed on;
+- a timeout (default 30 s) and an output cap (20k characters per stream).
+
+The snippet's last expression is printed like the REPL does (`2 + 2` → `4`).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .registry import Tool, ToolContext, ToolResult
+
+ENV_DIRNAME = "python-env"
+OUTPUT_CAP = 20_000
+DEFAULT_TIMEOUT = 30
+DEFAULT_SETTINGS: dict[str, Any] = {"timeout": DEFAULT_TIMEOUT, "packages": ""}
+
+# Runs the snippet: prints the last expression's value to a separate file, and shows tracebacks
+# from the snippet's own frames only.
+RUNNER = r"""
+import ast, linecache, sys, traceback
+code_path, result_path = sys.argv[1], sys.argv[2]
+sys.argv = ["snippet"]
+src = open(code_path, encoding="utf-8").read()
+linecache.cache["<snippet>"] = (len(src), None, src.splitlines(True), "<snippet>")
+ns = {"__name__": "__main__", "__builtins__": __builtins__}
+try:
+    tree = ast.parse(src, "<snippet>")
+    last = None
+    if tree.body and isinstance(tree.body[-1], ast.Expr):
+        last = ast.Expression(tree.body.pop().value)
+    exec(compile(tree, "<snippet>", "exec"), ns)
+    if last is not None:
+        value = eval(compile(last, "<snippet>", "eval"), ns)
+        if value is not None:
+            with open(result_path, "w", encoding="utf-8") as f:
+                f.write(repr(value))
+except SystemExit as e:
+    sys.stdout.flush()
+    raise
+except BaseException as e:
+    tb = e.__traceback__
+    while tb is not None and tb.tb_frame.f_code.co_filename != "<snippet>":
+        tb = tb.tb_next
+    sys.stdout.flush()
+    traceback.print_exception(type(e), e, tb)
+    sys.exit(1)
+"""
+
+_env_lock = asyncio.Lock()
+# Windows: don't flash a console window for each process.
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def settings_of(settings: dict[str, Any]) -> dict[str, Any]:
+    return {**DEFAULT_SETTINGS, **(settings.get("run_python") or {})}
+
+
+# --- the venv --------------------------------------------------------------------------
+
+
+def env_dir(data_dir: Path) -> Path:
+    return data_dir / ENV_DIRNAME
+
+
+def env_python(venv: Path) -> Path:
+    return venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+
+
+def _base_python() -> str:
+    """The interpreter to build the venv from: the one the app runs on, outside any venv."""
+    base = getattr(sys, "_base_executable", None) or sys.executable
+    return base if Path(base).exists() else sys.executable
+
+
+def _run(cmd: list[str], timeout: float) -> tuple[bool, str]:
+    try:
+        p = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+            creationflags=_NO_WINDOW,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, str(exc)
+    return p.returncode == 0, (p.stdout + p.stderr).strip()
+
+
+def create_env(venv: Path) -> tuple[bool, str]:
+    """Make the venv. Uses uv when it is on PATH (fast), else the venv module."""
+    uv = shutil.which("uv")
+    if uv:
+        ok, log = _run([uv, "venv", "--python", _base_python(), str(venv)], 300)
+        if ok:
+            return ok, log
+    return _run([_base_python(), "-m", "venv", str(venv)], 300)
+
+
+def install_packages(venv: Path, packages: list[str]) -> tuple[bool, str]:
+    if not packages:
+        return True, "No packages to install."
+    py = str(env_python(venv))
+    uv = shutil.which("uv")
+    if uv:
+        return _run([uv, "pip", "install", "--python", py, *packages], 900)
+    ok, log = _run([py, "-m", "ensurepip", "--upgrade"], 300)
+    if not ok:
+        return ok, log
+    return _run([py, "-m", "pip", "install", "--disable-pip-version-check", *packages], 900)
+
+
+def parse_packages(text: str) -> list[str]:
+    return [p for p in text.replace(",", " ").split() if p and not p.startswith("-")]
+
+
+async def ensure_env(data_dir: Path | None) -> Path:
+    """The interpreter snippets run on. Without a data dir (tests), the app's own Python."""
+    if data_dir is None:
+        return Path(sys.executable)
+    venv = env_dir(data_dir)
+    async with _env_lock:
+        if not env_python(venv).exists():
+            ok, log = await asyncio.to_thread(create_env, venv)
+            if not ok or not env_python(venv).exists():
+                raise RuntimeError(f"Couldn't create the Python environment: {log[-500:]}")
+    return env_python(venv)
+
+
+async def setup_env(data_dir: Path, packages: str) -> dict[str, Any]:
+    """Create the venv if needed and install `packages` (Settings, Tools)."""
+    venv = env_dir(data_dir)
+    async with _env_lock:
+        logs = []
+        if not env_python(venv).exists():
+            ok, log = await asyncio.to_thread(create_env, venv)
+            logs.append(log)
+            if not ok:
+                return {"ok": False, "log": "\n".join(logs)[-4000:]}
+        ok, log = await asyncio.to_thread(install_packages, venv, parse_packages(packages))
+        logs.append(log)
+    return {"ok": ok, "log": "\n".join(x for x in logs if x)[-4000:]}
+
+
+async def env_status(data_dir: Path | None) -> dict[str, Any]:
+    if data_dir is None:
+        return {"exists": False, "path": None, "version": None}
+    venv = env_dir(data_dir)
+    py = env_python(venv)
+    version = None
+    if py.exists():
+        ok, out = await asyncio.to_thread(_run, [str(py), "--version"], 20)
+        version = out.removeprefix("Python ").strip() if ok else None
+    return {"exists": py.exists(), "path": str(venv), "version": version}
+
+
+# --- running a snippet -----------------------------------------------------------------
+
+
+def minimal_env(workdir: str, python: Path) -> dict[str, str]:
+    """Only what Python needs to start; nothing from the app's own environment."""
+    env = {"PYTHONIOENCODING": "utf-8", "TMPDIR": workdir, "TEMP": workdir, "TMP": workdir}
+    bin_dir = str(python.parent)
+    if sys.platform == "win32":
+        root = os.environ.get("SYSTEMROOT", r"C:\Windows")
+        env.update(
+            SYSTEMROOT=root,
+            WINDIR=root,
+            PATH=os.pathsep.join([bin_dir, rf"{root}\System32", root]),
+            USERPROFILE=workdir,
+            HOMEDRIVE=workdir[:2],
+            HOMEPATH=workdir[2:],
+            # numpy and others look at these.
+            NUMBER_OF_PROCESSORS=os.environ.get("NUMBER_OF_PROCESSORS", "1"),
+            PROCESSOR_ARCHITECTURE=os.environ.get("PROCESSOR_ARCHITECTURE", "AMD64"),
+        )
+    else:
+        env.update(
+            PATH=os.pathsep.join([bin_dir, "/usr/local/bin", "/usr/bin", "/bin"]),
+            HOME=workdir,
+            LANG="C.UTF-8",
+        )
+    return env
+
+
+@dataclass(slots=True)
+class RunOutput:
+    stdout: str
+    stderr: str
+    stdout_cut: bool
+    stderr_cut: bool
+    exit_code: int | None
+    timed_out: bool
+    result: str | None
+
+
+def _kill(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is not None:
+        return
+    if sys.platform == "win32":
+        # The whole tree: snippets may start processes of their own.
+        with contextlib.suppress(OSError):
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=10,
+                creationflags=_NO_WINDOW,
+            )
+    with contextlib.suppress(OSError):
+        proc.kill()
+
+
+def _run_snippet(
+    python: Path,
+    code: str,
+    timeout: float,
+    cap: int,
+    started: list[subprocess.Popen[bytes]],
+) -> RunOutput:
+    workdir = tempfile.mkdtemp(prefix="yudus-py-")
+    try:
+        code_path = Path(workdir, "snippet.py")
+        result_path = Path(workdir, ".result")
+        code_path.write_text(code, encoding="utf-8")
+        proc = subprocess.Popen(
+            [str(python), "-I", "-X", "utf8", "-c", RUNNER, str(code_path), str(result_path)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=workdir,
+            env=minimal_env(workdir, python),
+            creationflags=_NO_WINDOW,
+            start_new_session=sys.platform != "win32",
+        )
+        started.append(proc)
+        out: dict[str, tuple[bytes, bool]] = {}
+
+        def drain(name: str, stream: Any) -> None:
+            data = bytearray()
+            cut = False
+            # Keep reading past the cap so the process never blocks on a full pipe.
+            while chunk := stream.read(8192):
+                room = cap * 4 - len(data)  # bytes; decoded and cut to `cap` chars below
+                if room > 0:
+                    data += chunk[:room]
+                if len(chunk) > room:
+                    cut = True
+            out[name] = (bytes(data), cut)
+
+        threads = [
+            threading.Thread(target=drain, args=("stdout", proc.stdout), daemon=True),
+            threading.Thread(target=drain, args=("stderr", proc.stderr), daemon=True),
+        ]
+        for t in threads:
+            t.start()
+        timed_out = False
+        try:
+            proc.wait(timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _kill(proc)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(5)
+        for t in threads:
+            t.join(5)
+
+        def text(name: str) -> tuple[str, bool]:
+            raw, cut = out.get(name, (b"", False))
+            s = raw.decode("utf-8", errors="replace").replace("\r\n", "\n").rstrip()
+            if len(s) > cap:
+                s, cut = s[:cap], True
+            return s, cut
+
+        stdout, stdout_cut = text("stdout")
+        stderr, stderr_cut = text("stderr")
+        result = None
+        if result_path.exists():
+            result = result_path.read_text(encoding="utf-8", errors="replace")
+            if len(result) > cap:
+                result = result[:cap] + "…"
+        return RunOutput(stdout, stderr, stdout_cut, stderr_cut, proc.returncode, timed_out, result)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+async def run_code(
+    python: Path, code: str, limit: float = DEFAULT_TIMEOUT, cap: int = OUTPUT_CAP
+) -> RunOutput:
+    """Run `code`, stopping it after `limit` seconds."""
+    started: list[subprocess.Popen[bytes]] = []
+    try:
+        return await asyncio.to_thread(_run_snippet, python, code, limit, cap, started)
+    except asyncio.CancelledError:
+        # Stopped by the user: the thread ends once the process is gone.
+        for p in started:
+            _kill(p)
+        raise
+
+
+def format_output(o: RunOutput, timeout: float) -> str:
+    parts: list[str] = []
+    if o.stdout:
+        parts.append("stdout:\n" + o.stdout + ("\n[stdout cut off]" if o.stdout_cut else ""))
+    if o.stderr:
+        parts.append("stderr:\n" + o.stderr + ("\n[stderr cut off]" if o.stderr_cut else ""))
+    if o.result is not None:
+        parts.append("result:\n" + o.result)
+    if o.timed_out:
+        parts.append(f"The run was stopped after {timeout:g} seconds (time limit).")
+    elif o.exit_code:
+        parts.append(f"exit code: {o.exit_code}")
+    if not parts:
+        parts.append("(no output; print() what you want to see)")
+    return "\n\n".join(parts)
+
+
+async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    code = str(args.get("code") or "")
+    if not code.strip():
+        return ToolResult("Error: 'code' is empty.", summary="No code", ok=False)
+    opts = settings_of(ctx.settings)
+    timeout = float(opts.get("timeout") or DEFAULT_TIMEOUT)
+    python = await ensure_env(ctx.data_dir)
+    t0 = time.perf_counter()
+    o = await run_code(python, code, limit=timeout)
+    ms = round((time.perf_counter() - t0) * 1000)
+    ok = not o.timed_out and not o.exit_code
+    summary = (
+        f"Timed out after {timeout:g}s"
+        if o.timed_out
+        else f"Exit code {o.exit_code}"
+        if o.exit_code
+        else "Done"
+    )
+    meta = {
+        "stdout": o.stdout,
+        "stderr": o.stderr,
+        "result": o.result,
+        "exit_code": o.exit_code,
+        "timed_out": o.timed_out,
+        "run_ms": ms,
+    }
+    return ToolResult(format_output(o, timeout), summary=summary, meta=meta, ok=ok)
+
+
+TOOL = Tool(
+    name="run_python",
+    title="Run Python",
+    description=(
+        "Run a Python snippet and return stdout, stderr and the value of the last expression. "
+        "Use for maths, data wrangling and checking code. Each run is a fresh process."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {"code": {"type": "string", "description": "The Python code to run"}},
+        "required": ["code"],
+    },
+    run=run,
+    aliases={
+        "python": "code",
+        "script": "code",
+        "source": "code",
+        "snippet": "code",
+        "program": "code",
+        "input": "code",
+        "cmd": "code",
+        "command": "code",
+    },
+    # The run has its own time limit; this also covers creating the venv on first use.
+    timeout=600,
+    needs_approval=True,
+    default_available=False,
+)

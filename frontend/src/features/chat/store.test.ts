@@ -37,6 +37,7 @@ const meta = (over: Partial<ChatFull> = {}): ChatFull => ({
   system_prompt: null,
   params: {},
   tools: null,
+  allow_tools: [],
   active_leaf_id: null,
   temporary: false,
   created_at: "2026-12-18T10:00:00Z",
@@ -138,6 +139,88 @@ describe("chat store", () => {
       ["c1", "done", "1 results"],
       ["c2", "error", "HTTP 404"],
     ]);
+  });
+
+  it("pauses a call for approval and answers it", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const enc = new TextEncoder();
+    const ev = (e: string, d: unknown) => enc.encode(`event: ${e}\ndata: ${JSON.stringify(d)}\n\n`);
+    const calls = mockFetch({
+      "POST /api/chats": () => Response.json(meta(), { status: 201 }),
+      "POST /api/chats/c1/messages": () =>
+        new Response(
+          new ReadableStream({
+            async start(c) {
+              c.enqueue(ev("user_message", msg("u1", null, "user", "calc", 1)));
+              c.enqueue(ev("message_start", { message_id: "a1", parent_id: "u1", model: "m1" }));
+              const call = { round: 0, call_id: "t1", name: "run_python", arguments: {} };
+              c.enqueue(ev("tool_call", call));
+              const args = { code: "1+1" };
+              c.enqueue(
+                ev("tool_status", { call_id: "t1", status: "needs_approval", arguments: args }),
+              );
+              await gate;
+              c.enqueue(ev("tool_status", { call_id: "t1", status: "running" }));
+              const result = { call_id: "t1", ok: true, status: "done", summary: "Done" };
+              c.enqueue(ev("tool_result", { ...result, meta: { result: "2" }, duration_ms: 5 }));
+              c.enqueue(ev("content_delta", { text: "It is 2." }));
+              c.enqueue(ev("done", { finish_reason: "stop" }));
+              c.close();
+            },
+          }),
+          { headers: { "Content-Type": "text/event-stream" } },
+        ),
+      "POST /api/chats/c1/tool-approval": () => {
+        release();
+        return Response.json({ ok: true, tool: "run_python" });
+      },
+      "GET /api/chats": () => Response.json([]),
+    });
+
+    const sending = state().send("calc", sel);
+    await vi.waitFor(() =>
+      expect(path()[1]?.rounds[0]?.calls[0]).toMatchObject({
+        status: "needs_approval",
+        arguments: { code: "1+1" },
+      }),
+    );
+    await state().answerTool("t1", true, true);
+    expect(calls.find((c) => c.url.endsWith("/tool-approval"))!.body).toEqual({
+      call_id: "t1",
+      approve: true,
+      always: true,
+    });
+    expect(state().chat!.allow_tools).toEqual(["run_python"]);
+    await sending;
+    await settled();
+    const reply = path()[1]!;
+    expect(reply.rounds[0]!.calls[0]).toMatchObject({ status: "done", meta: { result: "2" } });
+    expect(reply.content).toBe("It is 2.");
+  });
+
+  it("marks skipped calls, and calls still waiting when the reply ends", async () => {
+    mockFetch({
+      "POST /api/chats": () => Response.json(meta(), { status: 201 }),
+      "POST /api/chats/c1/messages": () =>
+        sse([
+          ["user_message", msg("u1", null, "user", "go", 1)],
+          ["message_start", { message_id: "a1", parent_id: "u1", model: "m1" }],
+          ["tool_call", { round: 0, call_id: "t1", name: "x__a", arguments: {} }],
+          ["tool_call", { round: 0, call_id: "t2", name: "x__b", arguments: {} }],
+          ["tool_status", { call_id: "t1", status: "needs_approval" }],
+          ["tool_status", { call_id: "t2", status: "needs_approval" }],
+          [
+            "tool_result",
+            { call_id: "t1", ok: false, status: "skipped", summary: "Skipped", meta: {} },
+          ],
+          ["done", { finish_reason: "cancelled" }],
+        ]),
+      "GET /api/chats": () => Response.json([]),
+    });
+    await state().send("go", sel);
+    await settled();
+    expect(path()[1]!.rounds[0]!.calls.map((c) => c.status)).toEqual(["skipped", "cancelled"]);
   });
 
   it("reads saved tool rounds", async () => {

@@ -26,6 +26,13 @@ DEFAULTS: dict[str, Any] = {
     "search": {"max_results": 5, "region": "wt-wt", "safesearch": "moderate"},
     # Also read tool calls the model writes as `<tool_call>{json}</tool_call>` text.
     "text_tool_calls": False,
+    # Built-in tools: "ask" before each run or run "auto"matically. Missing = the tool's default
+    # (run_python asks; web_search and fetch_page don't).
+    "tool_approval": {},
+    # run_python: time limit in seconds, and packages for its venv (space-separated).
+    "run_python": {"timeout": 30, "packages": ""},
+    # Connect to the MCP servers (each server also has its own switch).
+    "mcp_enabled": False,
 }
 
 

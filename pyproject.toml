@@ -13,6 +13,7 @@ dependencies = [
     "aiosqlite>=0.22.1",
     "ddgs>=9.16",
     "trafilatura>=2.0",
+    "mcp>=2.3",
 ]
 
 [project.scripts]

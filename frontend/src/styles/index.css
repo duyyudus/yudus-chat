@@ -107,6 +107,15 @@ button:disabled {
   font-size: 13px;
   line-height: 1.6;
 }
+/* Code shown in tool cards (run_python). */
+.tool-code :where(pre, pre code, [data-streamdown="code-block"]) {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.tool-code :where([data-streamdown="code-block"]) {
+  margin: 0;
+}
 .reply :where(table) {
   font-family: var(--font-sans);
   font-size: 14px;

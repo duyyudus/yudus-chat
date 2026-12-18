@@ -64,6 +64,24 @@ MIGRATIONS: list[str] = [
     -- Deleted text is removed from the index right away, not left until the next merge.
     INSERT INTO messages_fts (messages_fts, rank) VALUES ('secure-delete', 1);
     """,
+    # M4: tools that ask first can be allowed per chat; MCP servers.
+    """
+    ALTER TABLE chats ADD COLUMN allow_tools_json TEXT;
+    CREATE TABLE mcp_servers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        transport TEXT NOT NULL,          -- 'stdio' | 'http'
+        command TEXT,
+        args_json TEXT,
+        env_json TEXT,
+        url TEXT,
+        headers_json TEXT,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        tool_policy_json TEXT,            -- tool name → 'auto' | 'ask' | 'off'; missing = 'ask'
+        sort INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+    );
+    """,
 ]
 
 

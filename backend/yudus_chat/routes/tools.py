@@ -4,18 +4,48 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
 
 from .. import settings_store
+from ..tools import run_python
 
 router = APIRouter()
 
 
+class EnvSetup(BaseModel):
+    # Space-separated package specs, e.g. "numpy pandas sympy". Saved as the setting too.
+    packages: str = Field(default="", max_length=2000)
+
+
 @router.get("/tools")
 async def list_tools(request: Request) -> list[dict[str, Any]]:
+    """Every tool, built-in and from MCP servers, with its availability and approval."""
     settings = await settings_store.get_all(request.app.state.db)
-    available = settings.get("tools_enabled") or {}
+    registry = request.app.state.tools
     return [
-        {**t.info(), "available": bool(available.get(t.name, True))}
-        for t in request.app.state.tools.all()
+        {
+            **t.info(),
+            "available": registry.available(t, settings),
+            "needs_approval": registry.needs_approval(t, settings),
+        }
+        for t in registry.all()
     ]
+
+
+@router.get("/tools/run_python/env")
+async def python_env(request: Request) -> dict[str, Any]:
+    return await run_python.env_status(request.app.state.data_dir)
+
+
+@router.post("/tools/run_python/env")
+async def setup_python_env(request: Request, body: EnvSetup) -> dict[str, Any]:
+    """Create run_python's venv if needed and install packages into it."""
+    data_dir = request.app.state.data_dir
+    if data_dir is None:
+        raise HTTPException(409, "No data directory")
+    db = request.app.state.db
+    current = (await settings_store.get_all(db)).get("run_python") or {}
+    await settings_store.put(db, {"run_python": {**current, "packages": body.packages.strip()}})
+    result = await run_python.setup_env(data_dir, body.packages)
+    return {**result, **await run_python.env_status(data_dir)}
