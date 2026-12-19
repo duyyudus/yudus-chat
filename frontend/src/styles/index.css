@@ -76,6 +76,16 @@
 :root[data-reply-font="sans"] {
   --reply-font: var(--font-sans);
 }
+/* Tailwind only generates `bg-background` and the like for colours in the theme. Without these,
+   streamdown's menus and fullscreen table are transparent. */
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+}
 /* The user bubble sits on the page in light mode: tint it instead of white. */
 :root[data-theme="light"] .user-bubble {
   background: #f0eee6;
