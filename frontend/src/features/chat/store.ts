@@ -124,7 +124,8 @@ interface ChatState {
   setTemporary: (on: boolean) => void;
   send: (text: string, selection: Selection, files?: PendingFile[]) => Promise<void>;
   edit: (messageId: string, text: string, selection: Selection) => Promise<void>;
-  regenerate: (messageId: string, selection: Selection) => Promise<void>;
+  /** `once`: use this model for this reply only; the chat keeps its own. */
+  regenerate: (messageId: string, selection: Selection, once?: boolean) => Promise<void>;
   switchBranch: (messageId: string, dir: -1 | 1) => void;
   stop: () => void;
   /** Run or skip a tool call that waits for approval; `always` allows the tool in this chat. */
@@ -713,7 +714,7 @@ export const useChat = create<ChatState>()((set, get) => {
       );
     },
 
-    async regenerate(messageId, selection) {
+    async regenerate(messageId, selection, once = false) {
       const { chat, messages, streaming } = get();
       const target = messages[messageId];
       if (!chat || streaming || !target) return;
@@ -727,6 +728,7 @@ export const useChat = create<ChatState>()((set, get) => {
           messageId,
           endpointId: selection.endpointId,
           model: selection.modelId,
+          once,
         },
         { replyId: reply.id },
       );

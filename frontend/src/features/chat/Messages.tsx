@@ -17,7 +17,8 @@ import { copyText } from "@/lib/clipboard";
 import { formatBytes } from "@/lib/files";
 import { contextNotes, replyText, waitLabel } from "./derive";
 import { continueInNewChat, useContinue } from "./continue";
-import { useChat, type Attached, type Msg, type Round } from "./store";
+import { ModelList } from "./ModelList";
+import { useChat, type Attached, type Msg, type Round, type Selection } from "./store";
 import { ToolCard } from "./ToolCards";
 
 const iconBtn =
@@ -353,11 +354,72 @@ function WaitingForModel({ progress }: { progress?: number }) {
   );
 }
 
+/** Write the reply again with a model picked from a list. */
+function RegenerateWith({
+  disabled,
+  onPick,
+}: {
+  disabled: boolean;
+  onPick: (s: Selection) => void;
+}) {
+  const [open, setOpen] = useState<"up" | "down" | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(null);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [open]);
+  return (
+    <div className="relative" ref={ref}>
+      <button
+        type="button"
+        aria-label="Regenerate with another model"
+        title="Regenerate with another model"
+        aria-haspopup="listbox"
+        aria-expanded={!!open}
+        disabled={disabled}
+        onClick={(e) => {
+          const { top } = e.currentTarget.getBoundingClientRect();
+          setOpen(open ? null : top > window.innerHeight / 2 ? "up" : "down");
+        }}
+        className="-ml-1.5 flex h-8 w-5 items-center justify-center rounded-lg text-text-faint hover:bg-surface hover:text-text disabled:pointer-events-none disabled:opacity-40"
+      >
+        <ChevronDownIcon size={12} />
+      </button>
+      {open && !disabled && (
+        <div
+          className={`absolute left-0 z-20 w-[340px] max-w-[calc(100vw-32px)] rounded-xl border border-border bg-surface p-1.5 text-text shadow-[0_12px_32px_rgba(0,0,0,0.45)] ${
+            open === "up" ? "bottom-9" : "top-9"
+          }`}
+        >
+          <p className="px-2.5 pt-1 pb-2 text-[12px] text-text-faint">
+            For this reply only. The chat keeps its model.
+          </p>
+          <ModelList
+            selected={null}
+            onPick={(s) => {
+              setOpen(null);
+              onPick(s);
+            }}
+            onClose={() => setOpen(null)}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface AssistantProps {
   message: Msg;
   branch: Branch;
   canRegenerate: boolean;
   onRegenerate: () => void;
+  canRegenerateWith: boolean;
+  /** Write it again with this model, for this reply only. */
+  onRegenerateWith: (s: Selection) => void;
   /** Search results on the conversation so far, for `[n]` citations. */
   sources?: Sources;
   /** The model's context size, when known. */
@@ -369,6 +431,8 @@ export function AssistantReply({
   branch,
   canRegenerate,
   onRegenerate,
+  canRegenerateWith,
+  onRegenerateWith,
   sources,
   contextSize,
 }: AssistantProps) {
@@ -427,6 +491,7 @@ export function AssistantReply({
           >
             <RetryIcon size={15} />
           </button>
+          <RegenerateWith disabled={!canRegenerateWith} onPick={onRegenerateWith} />
           <BranchNav branch={branch} />
           {stats.length > 0 && <span className="ml-1.5">{stats.join(" · ")}</span>}
           {message.model && (

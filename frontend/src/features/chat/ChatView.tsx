@@ -556,6 +556,11 @@ export function ChatView() {
                     atBottomRef.current = true;
                     void regenerate(m.id, selection);
                   }}
+                  canRegenerateWith={!streaming && !m.id.startsWith("tmp-")}
+                  onRegenerateWith={(other) => {
+                    atBottomRef.current = true;
+                    void regenerate(m.id, other, true);
+                  }}
                 />
               ),
             )}

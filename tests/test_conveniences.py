@@ -121,3 +121,19 @@ def test_extra_body_can_turn_progress_off() -> None:
     chat = Chat(id="c", title="", created_at="", updated_at="")
     info = {"kind": "llamacpp", "override": {"params": {"extra_body": {"return_progress": False}}}}
     assert build_body(chat, DEFAULTS, "m", [], model_info=info)["return_progress"] is False
+
+
+@respx.mock
+def test_regenerate_once_keeps_the_chats_model(client: TestClient) -> None:
+    server = Server("vllm")
+    chat = start(client, server)
+    url = f"/api/chats/{chat['id']}"
+    client.post(f"{url}/messages", json={"content": "x"})
+    reply = client.get(url).json()["active_leaf_id"]
+    client.post(f"{url}/regenerate", json={"message_id": reply, "model": "other", "once": True})
+    full = client.get(url).json()
+    assert [q["model"] for q in server.requests] == ["m", "other"]
+    assert [m["model_id"] for m in full["messages"]] == [None, "m", "other"]
+    assert full["model_id"] == "m"
+    client.post(f"{url}/regenerate", json={"message_id": reply, "model": "other"})
+    assert client.get(url).json()["model_id"] == "other"

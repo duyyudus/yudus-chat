@@ -71,6 +71,8 @@ class Regenerate(BaseModel):
     message_id: str
     endpoint_id: str | None = None
     model: str | None = None
+    # Use that model for this reply only; the chat keeps its own.
+    once: bool = False
 
 
 class ToolApproval(BaseModel):
@@ -469,7 +471,8 @@ async def regenerate(request: Request, chat_id: str, body: Regenerate) -> Stream
     if parent is None or parent.role != "user":
         raise HTTPException(422, "Only replies to a user message can be regenerated")
     ep, model = await _endpoint_and_model(request, chat, body.endpoint_id, body.model)
-    updated = await store.update(chat_id, touch=True, endpoint_id=ep.id, model_id=model)
+    fields = {} if body.once else {"endpoint_id": ep.id, "model_id": model}
+    updated = await store.update(chat_id, touch=True, **fields)
     assert updated is not None
     return await _start_reply(request, store, updated, parent, ep, model)
 

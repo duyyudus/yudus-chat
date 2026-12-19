@@ -82,7 +82,15 @@ export type StreamRequest =
       endpointId: string;
       model: string;
     }
-  | { kind: "regenerate"; chatId: string; messageId: string; endpointId: string; model: string }
+  | {
+      kind: "regenerate";
+      chatId: string;
+      messageId: string;
+      endpointId: string;
+      model: string;
+      /** Use this model for this reply only; the chat keeps its own. */
+      once?: boolean;
+    }
   | { kind: "attach"; chatId: string };
 
 function toFetch(req: StreamRequest): [string, RequestInit] {
@@ -113,6 +121,7 @@ function toFetch(req: StreamRequest): [string, RequestInit] {
             message_id: req.messageId,
             endpoint_id: req.endpointId,
             model: req.model,
+            ...(req.once ? { once: true } : {}),
           }),
         },
       ];
