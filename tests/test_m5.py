@@ -66,6 +66,41 @@ async def test_llamacpp_props_fill_in_the_model() -> None:
 
 
 @respx.mock
+async def test_tabbyapi_is_not_taken_for_llamacpp() -> None:
+    respx.get(f"{LLM}/v1/models").respond(
+        json={
+            "data": [
+                {"id": "loaded", "owned_by": "tabbyAPI", "meta": {"n_ctx": 32768}},
+                {"id": "other", "owned_by": "tabbyAPI", "meta": {"n_ctx": None}},
+            ]
+        }
+    )
+    respx.get(f"{LLM}/props", params={"model": "loaded"}).respond(
+        json={
+            "default_generation_settings": {"n_ctx": 32768},
+            "modalities": {"vision": True},
+            "chat_template_caps": {"supports_tools": True, "supports_reasoning_effort": True},
+        }
+    )
+    respx.get(f"{LLM}/props", params={"model": "other"}).respond(
+        400, json={"detail": "model is not loaded"}
+    )
+    async with httpx.AsyncClient() as http:
+        # Also when the server at this address was something else before.
+        d = await discover(http, endpoint(), remembered="llamacpp")
+    assert (d.kind, d.server) == ("tabbyapi", "TabbyAPI")
+    loaded, other = d.models
+    assert (loaded.context_len, loaded.vision, loaded.tools, loaded.reasoning) == (
+        32768,
+        True,
+        True,
+        True,
+    )
+    assert (other.context_len, other.vision, other.tools, other.reasoning) == (None,) * 4
+    assert respx.calls.call_count == 3  # the other servers' APIs aren't tried
+
+
+@respx.mock
 async def test_lmstudio_and_ollama_probes() -> None:
     respx.get(f"{LLM}/v1/models").respond(
         json={"data": [{"id": "a", "owned_by": "organization_owner"}, {"id": "e"}]}

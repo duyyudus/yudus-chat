@@ -237,7 +237,7 @@ def build_body(
         ),
     }
     body.update(effective_params(settings["params"], chat.params, override))
-    if info.get("kind") == "llamacpp":
+    if info.get("kind") in ("llamacpp", "tabbyapi"):
         body["return_progress"] = True  # how far it is with reading the prompt
     extra = override.get("extra_body")
     if isinstance(extra, dict):

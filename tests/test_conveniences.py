@@ -85,9 +85,10 @@ def test_prompt_progress_leaves_out_the_cached_part() -> None:
     assert prompt_progress({}) is None
 
 
+@pytest.mark.parametrize("owner", ["llamacpp", "tabbyAPI"])
 @respx.mock
-def test_llamacpp_is_asked_for_progress(client: TestClient) -> None:
-    server = Server("llamacpp")
+def test_progress_is_asked_for(client: TestClient, owner: str) -> None:
+    server = Server(owner)
     chat = start(client, server)
     r = client.post(f"/api/chats/{chat['id']}/messages", json={"content": "x"})
     assert server.requests[0]["return_progress"] is True

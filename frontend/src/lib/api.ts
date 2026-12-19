@@ -81,7 +81,8 @@ export interface EndpointInput {
   kind?: EndpointKind;
 }
 
-export type EndpointKind = "auto" | "llamacpp" | "lmstudio" | "ollama" | "vllm" | "generic";
+export type EndpointKind =
+  "auto" | "llamacpp" | "lmstudio" | "ollama" | "vllm" | "tabbyapi" | "generic";
 
 export interface ModelCaps {
   tools: boolean | null;

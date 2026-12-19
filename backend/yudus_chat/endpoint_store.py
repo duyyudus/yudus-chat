@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 
 import aiosqlite
 
-KINDS = ("auto", "llamacpp", "lmstudio", "ollama", "vllm", "generic")
+KINDS = ("auto", "llamacpp", "lmstudio", "ollama", "vllm", "tabbyapi", "generic")
 
 
 @dataclass(slots=True)

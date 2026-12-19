@@ -226,6 +226,7 @@ const KINDS: [EndpointKind, string][] = [
   ["lmstudio", "LM Studio"],
   ["ollama", "Ollama"],
   ["vllm", "vLLM"],
+  ["tabbyapi", "TabbyAPI"],
   ["generic", "Other (OpenAI API only)"],
 ];
 

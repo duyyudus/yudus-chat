@@ -7,6 +7,7 @@ the server's own API, found once per endpoint (`kind: auto` tries them in order)
 - LM Studio: `GET {root}/api/v0/models`: type (llm / vlm / embeddings), context, load state.
 - Ollama: `POST {root}/api/show` per model: context length and capabilities.
 - vLLM: `/v1/models` already has `max_model_len`.
+- TabbyAPI: known by its `owned_by`; has llama.cpp's `/props`.
 """
 
 from __future__ import annotations
@@ -27,12 +28,18 @@ _NON_CHAT = re.compile(r"embed|rerank|bge-|e5-|minilm|whisper|tts", re.IGNORECAS
 _NON_CHAT_TYPES = {"embedding", "embeddings", "rerank", "reranker"}
 
 # owned_by values that identify the server software.
-_OWNED_BY = {"llamacpp": "llamacpp", "vllm": "vllm", "organization_owner": "lmstudio"}
+_OWNED_BY = {
+    "llamacpp": "llamacpp",
+    "vllm": "vllm",
+    "organization_owner": "lmstudio",
+    "tabbyAPI": "tabbyapi",
+}
 SERVER_NAMES = {
     "llamacpp": "llama.cpp",
     "lmstudio": "LM Studio",
     "ollama": "Ollama",
     "vllm": "vLLM",
+    "tabbyapi": "TabbyAPI",
 }
 
 MODELS_TIMEOUT = httpx.Timeout(8.0, connect=3.0)
@@ -82,7 +89,7 @@ class Discovery:
     ok: bool
     latency_ms: int | None = None
     server: str | None = None
-    # The server software, as detected: llamacpp | lmstudio | ollama | vllm | None.
+    # The server software, as detected: llamacpp | lmstudio | ollama | vllm | tabbyapi | None.
     kind: str | None = None
     error: str | None = None
     models: list[ModelInfo] = field(default_factory=list)
@@ -287,6 +294,7 @@ PROBES = {
     "lmstudio": probe_lmstudio,
     "ollama": probe_ollama,
     "vllm": probe_vllm,
+    "tabbyapi": probe_llamacpp,  # same /props; a model that isn't loaded gets an error
 }
 # `auto` tries these when /models gives no hint.
 AUTO_ORDER = ("llamacpp", "lmstudio", "ollama")
@@ -302,12 +310,15 @@ async def detect(
     """Fill `models` in from the server's own API. Returns the kind that answered."""
     if ep.kind == "generic":
         return None
+    owner = _kind_from_owner(entries)
     if ep.kind in PROBES:
         await PROBES[ep.kind](client, ep, models)
         return ep.kind
-    hint = remembered or _kind_from_owner(entries)
-    if hint == "vllm":
-        return "vllm"
+    if owner in ("vllm", "tabbyapi"):
+        # Sure enough to not try the others: TabbyAPI would pass for llama.cpp.
+        await PROBES[owner](client, ep, models)
+        return owner
+    hint = owner or remembered
     order = ([hint] if hint in PROBES else []) + [k for k in AUTO_ORDER if k != hint]
     for kind in order:
         if await PROBES[kind](client, ep, models):

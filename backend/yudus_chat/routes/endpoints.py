@@ -30,7 +30,7 @@ def _check_url(v: str) -> str:
 
 
 BaseUrl = Annotated[str, AfterValidator(_check_url)]
-Kind = Literal["auto", "llamacpp", "lmstudio", "ollama", "vllm", "generic"]
+Kind = Literal["auto", "llamacpp", "lmstudio", "ollama", "vllm", "tabbyapi", "generic"]
 
 
 class EndpointCreate(BaseModel):
