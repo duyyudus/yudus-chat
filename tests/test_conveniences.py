@@ -137,3 +137,24 @@ def test_regenerate_once_keeps_the_chats_model(client: TestClient) -> None:
     assert full["model_id"] == "m"
     client.post(f"{url}/regenerate", json={"message_id": reply, "model": "other"})
     assert client.get(url).json()["model_id"] == "other"
+
+
+def test_pinned_chats_come_first_and_survive_a_backup(client: TestClient) -> None:
+    a, b, c = (client.post("/api/chats", json={"title": t}).json()["id"] for t in "abc")
+
+    def order() -> list[str]:
+        return [x["id"] for x in client.get("/api/chats").json()]
+
+    assert order() == [c, b, a]
+    before = client.get(f"/api/chats/{a}").json()["updated_at"]
+    pinned = client.patch(f"/api/chats/{a}", json={"pinned": True}).json()
+    assert pinned["pinned"] is True and pinned["updated_at"] == before
+    assert order() == [a, c, b]
+    assert client.patch(f"/api/chats/{a}", json={"pinned": None}).json()["pinned"] is True
+
+    backup = client.get("/api/export").json()
+    client.delete(f"/api/chats/{a}")
+    assert client.post("/api/import", json=backup).json()["chats"] == 1
+    assert order() == [a, c, b]
+    client.patch(f"/api/chats/{a}", json={"pinned": False})
+    assert order() == [c, b, a]

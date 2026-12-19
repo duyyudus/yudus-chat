@@ -53,6 +53,7 @@ class ChatPatch(BaseModel):
     # Tools that run without asking in this chat; null clears the list.
     allow_tools: list[str] | None = Field(default=None, max_length=1000)
     active_leaf_id: str | None = None
+    pinned: bool | None = None
 
 
 class SendMessage(BaseModel):
@@ -154,7 +155,7 @@ async def _chat_json(request: Request, store: Store, chat: Chat) -> dict[str, An
 
 @router.get("/chats")
 async def list_chats(request: Request, q: str | None = None) -> list[dict[str, Any]]:
-    """Saved chats, most recently active first. `q` matches titles and message text."""
+    """Saved chats: pinned first, then by last activity. `q` matches titles and message text."""
     return [c.summary() for c in await _chats(request).saved.list(q)]
 
 
@@ -194,7 +195,7 @@ async def update_chat(request: Request, chat_id: str, body: ChatPatch) -> dict[s
         gen = _gens(request).get(chat_id)
         if gen is not None:
             gen.approvals.allowed = set(fields["allow_tools"])
-    for k in ("endpoint_id", "model_id"):
+    for k in ("endpoint_id", "model_id", "pinned"):
         if k in fields and fields[k] is None:
             del fields[k]
     chat = await store.update(chat_id, **fields)

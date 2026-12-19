@@ -107,6 +107,10 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX attachments_chat ON attachments (chat_id);
     """,
+    # Chats kept at the top of the sidebar.
+    """
+    ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+    """,
 ]
 
 

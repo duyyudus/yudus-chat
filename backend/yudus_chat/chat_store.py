@@ -80,6 +80,7 @@ class Chat:
     # Tools that run without asking in this chat ("Always allow in this chat").
     allow_tools: list[str] = field(default_factory=list)
     active_leaf_id: str | None = None
+    pinned: bool = False
     temporary: bool = False
 
     def to_json(self) -> dict[str, Any]:
@@ -93,6 +94,7 @@ class Chat:
             "tools": self.tools,
             "allow_tools": self.allow_tools,
             "active_leaf_id": self.active_leaf_id,
+            "pinned": self.pinned,
             "temporary": self.temporary,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
@@ -103,6 +105,7 @@ class Chat:
             "id": self.id,
             "title": self.title,
             "model_id": self.model_id,
+            "pinned": self.pinned,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
@@ -117,6 +120,7 @@ CHAT_FIELDS = (
     "tools",
     "allow_tools",
     "active_leaf_id",
+    "pinned",
 )
 
 # Chat fields stored as JSON, and their columns.
@@ -208,6 +212,7 @@ def _chat_row(r: aiosqlite.Row) -> Chat:
         tools=_loads(r["tools_json"]),
         allow_tools=_loads(r["allow_tools_json"]) or [],
         active_leaf_id=r["active_leaf_id"],
+        pinned=bool(r["pinned"]),
     )
 
 
@@ -248,7 +253,7 @@ class SqliteChats:
     async def list(self, q: str | None = None) -> list[Chat]:
         q = (q or "").strip()
         if not q:
-            sql, args = "SELECT * FROM chats ORDER BY updated_at DESC", ()
+            sql, args = "SELECT * FROM chats ORDER BY pinned DESC, updated_at DESC", ()
         else:
             match = fts_query(q)
             sql = "SELECT * FROM chats WHERE title LIKE ? ESCAPE '\\'"
@@ -256,7 +261,7 @@ class SqliteChats:
             if match:
                 sql += " OR id IN (SELECT chat_id FROM messages_fts WHERE messages_fts MATCH ?)"
                 args = (*args, match)
-            sql += " ORDER BY updated_at DESC"
+            sql += " ORDER BY pinned DESC, updated_at DESC"
         async with self.db.execute(sql, args) as cur:
             return [_chat_row(r) for r in await cur.fetchall()]
 
@@ -274,8 +279,8 @@ class SqliteChats:
     async def _insert_chat(self, chat: Chat) -> None:
         await self.db.execute(
             "INSERT INTO chats (id, title, endpoint_id, model_id, system_prompt, params_json,"
-            " tools_json, allow_tools_json, active_leaf_id, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " tools_json, allow_tools_json, active_leaf_id, pinned, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 chat.id,
                 chat.title,
@@ -286,6 +291,7 @@ class SqliteChats:
                 _dumps(chat.tools),
                 _dumps(chat.allow_tools or []),
                 chat.active_leaf_id,
+                chat.pinned,
                 chat.created_at,
                 chat.updated_at,
             ),

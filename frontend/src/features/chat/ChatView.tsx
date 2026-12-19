@@ -8,6 +8,7 @@ import {
   DotsIcon,
   DownloadIcon,
   PencilIcon,
+  PinIcon,
   SidebarIcon,
   SlidersIcon,
   TrashIcon,
@@ -21,6 +22,7 @@ import {
   confirmDelete,
   exportMarkdown,
   goNewChat,
+  pinChat,
   renameChat,
   useSettings,
   useTools,
@@ -286,6 +288,14 @@ function HeaderActions({
               }}
             >
               <PencilIcon size={15} /> Rename
+            </MenuItem>
+            <MenuItem
+              onClick={() => {
+                setMenu(false);
+                void pinChat(chat.id, !chat.pinned).catch(() => {});
+              }}
+            >
+              <PinIcon size={15} /> {chat.pinned ? "Unpin" : "Pin"}
             </MenuItem>
             <MenuItem
               onClick={() => {

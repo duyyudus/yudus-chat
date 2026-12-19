@@ -46,6 +46,7 @@ describe("sidebar groups", () => {
       id: d.toISOString(),
       title: "",
       model_id: null,
+      pinned: false,
       created_at: d.toISOString(),
       updated_at: d.toISOString(),
     });
@@ -66,6 +67,8 @@ describe("sidebar groups", () => {
       ["Previous 30 days", 1],
       [expect.stringMatching(/Y$/), 1],
     ]);
+    const old = { ...at(new Date(2020, 1, 1)), pinned: true };
+    expect(groupChats([old, at(now)], now).map((g) => g.label)).toEqual(["Pinned", "Today"]);
   });
 });
 

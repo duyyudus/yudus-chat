@@ -198,6 +198,7 @@ export interface ChatSummary {
   id: string;
   title: string;
   model_id: string | null;
+  pinned: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -265,6 +266,7 @@ export interface ChatMeta {
   /** Tools that run without asking in this chat. */
   allow_tools: string[];
   active_leaf_id: string | null;
+  pinned: boolean;
   temporary: boolean;
   created_at: string;
   updated_at: string;
@@ -286,6 +288,7 @@ export interface ChatPatch {
   /** null clears the list. */
   allow_tools?: string[] | null;
   active_leaf_id?: string;
+  pinned?: boolean;
 }
 
 export type ToolSwitches = Record<string, boolean>;

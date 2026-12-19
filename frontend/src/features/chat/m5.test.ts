@@ -39,6 +39,7 @@ const meta = (over: Partial<ChatFull> = {}): ChatFull => ({
   params: {},
   tools: null,
   allow_tools: [],
+  pinned: false,
   active_leaf_id: null,
   temporary: false,
   created_at: "2026-12-18T10:00:00Z",

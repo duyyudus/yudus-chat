@@ -273,6 +273,7 @@ The frontend renders a reply as a sequence of blocks: reasoning â†’ tool calls â
 Small conveniences (added after M6):
 
 - **Regenerate with another model**: the arrow next to Regenerate. `POST /chats/{id}/regenerate` with `once: true` uses that model for one reply; the chat keeps its own.
+- **Pinned chats**: `chats.pinned` (migration 5), a "Pinned" group at the top of the sidebar, Pin / Unpin in both chat menus; kept in exports.
 
 **Thinking control** (composer "Think: auto/on/off"): sent only where the model supports it, e.g. `chat_template_kwargs: {enable_thinking: false}` for Qwen3-style templates on llama.cpp/vLLM, or `reasoning_effort` for gpt-oss. "auto" sends nothing.
 

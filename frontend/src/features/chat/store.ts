@@ -132,7 +132,10 @@ interface ChatState {
   answerTool: (callId: string, approve: boolean, always?: boolean) => Promise<void>;
   /** System prompt, sampling or title; before the chat exists this edits the draft. */
   update: (
-    patch: Pick<ChatPatch, "title" | "system_prompt" | "params" | "tools" | "allow_tools">,
+    patch: Pick<
+      ChatPatch,
+      "title" | "system_prompt" | "params" | "tools" | "allow_tools" | "pinned"
+    >,
   ) => Promise<void>;
   keep: () => Promise<void>;
   /** Forget the open chat without touching the backend (it was deleted elsewhere). */

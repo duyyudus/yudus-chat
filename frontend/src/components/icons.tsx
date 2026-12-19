@@ -23,6 +23,11 @@ function Icon({ size = 16, strokeWidth = 2, children, ...rest }: IconProps) {
   );
 }
 
+export const PinIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M12 17v5M9 3h6M10 3v6l-4 4v3h12v-3l-4-4V3" />
+  </Icon>
+);
 export const PlusIcon = (p: IconProps) => (
   <Icon {...p}>
     <path d="M12 5v14M5 12h14" />

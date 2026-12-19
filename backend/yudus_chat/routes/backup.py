@@ -241,6 +241,7 @@ async def import_all(request: Request) -> dict[str, Any]:
                 tools=c.get("tools") if isinstance(c.get("tools"), dict) else None,
                 allow_tools=[str(t) for t in c.get("allow_tools") or []],
                 active_leaf_id=c.get("active_leaf_id"),
+                pinned=c.get("pinned") is True,
             )
             messages = [_message(chat_id, m) for m in _list(c, "messages")]
             attachments = []

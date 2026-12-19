@@ -10,6 +10,7 @@ import {
   GearIcon,
   KeyboardIcon,
   PencilIcon,
+  PinIcon,
   PlusIcon,
   SearchIcon,
   SidebarIcon,
@@ -21,6 +22,7 @@ import {
   exportMarkdown,
   goNewChat,
   goToChat,
+  pinChat,
   renameChat,
 } from "@/features/chat/actions";
 import { useChat } from "@/features/chat/store";
@@ -275,14 +277,18 @@ function ChatRow({
   const [name, setName] = useState(chat.title);
   const [err, setErr] = useState(false);
 
+  const showError = () => {
+    setErr(true);
+    setTimeout(() => setErr(false), 2000);
+  };
+
   const save = async () => {
     setRenaming(false);
     if (name.trim() && name.trim() !== chat.title) {
       try {
         await renameChat(chat.id, name);
       } catch {
-        setErr(true);
-        setTimeout(() => setErr(false), 2000);
+        showError();
       }
     }
   };
@@ -359,6 +365,14 @@ function ChatRow({
           }}
         >
           <PencilIcon size={15} /> Rename
+        </MenuItem>
+        <MenuItem
+          onClick={() => {
+            setMenu(false);
+            pinChat(chat.id, !chat.pinned).catch(showError);
+          }}
+        >
+          <PinIcon size={15} /> {chat.pinned ? "Unpin" : "Pin"}
         </MenuItem>
         <MenuItem
           onClick={() => {

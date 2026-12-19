@@ -11,7 +11,7 @@ function startOfDay(d: Date): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 }
 
-/** Today / Yesterday / Previous 7 days / Previous 30 days / Month Year, by last activity. */
+/** Pinned (listed first by the backend), then Today / Yesterday / Previous 7 days / Previous 30 days / Month Year, by last activity. */
 export function groupChats(chats: ChatSummary[], now = new Date()): ChatGroup[] {
   const today = startOfDay(now);
   const groups: ChatGroup[] = [];
@@ -24,7 +24,8 @@ export function groupChats(chats: ChatSummary[], now = new Date()): ChatGroup[] 
     const t = new Date(chat.updated_at);
     const day = startOfDay(t);
     let label: string;
-    if (day >= today) label = "Today";
+    if (chat.pinned) label = "Pinned";
+    else if (day >= today) label = "Today";
     else if (day >= today - DAY) label = "Yesterday";
     else if (day >= today - 7 * DAY) label = "Previous 7 days";
     else if (day >= today - 30 * DAY) label = "Previous 30 days";

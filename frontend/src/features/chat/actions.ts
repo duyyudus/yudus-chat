@@ -13,7 +13,7 @@ import {
   updateChat,
 } from "@/lib/api";
 import { saveText } from "@/lib/desktop";
-import { chatsKey, queryClient } from "@/lib/queryClient";
+import { chatsKey, queryClient, refreshChatList } from "@/lib/queryClient";
 import { pathTo } from "./tree";
 import { fromServer, useChat, type Msg } from "./store";
 
@@ -116,6 +116,13 @@ export async function renameChat(chatId: string, title: string) {
   queryClient.setQueriesData<ChatSummary[]>({ queryKey: chatsKey }, (list) =>
     list?.map((c) => (c.id === chatId ? { ...c, title: updated.title } : c)),
   );
+}
+
+export async function pinChat(chatId: string, pinned: boolean) {
+  const store = useChat.getState();
+  if (store.chat?.id === chatId) await store.update({ pinned });
+  else await updateChat(chatId, { pinned });
+  await refreshChatList();
 }
 
 export function chatToMarkdown(title: string, path: Msg[]): string {
