@@ -69,8 +69,9 @@ uv run ruff check . && uv run ruff format --check . && uv run pytest
 cd frontend && npm run lint && npm run format:check && npm run typecheck && npm test
 ```
 
-One more, left out of the normal run. Worth doing before a release:
+Two more, left out of the normal run. Worth doing before a release:
 
 ```sh
+uv run --group e2e pytest -m e2e   # the built frontend in a real browser (Edge; E2E_BROWSER=chrome)
 uv run pytest -m live              # web search against the real engines
 ```

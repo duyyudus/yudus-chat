@@ -473,7 +473,7 @@ M6 is done (2026-12-18). What it delivered:
 - **Search**: mock `DDGS` for the tier logic; one opt-in live test (`-m live`) to notice when engines break.
 - **Manual matrix** before each release: llama.cpp, LM Studio and Ollama, each with one tool-capable model (Qwen3, Gemma 3, gpt-oss) and one vision model.
 - **run_python**: timeout, output cap, env stripping, approval required. **MCP**: a tiny stdio test server in `tests/` checks list/call/error paths and restart.
-- Frontend: Vitest for the stream parser and stores; a Playwright smoke test (send a message to the fake server, see the tool card and reply).
+- Frontend: Vitest for the stream parser and stores. End to end: `tests/test_e2e.py` (`-m e2e`, Playwright with the installed Edge) sends a message to a fake model server and checks the search card, the cited reply, the title and a reload.
 
 ---
 
