@@ -19,6 +19,8 @@ from typing import Any
 
 import aiosqlite
 
+from .db_backups import Backups
+
 TEMP_IDLE_SECONDS = 2 * 60 * 60
 
 
@@ -237,8 +239,9 @@ def _like(q: str) -> str:
 
 
 class SqliteChats:
-    def __init__(self, db: aiosqlite.Connection) -> None:
+    def __init__(self, db: aiosqlite.Connection, backups: Backups | None = None) -> None:
         self.db = db
+        self.backups = backups  # copies of the database: deleted chats go from them too
         # One connection is shared by every request: keep each write's statements together.
         self.lock = asyncio.Lock()
 
@@ -457,6 +460,8 @@ class SqliteChats:
             except BaseException:
                 await self.db.rollback()
                 raise
+        if found and self.backups:
+            await self.backups.forget(found)
         return found
 
     async def delete_all(self) -> int:
@@ -472,6 +477,8 @@ class SqliteChats:
             except BaseException:
                 await self.db.rollback()
                 raise
+        if self.backups:
+            await self.backups.forget(None)
         return row[0] if row else 0
 
 
@@ -579,8 +586,13 @@ class MemoryChats:
 class Chats:
     """Both stores behind one lookup: temporary chats first, then saved ones."""
 
-    def __init__(self, db: aiosqlite.Connection, idle_seconds: float = TEMP_IDLE_SECONDS) -> None:
-        self.saved = SqliteChats(db)
+    def __init__(
+        self,
+        db: aiosqlite.Connection,
+        idle_seconds: float = TEMP_IDLE_SECONDS,
+        backups: Backups | None = None,
+    ) -> None:
+        self.saved = SqliteChats(db, backups)
         self.temp = MemoryChats(idle_seconds)
 
     async def find(self, chat_id: str) -> tuple[SqliteChats | MemoryChats, Chat] | None:

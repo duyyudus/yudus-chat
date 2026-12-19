@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import aiosqlite
+
+from . import db_backups
 
 DB_FILENAME = "yudus-chat.sqlite3"
 
@@ -116,6 +119,10 @@ async def connect(data_dir: Path | None) -> aiosqlite.Connection:
     await db.execute("PRAGMA secure_delete = ON")
     if data_dir is not None:
         await db.execute("PRAGMA journal_mode = WAL")
+        async with db.execute("PRAGMA user_version") as cur:
+            row = await cur.fetchone()
+        if row and 0 < row[0] < len(MIGRATIONS):
+            await asyncio.to_thread(db_backups.before_upgrade, data_dir / DB_FILENAME, row[0])
     await migrate(db)
     return db
 

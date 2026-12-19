@@ -23,6 +23,7 @@ from platformdirs import user_data_dir
 
 from . import __version__, db, mcp_store, settings_store
 from .chat_store import Chats
+from .db_backups import Backups
 from .generation import Generations
 from .guard import AccessGuard, is_loopback
 from .routes import backup, chats, endpoints, mcp, settings, tools
@@ -52,7 +53,10 @@ def create_app(
         # No default timeout: each call sets its own (model listing vs. long generations).
         app.state.http = httpx.AsyncClient(timeout=None, follow_redirects=True)
         app.state.models = endpoints.ModelCache()
-        app.state.chats = Chats(app.state.db)
+        backups = Backups(data_dir / db.DB_FILENAME) if data_dir is not None else None
+        app.state.chats = Chats(app.state.db, backups=backups)
+        if backups:
+            backups.start()
         app.state.generations = Generations()
         app.state.tools = default_registry()
         app.state.mcp = McpManager(app.state.tools)
@@ -65,6 +69,8 @@ def create_app(
             yield
         finally:
             await app.state.generations.stop_all()
+            if backups:
+                await backups.close()
             await app.state.mcp.close()
             await app.state.http.aclose()
             await close_client()
