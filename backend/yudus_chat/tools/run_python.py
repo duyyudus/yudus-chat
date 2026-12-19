@@ -8,7 +8,8 @@ it on in Settings, and it asks before every run by default. What it does limit:
 - it works in the chat's folder (chat_files.py), where its files stay for later runs, or for a
   temporary chat in a temporary one; its home and temp folders are always temporary;
 - a minimal environment: none of the app's environment variables (API keys…) are passed on;
-- a timeout (default 30 s) and an output cap (20k characters per stream).
+- a time limit (default 30 min: long runs are normal, and the user can stop one)
+  and an output cap (20k characters per stream).
 
 The snippet's last expression is printed like the REPL does (`2 + 2` → `4`).
 
@@ -39,7 +40,7 @@ from .registry import Tool, ToolContext, ToolResult
 
 ENV_DIRNAME = "python-env"
 OUTPUT_CAP = 20_000
-DEFAULT_TIMEOUT = 30
+DEFAULT_TIMEOUT = 1800
 MAX_IMAGES = 8
 MAX_IMAGE_BYTES = 3_000_000
 DEFAULT_SETTINGS: dict[str, Any] = {"timeout": DEFAULT_TIMEOUT, "packages": ""}
@@ -427,9 +428,10 @@ def _run_snippet(
             write_upload(workdir / UPLOADS, name, mime, data)
         before = image_files(workdir)
         code_path.write_text(code, encoding="utf-8")
+        # -u: what it printed before being stopped isn't lost in a buffer.
         proc = subprocess.Popen(
             [
-                *(str(python), "-I", "-X", "utf8", "-c", RUNNER),
+                *(str(python), "-I", "-u", "-X", "utf8", "-c", RUNNER),
                 *(str(code_path), str(result_path), str(figures)),
             ],
             stdin=subprocess.DEVNULL,
@@ -654,8 +656,8 @@ TOOL = Tool(
         "pip": "packages",
         "install": "packages",
     },
-    # The run has its own time limit; this also covers creating the venv on first use.
-    timeout=600,
+    # The run, installing packages and creating the venv have limits of their own.
+    timeout=None,
     needs_approval=True,
     default_available=False,
 )

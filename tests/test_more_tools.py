@@ -215,8 +215,9 @@ async def test_python_errors_show_the_snippet_only() -> None:
 
 async def test_python_timeout_and_output_cap() -> None:
     started = time.monotonic()
-    r = await run_snippet("while True: pass", timeout=1)
+    r = await run_snippet("print('step 1')\nwhile True: pass", timeout=1)
     assert not r.ok and r.meta["timed_out"] and "time limit" in r.text
+    assert r.meta["stdout"] == "step 1"
     assert time.monotonic() - started < 10
     r = await run_snippet("print('x' * 50_000)")
     assert len(r.meta["stdout"]) == rp.OUTPUT_CAP and "[stdout cut off]" in r.text

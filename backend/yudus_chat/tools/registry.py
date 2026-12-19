@@ -62,7 +62,7 @@ class Tool:
     run: Callable[[dict[str, Any], ToolContext], Awaitable[ToolResult]]
     # alias (lowercase) → parameter name
     aliases: dict[str, str] = field(default_factory=dict)
-    timeout: float = 30.0
+    timeout: float | None = 30.0  # seconds; None: the tool has limits of its own
     # Ask the user before each run (unless the chat allows it). Settings can override this.
     needs_approval: bool = False
     # On in a chat unless the chat turns it off.
@@ -312,7 +312,7 @@ class CallRunner:
                 )
         except TimeoutError:
             result = ToolResult(
-                f"Error: {name} timed out after {tool.timeout:.0f}s.",
+                f"Error: {name} timed out after {tool.timeout or 0:.0f}s.",
                 summary="Timed out",
                 ok=False,
             )

@@ -21,7 +21,7 @@ class SearchSettings(BaseModel):
 
 
 class PythonSettings(BaseModel):
-    timeout: int = Field(default=30, ge=1, le=600)
+    timeout: int = Field(default=1800, ge=1, le=86_400)
     packages: str = Field(default="", max_length=2000)
 
 

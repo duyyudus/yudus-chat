@@ -29,7 +29,8 @@ from .run_python import MAX_IMAGE_BYTES, MAX_IMAGES
 log = logging.getLogger(__name__)
 
 CONNECT_TIMEOUT = 60.0  # seconds; `npx` may download the server on first start
-CALL_TIMEOUT = 120.0
+# Only for servers that hang: a call may well take minutes, and the user can stop it.
+CALL_TIMEOUT = 1800.0
 STOP_TIMEOUT = 5.0
 MAX_NAME = 64  # OpenAI's limit on function names
 
@@ -241,10 +242,15 @@ class McpManager:
 
     def _transport(self, s: McpServer, stack: AsyncExitStack, errlog: Any) -> Any:
         if s.transport == "http":
+            import httpx2
             from mcp.client.streamable_http import streamable_http_client
             from mcp.shared._httpx_utils import create_mcp_http_client
 
-            http = create_mcp_http_client(headers=s.headers or None)
+            http = create_mcp_http_client(
+                headers=s.headers or None,
+                # The SDK's own read limit (5 min) would end a long call.
+                timeout=httpx2.Timeout(30.0, read=CALL_TIMEOUT),
+            )
             stack.push_async_callback(http.aclose)
             return streamable_http_client(s.url or "", http_client=http)
         from mcp.client.stdio import StdioServerParameters, stdio_client

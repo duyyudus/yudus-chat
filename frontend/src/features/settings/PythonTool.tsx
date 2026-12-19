@@ -77,7 +77,7 @@ export function PythonToolOptions({
             label="Time limit (seconds)"
             value={settings.run_python.timeout}
             min={1}
-            max={600}
+            max={86400}
             onCommit={(v) => save({ run_python: { ...settings.run_python, timeout: v } })}
           />
         </label>

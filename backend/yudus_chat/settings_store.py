@@ -30,7 +30,7 @@ DEFAULTS: dict[str, Any] = {
     # (run_python asks; web_search and fetch_page don't).
     "tool_approval": {},
     # run_python: time limit in seconds, and packages for its venv (space-separated).
-    "run_python": {"timeout": 30, "packages": ""},
+    "run_python": {"timeout": 1800, "packages": ""},
     # Seconds to wait for a model's first token (it may be loading, or reading a long prompt),
     # and then between chunks of its reply before giving up.
     "timeouts": {"first_token": 600, "between_tokens": 180},

@@ -208,7 +208,7 @@ Plain OpenAI function definitions in a registry (`tools/registry.py`). Results a
 
 ### run_python
 - **Not a sandbox:** it runs with the user's rights, so it is off by default and asks before every run.
-- Its own venv (`<data dir>/python-env`, made on first use), none of the app's environment, 30 s (setting) and 20,000 characters per output stream. The last expression is printed, as in the REPL. Stop kills the process tree.
+- Its own venv (`<data dir>/python-env`, made on first use), none of the app's environment, a time limit of 30 min (setting, up to a day) and 20,000 characters per output stream. The last expression is printed, as in the REPL. Stop kills the process tree. The limit is only there for code that hangs; after it, the model still gets what was printed.
 - It works in the chat's folder, so files stay for later runs and attachments are in `uploads/`. One run at a time per chat. Its home and temp folders are new each time and deleted. In a temporary chat the working folder is too, with the attachments copied in.
 - **Images:** matplotlib figures, and image files the snippet writes or changes in its folder, are kept with the call (`meta.images`, at most 8 of 3 MB) and shown below its card. `plt.show()` is replaced, since there is no window to show; figures never shown are picked up at the end. The model is told their names but doesn't see them.
 - **Packages:** the standard library, plus what the model names in `packages`: installed into the venv before the code runs, under the same approval (the card lists them), and kept for all chats. The venv has no pip when uv made it, so code can't install by itself. Settings installs extras too. It also shows the venv's folder, and Reset deletes the venv and makes it again with just the packages listed there.
@@ -216,7 +216,7 @@ Plain OpenAI function definitions in a registry (`tools/registry.py`). Results a
 
 ### MCP
 - stdio and streamable HTTP servers, each connected once and kept running. Config can be pasted as `{"mcpServers": {…}}`. One switch for all (off by default), one per server.
-- Tools are `server__tool`, each with a policy: ask (default), auto or off. Text goes to the model, images below the card (same limits as `run_python`).
+- Tools are `server__tool`, each with a policy: ask (default), auto or off. Text goes to the model, images below the card (same limits as `run_python`). A call may take 30 min.
 - Saved env and header values are shown as `********`.
 - Only tools: no resources, prompts or sampling.
 

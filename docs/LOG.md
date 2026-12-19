@@ -4,6 +4,11 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-19: long tool runs
+
+- `run_python`'s default limit is 30 min instead of 30 s, and can be set up to a day (was 10 min). MCP calls get 30 min instead of 2. Long work is normal; the limits are for code and servers that hang, and Stop ends a run at any time.
+- What a snippet printed before it was stopped at the limit now reaches the model; it was lost in Python's buffer.
+
 ## 2026-12-19: packages from a chat
 
 - `run_python` takes `packages`, installed before the code runs. The card lists them, and one Run covers both. With "Always allow" or asking turned off, they install without asking, like the code.
