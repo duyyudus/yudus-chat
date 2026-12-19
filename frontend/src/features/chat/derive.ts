@@ -43,9 +43,16 @@ export function contextNotes(m: Msg, size: number | null | undefined): string[] 
 const WAIT_LABEL_AFTER = 3;
 const WAIT_HINT_AFTER = 20;
 
-export function waitLabel(seconds: number): { label: string | null; hint: boolean } {
+/** `progress`: how much of the prompt has been read (0 to 1), from servers that report it. */
+export function waitLabel(
+  seconds: number,
+  progress?: number,
+): { label: string | null; hint: boolean } {
   if (seconds < WAIT_LABEL_AFTER) return { label: null, hint: false };
   const m = Math.floor(seconds / 60);
   const time = m ? `${m}m ${String(seconds % 60).padStart(2, "0")}s` : `${seconds}s`;
+  if (progress !== undefined) {
+    return { label: `Reading the prompt · ${Math.floor(progress * 100)}% · ${time}`, hint: false };
+  }
   return { label: `Waiting for the model · ${time}`, hint: seconds >= WAIT_HINT_AFTER };
 }

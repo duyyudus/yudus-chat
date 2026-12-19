@@ -67,6 +67,18 @@ async def test_no_first_token_in_time() -> None:
         await collect(client, first_token_timeout=0.3, idle_timeout=5.0)
 
 
+async def test_prompt_progress_counts_as_a_sign_of_life() -> None:
+    def progress(n: int) -> bytes:
+        p = {"total": 3, "cache": 0, "processed": n}
+        return f"data: {json.dumps({'choices': [], 'prompt_progress': p})}\n\n".encode()
+
+    client = server(progress(1), 0.3, progress(2), 0.3, progress(3), 0.3, chunk("Hi"))
+    events = await collect(client, first_token_timeout=0.5, idle_timeout=0.5)
+    assert texts(events) == "Hi"
+    with pytest.raises(UpstreamError, match="sent nothing"):
+        await collect(server(progress(1), 1.0, chunk("x")), first_token_timeout=0.3)
+
+
 async def test_server_stalls_mid_reply() -> None:
     client = server(chunk("Hi"), 0.05, chunk(" there"), 1.0, chunk("!"))
     events: list[tuple[str, dict]] = []

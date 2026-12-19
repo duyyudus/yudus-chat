@@ -320,14 +320,14 @@ function ContinueLink() {
 }
 
 /** The dots before the first token (and between tool rounds), with the time waited so far. */
-function WaitingForModel() {
+function WaitingForModel({ progress }: { progress?: number }) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     const started = Date.now();
     const id = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
     return () => clearInterval(id);
   }, []);
-  const { label, hint } = waitLabel(seconds);
+  const { label, hint } = waitLabel(seconds, progress);
   return (
     <div className="flex flex-col gap-1 py-2" aria-label="Waiting for the model">
       <div className="flex items-center gap-1">
@@ -336,6 +336,14 @@ function WaitingForModel() {
         <span className="typing-dot [animation-delay:300ms]" />
         {label && <span className="ml-2 text-xs text-text-faint tabular-nums">{label}</span>}
       </div>
+      {label && progress !== undefined && (
+        <div className="mt-1 h-1 w-[220px] overflow-hidden rounded-full bg-surface-2">
+          <div
+            className="h-full rounded-full bg-accent transition-[width]"
+            style={{ width: `${progress * 100}%` }}
+          />
+        </div>
+      )}
       {hint && (
         <p className="text-xs text-text-faint">
           Local servers can take a while to load a model or read a long prompt. Stop gives up.
@@ -389,7 +397,7 @@ export function AssistantReply({
           live={streaming}
         />
       )}
-      {waiting && <WaitingForModel />}
+      {waiting && <WaitingForModel progress={message.promptProgress} />}
       {message.content && (
         <div className="reply">
           <Markdown streaming={streaming} sources={sources}>

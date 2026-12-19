@@ -87,6 +87,8 @@ export interface Msg {
   usage?: Usage;
   /** Older tool results left out of the request to fit the context. */
   contextTrimmed?: number;
+  /** While waiting: how much of the prompt the server has read (0 to 1), if it says. */
+  promptProgress?: number;
   /** When reasoning started streaming (client clock), and how long it took once it ended. */
   thinkStartedAt?: number;
   thinkMs?: number;
@@ -395,6 +397,7 @@ export const useChat = create<ChatState>()((set, get) => {
                 reasoning: "",
                 rounds: [],
                 status: "streaming",
+                promptProgress: undefined,
                 thinkStartedAt: undefined,
                 thinkMs: undefined,
               }));
@@ -449,6 +452,7 @@ export const useChat = create<ChatState>()((set, get) => {
                   rounds,
                   content: "",
                   reasoning: "",
+                  promptProgress: undefined,
                   thinkStartedAt: undefined,
                   thinkMs: undefined,
                 };
@@ -498,6 +502,11 @@ export const useChat = create<ChatState>()((set, get) => {
             });
             // The title (if any) may still follow; the reply itself is over.
             if (controller === ctrl) set({ streaming: false });
+            break;
+          case "prompt_progress":
+            if (replyId) {
+              patchMsg(chatId, replyId, () => ({ promptProgress: ev.processed / ev.total }));
+            }
             break;
           case "context_trimmed":
             if (replyId) patchMsg(chatId, replyId, () => ({ contextTrimmed: ev.count }));

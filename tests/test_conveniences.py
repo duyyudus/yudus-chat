@@ -8,7 +8,10 @@ import pytest
 import respx
 from fastapi.testclient import TestClient
 
+from yudus_chat.generation import build_body
+from yudus_chat.llm.client import prompt_progress
 from yudus_chat.main import create_app
+from yudus_chat.settings_store import DEFAULTS
 
 LLM = "http://llm.test"
 
@@ -70,6 +73,38 @@ def events(text: str) -> list[tuple[str, dict]]:
     return out
 
 
+def test_prompt_progress_leaves_out_the_cached_part() -> None:
+    def read(**p: object) -> dict | None:
+        return prompt_progress({"prompt_progress": p})
+
+    assert read(total=1000, cache=200, processed=600) == {"processed": 400, "total": 800}
+    assert read(total=100, processed=100) == {"processed": 100, "total": 100}
+    assert read(total=100, cache=100, processed=100) is None  # all of it was cached
+    assert read(total="x") is None
+    assert prompt_progress({}) is None
+
+
+@respx.mock
+def test_llamacpp_is_asked_for_progress(client: TestClient) -> None:
+    server = Server("llamacpp")
+    chat = start(client, server)
+    r = client.post(f"/api/chats/{chat['id']}/messages", json={"content": "x"})
+    assert server.requests[0]["return_progress"] is True
+    got = events(r.text)
+    assert ("prompt_progress", {"processed": 400, "total": 800}) in got
+    assert ("content_delta", {"text": "Hi"}) in got
+
+
+@respx.mock
+def test_progress_is_dropped_for_a_server_that_refuses_it(client: TestClient) -> None:
+    server = Server("llamacpp")
+    server.refuse = "return_progress"
+    chat = start(client, server)
+    r = client.post(f"/api/chats/{chat['id']}/messages", json={"content": "x"})
+    assert ("content_delta", {"text": "Hi"}) in events(r.text)
+    assert ["return_progress" in q for q in server.requests] == [True, False]
+
+
 @respx.mock
 def test_other_servers_get_their_own_fields(client: TestClient) -> None:
     # The thinking switch depends on the server software, so a request has to know it.
@@ -78,3 +113,11 @@ def test_other_servers_get_their_own_fields(client: TestClient) -> None:
     client.post(f"/api/chats/{chat['id']}/messages", json={"content": "x"})
     assert server.requests[0]["reasoning_effort"] == "none"
     assert "return_progress" not in server.requests[0]
+
+
+def test_extra_body_can_turn_progress_off() -> None:
+    from yudus_chat.chat_store import Chat
+
+    chat = Chat(id="c", title="", created_at="", updated_at="")
+    info = {"kind": "llamacpp", "override": {"params": {"extra_body": {"return_progress": False}}}}
+    assert build_body(chat, DEFAULTS, "m", [], model_info=info)["return_progress"] is False

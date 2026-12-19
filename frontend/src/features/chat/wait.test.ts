@@ -7,6 +7,11 @@ describe("waitLabel", () => {
     expect(waitLabel(2)).toEqual({ label: null, hint: false });
   });
 
+  it("shows how much of the prompt was read, when the server says", () => {
+    expect(waitLabel(1, 0.5).label).toBeNull();
+    expect(waitLabel(25, 0.456)).toEqual({ label: "Reading the prompt · 45% · 25s", hint: false });
+  });
+
   it("shows the time waited, then the hint", () => {
     expect(waitLabel(3)).toEqual({ label: "Waiting for the model · 3s", hint: false });
     expect(waitLabel(20).hint).toBe(true);

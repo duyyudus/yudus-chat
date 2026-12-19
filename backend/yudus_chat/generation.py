@@ -237,6 +237,8 @@ def build_body(
         ),
     }
     body.update(effective_params(settings["params"], chat.params, override))
+    if info.get("kind") == "llamacpp":
+        body["return_progress"] = True  # how far it is with reading the prompt
     extra = override.get("extra_body")
     if isinstance(extra, dict):
         body.update({k: v for k, v in extra.items() if k not in PROTECTED_KEYS})
@@ -458,10 +460,11 @@ async def run_reply(
             state=state,
             max_rounds=int(settings.get("max_tool_rounds") or DEFAULT_MAX_ROUNDS),
             text_tools=text_tools,
-            # A server that rejects the thinking switch gets the request again without it.
-            retry_without=list(
-                think_fields(chat.params.get("think"), model, (model_info or {}).get("kind"))
-            ),
+            # A server that rejects these optional fields gets the request again without them.
+            retry_without=[
+                *think_fields(chat.params.get("think"), model, (model_info or {}).get("kind")),
+                "return_progress",
+            ],
             approvals=gen.approvals,
             timeouts=settings.get("timeouts"),
         )

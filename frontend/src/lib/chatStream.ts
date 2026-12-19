@@ -50,6 +50,8 @@ export type ChatEvent =
   | { type: "done"; finish_reason: string; think_ms?: number | null }
   | { type: "error"; message: string }
   | { type: "context_trimmed"; count: number }
+  /** llama.cpp: prompt tokens read so far, of those not already cached. */
+  | { type: "prompt_progress"; processed: number; total: number }
   | { type: "title"; chat_id: string; title: string };
 
 const KNOWN = new Set([
@@ -64,6 +66,7 @@ const KNOWN = new Set([
   "done",
   "error",
   "context_trimmed",
+  "prompt_progress",
   "title",
 ]);
 

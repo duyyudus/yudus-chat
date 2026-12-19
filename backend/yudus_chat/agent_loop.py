@@ -325,6 +325,9 @@ async def run_loop(
                 text_tools=text_tools and bool(tools),
                 **stream_timeouts(timeouts),
             ):
+                if event == "prompt_progress":
+                    await emit(event, data)
+                    continue
                 if not streamed and trimmed > state.context_trimmed:
                     # The shorter request went through: say what was left out.
                     state.context_trimmed = trimmed

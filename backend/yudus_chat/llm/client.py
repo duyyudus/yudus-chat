@@ -128,6 +128,17 @@ def parse_text_tool_calls(text: str) -> list[dict[str, Any]]:
     return calls
 
 
+def prompt_progress(chunk: dict[str, Any]) -> dict[str, int] | None:
+    """llama.cpp (`return_progress`): how many of the prompt's uncached tokens it has read."""
+    p = chunk.get("prompt_progress")
+    if not isinstance(p, dict):
+        return None
+    total, processed, cache = p.get("total"), p.get("processed"), p.get("cache") or 0
+    if not all(isinstance(v, int) for v in (total, processed, cache)) or total <= cache:
+        return None
+    return {"processed": min(max(processed - cache, 0), total - cache), "total": total - cache}
+
+
 class _Turn:
     """Accumulates one streamed completion into events."""
 
@@ -155,6 +166,8 @@ class _Turn:
         if isinstance(chunk.get("timings"), dict):
             self.timings = chunk["timings"]
         events: list[Event] = []
+        if self.first_token is None and (progress := prompt_progress(chunk)):
+            events.append(("prompt_progress", progress))
         for choice in chunk.get("choices") or []:
             delta = choice.get("delta") or choice.get("message") or {}
             reasoning = delta.get("reasoning_content") or delta.get("reasoning")
@@ -294,8 +307,9 @@ async def stream_chat(
 
     Tool calls come as one `tool_calls` event, complete, just before `usage` and `done`.
     `text_tools` also reads calls the model wrote as `<tool_call>` text.
-    The reply fails if no token arrives within `first_token_timeout` seconds of the request,
-    or if the server then sends nothing for `idle_timeout` seconds.
+    The reply fails if no token arrives within `first_token_timeout` seconds of the request
+    (or of the last `prompt_progress`, from servers that report it), or if the server then
+    sends nothing for `idle_timeout` seconds.
     """
     body = {**body, "stream": True, "stream_options": {"include_usage": True}}
     url = f"{api_base(ep.base_url)}/chat/completions"
@@ -352,6 +366,9 @@ async def stream_chat(
                     except ValueError:
                         continue
                     for ev in turn.chunk(chunk):
+                        if ev[0] == "prompt_progress":
+                            # It is reading the prompt, not stuck.
+                            first_deadline = loop.time() + first_token_timeout
                         yield ev
     except httpx.ReadTimeout as exc:
         first = turn.first_token is None
