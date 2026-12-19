@@ -4,6 +4,14 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-19: a folder per chat
+
+- Attached files, tools' images and `run_python`'s files are in `<data dir>/chats/<chat id>`, not in the database. Existing ones are moved at the first start, after the usual copy of the database before an upgrade.
+- `run_python` works in that folder: later runs find earlier files, and it can open attachments.
+- The daily database copies no longer contain attached files, so they don't protect them. Export does.
+
+The database file doesn't shrink after the move; the space is used again.
+
 ## 2026-12-19: charts in replies
 
 - matplotlib figures and image files from `run_python` show below its card, also when the card is closed. Click to enlarge or save. Images from MCP tools show the same way.

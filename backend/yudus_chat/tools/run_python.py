@@ -5,14 +5,15 @@ it on in Settings, and it asks before every run by default. What it does limit:
 
 - its own venv in the data dir (created on first use), so packages the user adds can't break
   the app, and the app's own packages aren't importable;
-- a fresh temporary working directory per run, deleted afterwards;
+- it works in the chat's folder (chat_files.py), where its files stay for later runs, or for a
+  temporary chat in a temporary one; its home and temp folders are always temporary;
 - a minimal environment: none of the app's environment variables (API keys…) are passed on;
 - a timeout (default 30 s) and an output cap (20k characters per stream).
 
 The snippet's last expression is printed like the REPL does (`2 + 2` → `4`).
 
 Images go to the tool card, not to the model: matplotlib figures (shown, or still open at the
-end) and image files the snippet leaves in its working directory.
+end) and image files the snippet writes in its working directory.
 """
 
 from __future__ import annotations
@@ -31,7 +32,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from weakref import WeakValueDictionary
 
+from ..chat_files import IMAGE_TYPES, TOOL_IMAGES, UPLOADS, write_upload
 from .registry import Tool, ToolContext, ToolResult
 
 ENV_DIRNAME = "python-env"
@@ -39,16 +42,6 @@ OUTPUT_CAP = 20_000
 DEFAULT_TIMEOUT = 30
 MAX_IMAGES = 8
 MAX_IMAGE_BYTES = 3_000_000
-IMAGE_TYPES = {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".gif": "image/gif",
-    ".webp": "image/webp",
-    ".svg": "image/svg+xml",
-}
-# matplotlib figures are saved here, in the working directory.
-FIGURES_DIRNAME = ".figures"
 DEFAULT_SETTINGS: dict[str, Any] = {"timeout": DEFAULT_TIMEOUT, "packages": ""}
 
 # Runs the snippet: prints the last expression's value to a separate file, and shows tracebacks
@@ -128,6 +121,8 @@ except BaseException as e:
 """
 
 _env_lock = asyncio.Lock()
+# One run at a time in a chat's folder, so each card shows its own images.
+_folder_locks: WeakValueDictionary[Path, asyncio.Lock] = WeakValueDictionary()
 # Snippets running now; the venv is not reset under them.
 _active = 0
 # Windows: don't flash a console window for each process.
@@ -299,9 +294,9 @@ async def env_status(data_dir: Path | None) -> dict[str, Any]:
 # --- running a snippet -----------------------------------------------------------------
 
 
-def minimal_env(workdir: str, python: Path) -> dict[str, str]:
+def minimal_env(home: str, python: Path) -> dict[str, str]:
     """Only what Python needs to start; nothing from the app's own environment."""
-    env = {"PYTHONIOENCODING": "utf-8", "TMPDIR": workdir, "TEMP": workdir, "TMP": workdir}
+    env = {"PYTHONIOENCODING": "utf-8", "TMPDIR": home, "TEMP": home, "TMP": home}
     env["MPLBACKEND"] = "Agg"  # no windows
     venv = python.parent.parent
     if (venv / "pyvenv.cfg").exists():
@@ -314,9 +309,9 @@ def minimal_env(workdir: str, python: Path) -> dict[str, str]:
             SYSTEMROOT=root,
             WINDIR=root,
             PATH=os.pathsep.join([bin_dir, rf"{root}\System32", root]),
-            USERPROFILE=workdir,
-            HOMEDRIVE=workdir[:2],
-            HOMEPATH=workdir[2:],
+            USERPROFILE=home,
+            HOMEDRIVE=home[:2],
+            HOMEPATH=home[2:],
             # numpy and others look at these.
             NUMBER_OF_PROCESSORS=os.environ.get("NUMBER_OF_PROCESSORS", "1"),
             PROCESSOR_ARCHITECTURE=os.environ.get("PROCESSOR_ARCHITECTURE", "AMD64"),
@@ -324,7 +319,7 @@ def minimal_env(workdir: str, python: Path) -> dict[str, str]:
     else:
         env.update(
             PATH=os.pathsep.join([bin_dir, "/usr/local/bin", "/usr/bin", "/bin"]),
-            HOME=workdir,
+            HOME=home,
             LANG="C.UTF-8",
         )
     return env
@@ -343,24 +338,26 @@ class RunOutput:
     images_left_out: int  # too many or too large
 
 
-def collect_images(workdir: Path) -> tuple[list[dict[str, str]], int]:
-    """Image files in the working directory, oldest first, and how many were left out."""
-    found: list[tuple[int, Path]] = []
-    for root, dirs, files in os.walk(workdir):
-        # The working directory is also the home folder: skip what libraries keep there.
-        dirs[:] = [
-            d
-            for d in dirs
-            if d == FIGURES_DIRNAME or not (d.startswith((".", "_")) or d in ("AppData", "Library"))
-        ]
+def image_files(folder: Path) -> dict[Path, tuple[int, int]]:
+    """The image files in a folder, with their modification time and size."""
+    found: dict[Path, tuple[int, int]] = {}
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if not d.startswith((".", "_"))]  # caches
+        if Path(root) == folder:
+            dirs[:] = [d for d in dirs if d not in (UPLOADS, TOOL_IMAGES)]
         for name in files:
             path = Path(root, name)
             if path.suffix.lower() in IMAGE_TYPES and path.is_file() and not path.is_symlink():
-                found.append((path.stat().st_mtime_ns, path))
+                stat = path.stat()
+                found[path] = (stat.st_mtime_ns, stat.st_size)
+    return found
+
+
+def read_images(found: dict[Path, tuple[int, int]]) -> tuple[list[dict[str, str]], int]:
+    """Those files for the tool card, oldest first, and how many were left out."""
     images: list[dict[str, str]] = []
     left_out = 0
-    for _, path in sorted(found):
-        size = path.stat().st_size
+    for path, (_, size) in sorted(found.items(), key=lambda x: (x[1][0], x[0])):
         if not size:
             continue
         if len(images) >= MAX_IMAGES or size > MAX_IMAGE_BYTES:
@@ -398,22 +395,30 @@ def _run_snippet(
     timeout: float,
     cap: int,
     started: list[subprocess.Popen[bytes]],
+    folder: Path | None,
+    uploads: list[tuple[str, str, bytes]],
 ) -> RunOutput:
-    workdir = tempfile.mkdtemp(prefix="yudus-py-")
+    home = tempfile.mkdtemp(prefix="yudus-py-")
     try:
-        code_path = Path(workdir, "snippet.py")
-        result_path = Path(workdir, ".result")
+        code_path = Path(home, "snippet.py")
+        result_path = Path(home, ".result")
+        figures = Path(home, "figures")
+        workdir = folder or Path(home, "work")
+        workdir.mkdir(parents=True, exist_ok=True)
+        for name, mime, data in uploads:
+            write_upload(workdir / UPLOADS, name, mime, data)
+        before = image_files(workdir)
         code_path.write_text(code, encoding="utf-8")
         proc = subprocess.Popen(
             [
                 *(str(python), "-I", "-X", "utf8", "-c", RUNNER),
-                *(str(code_path), str(result_path), str(Path(workdir, FIGURES_DIRNAME))),
+                *(str(code_path), str(result_path), str(figures)),
             ],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             cwd=workdir,
-            env=minimal_env(workdir, python),
+            env=minimal_env(home, python),
             creationflags=_NO_WINDOW,
             start_new_session=sys.platform != "win32",
         )
@@ -467,7 +472,8 @@ def _run_snippet(
         left_out = 0
         if not timed_out:  # else a file may be half written
             with contextlib.suppress(OSError):
-                images, left_out = collect_images(Path(workdir))
+                new = {p: s for p, s in image_files(workdir).items() if before.get(p) != s}
+                images, left_out = read_images({**new, **image_files(figures)})
         return RunOutput(
             stdout,
             stderr,
@@ -480,16 +486,26 @@ def _run_snippet(
             left_out,
         )
     finally:
-        shutil.rmtree(workdir, ignore_errors=True)
+        shutil.rmtree(home, ignore_errors=True)
 
 
 async def run_code(
-    python: Path, code: str, limit: float = DEFAULT_TIMEOUT, cap: int = OUTPUT_CAP
+    python: Path,
+    code: str,
+    limit: float = DEFAULT_TIMEOUT,
+    cap: int = OUTPUT_CAP,
+    folder: Path | None = None,
+    uploads: list[tuple[str, str, bytes]] | None = None,
 ) -> RunOutput:
-    """Run `code`, stopping it after `limit` seconds."""
+    """Run `code`, stopping it after `limit` seconds.
+
+    It works in `folder`, or else in a temporary folder with `uploads` in it.
+    """
     started: list[subprocess.Popen[bytes]] = []
     try:
-        return await asyncio.to_thread(_run_snippet, python, code, limit, cap, started)
+        return await asyncio.to_thread(
+            _run_snippet, python, code, limit, cap, started, folder, uploads or []
+        )
     except asyncio.CancelledError:
         # Stopped by the user: the thread ends once the process is gone.
         for p in started:
@@ -534,14 +550,16 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         return ToolResult("Error: 'code' is empty.", summary="No code", ok=False)
     opts = settings_of(ctx.settings)
     timeout = float(opts.get("timeout") or DEFAULT_TIMEOUT)
-    python = await ensure_env(ctx.data_dir)
-    t0 = time.perf_counter()
-    # No await between ensure_env and this, so a reset can't slip in.
-    _active += 1
-    try:
-        o = await run_code(python, code, limit=timeout)
-    finally:
-        _active -= 1
+    lock = _folder_locks.setdefault(ctx.folder, asyncio.Lock()) if ctx.folder else asyncio.Lock()
+    async with lock:
+        python = await ensure_env(ctx.data_dir)
+        t0 = time.perf_counter()
+        # No await between ensure_env and this, so a reset can't slip in.
+        _active += 1
+        try:
+            o = await run_code(python, code, limit=timeout, folder=ctx.folder, uploads=ctx.uploads)
+        finally:
+            _active -= 1
     ms = round((time.perf_counter() - t0) * 1000)
     ok = not o.timed_out and not o.exit_code
     summary = (

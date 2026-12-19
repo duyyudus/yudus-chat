@@ -51,7 +51,7 @@ export function PythonToolOptions({
     <div className="flex flex-col gap-3">
       <p className="rounded-lg border border-[#B4552F]/50 bg-[#B4552F]/10 px-3 py-2 text-[12.5px] leading-normal text-text-soft">
         Not a sandbox: code runs on this computer with your user&apos;s rights, in its own Python
-        environment and a temporary folder, without the app&apos;s environment variables. Keep
+        environment and the chat&apos;s folder, without the app&apos;s environment variables. Keep
         &ldquo;Ask before each run&rdquo; on unless you trust every model you use.
       </p>
       <div className="flex items-center justify-between gap-4">

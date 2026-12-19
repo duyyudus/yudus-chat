@@ -20,6 +20,8 @@ from typing import Any
 
 import httpx
 
+from ..chat_files import store_images
+
 DEFAULT_RESULT_LIMIT = 12_000
 
 
@@ -41,6 +43,10 @@ class ToolContext:
     next_cite: int = 1
     # The app's data directory (run_python keeps its venv there). None in tests.
     data_dir: Path | None = None
+    # The chat's folder (chat_files.py). None for temporary chats: nothing of them is kept on
+    # disk, so their files are here instead: (name, MIME type, data).
+    folder: Path | None = None
+    uploads: list[tuple[str, str, bytes]] = field(default_factory=list)
 
 
 class ArgumentError(ValueError):
@@ -300,6 +306,10 @@ class CallRunner:
             started = time.perf_counter()
         try:
             result = await asyncio.wait_for(tool.run(args, self.ctx), tool.timeout)
+            if self.ctx.folder and result.meta.get("images"):
+                result.meta["images"] = await asyncio.to_thread(
+                    store_images, self.ctx.folder, result.meta["images"]
+                )
         except TimeoutError:
             result = ToolResult(
                 f"Error: {name} timed out after {tool.timeout:.0f}s.",

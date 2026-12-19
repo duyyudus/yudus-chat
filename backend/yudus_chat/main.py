@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import contextlib
 import logging
 import os
@@ -22,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from platformdirs import user_data_dir
 
 from . import __version__, db, mcp_store, settings_store
+from .chat_files import ChatFiles, move_in
 from .chat_store import Chats
 from .data_lock import DataLock
 from .db_backups import Backups
@@ -43,7 +45,7 @@ def create_app(
 ) -> FastAPI:
     """Build the app. `static_dir` holds the built SPA; None or missing means API only.
 
-    `data_dir` holds the SQLite database; None keeps everything in memory (tests).
+    `data_dir` holds the database and the chats' files; None keeps everything in memory (tests).
     `token` is the access token needed beyond loopback (see `guard.py`); None means only
     loopback names are accepted.
     """
@@ -55,7 +57,11 @@ def create_app(
         app.state.http = httpx.AsyncClient(timeout=None, follow_redirects=True)
         app.state.models = endpoints.ModelCache()
         backups = Backups(data_dir / db.DB_FILENAME) if data_dir is not None else None
-        app.state.chats = Chats(app.state.db, backups=backups)
+        files = ChatFiles(data_dir) if data_dir is not None else None
+        if files:
+            await asyncio.to_thread(files.finish_deletes)
+            await move_in(app.state.db, files)
+        app.state.chats = Chats(app.state.db, backups=backups, files=files)
         if backups:
             backups.start()
         app.state.generations = Generations()

@@ -73,8 +73,10 @@ def test_an_emptied_database_does_not_push_out_copies(tmp_path: Path, no_daily: 
 def test_copy_before_an_upgrade_can_be_used_again(tmp_path: Path, monkeypatch) -> None:
     current = db.MIGRATIONS
     monkeypatch.setattr(db, "MIGRATIONS", current[:3])
-    with app(tmp_path):
-        pass
+    with monkeypatch.context() as m:
+        m.setattr(main, "ChatFiles", lambda d: None)  # that version had no chat folders
+        with app(tmp_path):
+            pass
     with closing(sqlite3.connect(tmp_path / db.DB_FILENAME)) as c, c:
         c.execute("INSERT INTO chats (id, title, created_at, updated_at) VALUES ('a','old','','')")
     assert copies(tmp_path) == []  # a new database needs no copy
@@ -101,10 +103,13 @@ def test_copy_before_an_upgrade_can_be_used_again(tmp_path: Path, monkeypatch) -
 def test_deleted_chats_leave_the_copies(tmp_path: Path, no_daily: None) -> None:
     with app(tmp_path) as c:
         gone, kept = add_chat(c, "platypusmarmalade"), add_chat(c, "kept")
-        c.post(
-            f"/api/chats/{gone}/attachments",
-            json={"name": "n.txt", "mime": "text/plain", "data": "emVicmFjb3JuZmxha2U="},
-        ).raise_for_status()  # "zebracornflake"
+        with closing(sqlite3.connect(tmp_path / db.DB_FILENAME)) as raw, raw:
+            # Copies from before chats had folders have the attached files in them.
+            raw.execute(
+                "INSERT INTO attachments (id, chat_id, name, mime, size, data, created_at)"
+                " VALUES ('f', ?, 'n.txt', 'text/plain', 14, ?, '')",
+                (gone, b"zebracornflake"),
+            )
         db_backups.daily(tmp_path / db.DB_FILENAME, date(2026, 1, 1))
         (copy,) = copies(tmp_path)
         assert b"platypusmarmalade" in copy.read_bytes()

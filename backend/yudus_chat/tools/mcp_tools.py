@@ -21,9 +21,10 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..chat_files import IMAGE_TYPES
 from ..mcp_store import McpServer
 from .registry import Registry, Tool, ToolContext, ToolResult
-from .run_python import IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_IMAGES
+from .run_python import MAX_IMAGE_BYTES, MAX_IMAGES
 
 log = logging.getLogger(__name__)
 

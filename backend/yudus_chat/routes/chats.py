@@ -12,6 +12,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .. import endpoint_store, model_store, settings_store, side, summary
+from ..chat_files import TOOL_IMAGES, image_type
 from ..chat_store import Attachment, Chat, Chats, Message, SideOf, new_id, now
 from ..generation import (
     THINK_MODES,
@@ -284,6 +285,14 @@ async def keep_chat(request: Request, chat_id: str) -> dict[str, Any]:
 
 # --- attachments -----------------------------------------------------------------------
 
+FILE_HEADERS = {
+    "Cache-Control": "private, max-age=31536000, immutable",
+    "X-Content-Type-Options": "nosniff",
+    # An SVG opened on its own runs no scripts.
+    "Content-Security-Policy": "default-src 'none'; img-src 'self'; "
+    "style-src 'unsafe-inline'; sandbox",
+}
+
 
 def _attachment_mime(name: str, mime: str, data: bytes) -> str:
     mime = mime.lower().split(";")[0].strip()
@@ -354,12 +363,23 @@ async def get_attachment(request: Request, chat_id: str, attachment_id: str) -> 
     return Response(
         a.data,
         media_type=a.mime if a.is_image else "text/plain; charset=utf-8",
-        headers={
-            "Cache-Control": "private, max-age=31536000, immutable",
-            "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "default-src 'none'; img-src 'self'; sandbox",
-        },
+        headers=FILE_HEADERS,
     )
+
+
+@router.get("/chats/{chat_id}/tool-images/{file}")
+async def get_tool_image(request: Request, chat_id: str, file: str) -> Response:
+    """An image a tool returned (`meta.images[].file` of its call)."""
+    await _find(request, chat_id)
+    files = _chats(request).files
+    mime = image_type(file)
+    if files is None or mime is None:
+        raise HTTPException(404, "Image not found")
+    try:
+        data = await asyncio.to_thread((files.folder(chat_id) / TOOL_IMAGES / file).read_bytes)
+    except OSError:
+        raise HTTPException(404, "Image not found") from None
+    return Response(data, media_type=mime, headers=FILE_HEADERS)
 
 
 # --- replies ---------------------------------------------------------------------------
@@ -427,6 +447,8 @@ async def _start_reply(
         else []
     )
 
+    chat_files = _chats(request).files
+
     async def run(g: Generation) -> None:
         await run_reply(
             g,
@@ -443,6 +465,7 @@ async def _start_reply(
             data_dir=request.app.state.data_dir,
             model_info=info,
             files=files,
+            folder=chat_files.folder(chat.id) if chat_files and not chat.temporary else None,
         )
 
     return _stream(_gens(request).start(gen, run))

@@ -79,21 +79,21 @@ The schema is in `db.py` (`MIGRATIONS`, versioned by `PRAGMA user_version`; appe
 
 - **Messages are a tree.** The conversation is the path from the root to `chats.active_leaf_id`. Regenerate adds a sibling reply, editing adds a sibling user message, and `‹ n / m ›` changes the active leaf.
 - **A reply is one assistant message**, however many tool rounds it takes. Each round that ended in tool calls is kept in `tool_calls_json` as `{content, reasoning, think_ms, calls}`; the last round's text is the message's content. Going back to the model, rounds become `assistant(tool_calls)` + `tool` messages. This keeps the tree and regenerate simple.
-- **Attachments** are rows, not files, so they are deleted in the same transaction as the chat.
+- **Chat folders** (`chat_files.py`). Each saved chat has `<data dir>/chats/<chat id>`: `uploads/` (attached files, under their own names; a PDF's text as `name.pdf.txt`), `tool-images/` (images tools returned) and whatever `run_python` writes, which works there. The database has the names. Only made when there is something to put in it. Files from before this are moved out of the database at startup, each written before its row changes.
 - **Per-browser choices** (theme, reply font and size, notifications, last model) live in the browser's localStorage, not in the database. The theme is applied before the first paint.
 
 ### Temporary chats
-Kept in memory only, never in SQLite or the logs. Gone when left, when the tab closes, when the app restarts, or after 2 hours idle. Everything else works the same. They get no model-written title. "Keep this chat" saves one. Leaving one with messages asks first (can be turned off).
+Kept in memory only, files included, never in SQLite, a folder or the logs. Gone when left, when the tab closes, when the app restarts, or after 2 hours idle. Everything else works the same. They get no model-written title. "Keep this chat" saves one. Leaving one with messages asks first (can be turned off).
 
 ### Deleting
-One chat, several (select mode: checkboxes, Shift for a range, Ctrl+click to enter, Select all = all search matches) or all (type to confirm). Each is one transaction: chat, branches, attachments, search index. Deleted means gone: `PRAGMA secure_delete` and FTS5 `secure-delete` overwrite the text, and it is deleted from the database copies too.
+One chat, several (select mode: checkboxes, Shift for a range, Ctrl+click to enter, Select all = all search matches) or all (type to confirm). Each is one transaction (chat, branches, search index), then the chat's folder goes. A folder that is in use gets a `.deleted` marker and is deleted at the next start; folders are never deleted just for being unknown to the database, since it may be the database that is wrong. Deleted means gone: `PRAGMA secure_delete` and FTS5 `secure-delete` overwrite the text, and it is deleted from the database copies too.
 
 ### Database copies and the data folder
-- `<data dir>/backups`: one copy before a schema upgrade (last 2 kept) and one per day of use (last 3), checked before older ones go. A database with no chats isn't copied, so a lost one can't push out good copies. A copy that can't be cleaned of a deleted chat is removed.
+- `<data dir>/backups`: one copy before a schema upgrade (last 2 kept) and one per day of use (last 3), checked before older ones go. A database with no chats isn't copied, so a lost one can't push out good copies. A copy that can't be cleaned of a deleted chat is removed. Chat folders aren't copied: a restored database uses the ones that are there.
 - One app per data folder: an OS lock on `app.lock`, dropped when the process ends, even in a crash. The file says where the running app is.
 
 ### Export and import
-One JSON file: settings, endpoints, model overrides, MCP servers, saved chats with attachments. Secrets are left out (API keys, and env / header values, whose names are kept). Import only adds: chats whose id exists are skipped, endpoints are matched by base URL, MCP servers by name.
+One JSON file: settings, endpoints, model overrides, MCP servers, saved chats with attachments and tools' images, but not the files `run_python` wrote. Secrets are left out (API keys, and env / header values, whose names are kept). Import only adds: chats whose id exists are skipped, endpoints are matched by base URL, MCP servers by name.
 
 ## 4. API
 
@@ -112,6 +112,7 @@ JSON under `/api`; the generated reference is at `/api/docs`.
 | `GET /chats/{id}/stream`, `POST /chats/{id}/stop` | **SSE**: re-attach to a running reply, from its start (204 if none); cancel it |
 | `POST /chats/{id}/tool-approval` | `{call_id, approve, always?}` |
 | `POST /chats/{id}/attachments`, `GET …/{attachment_id}` | Upload (base64 JSON), then send by id; serve a file |
+| `GET /chats/{id}/tool-images/{file}` | An image a tool returned |
 | `POST /pdf-text` | A PDF's text (base64 JSON), which the composer then uploads as the attachment |
 | `POST /chats/{id}/summary` | Summary for "Continue in a new chat" |
 | `GET/PUT /settings` | App-wide defaults (`settings_store.py`) |
@@ -207,8 +208,9 @@ Plain OpenAI function definitions in a registry (`tools/registry.py`). Results a
 
 ### run_python
 - **Not a sandbox:** it runs with the user's rights, so it is off by default and asks before every run.
-- Its own venv (`<data dir>/python-env`, made on first use), a fresh temp folder, none of the app's environment, 30 s (setting) and 20,000 characters per output stream. The last expression is printed, as in the REPL. Stop kills the process tree.
-- **Images:** matplotlib figures, and image files the snippet leaves in its folder, are kept with the call (`meta.images`, at most 8 of 3 MB) and shown below its card. `plt.show()` is replaced, since there is no window to show; figures never shown are picked up at the end. The model is told their names but doesn't see them.
+- Its own venv (`<data dir>/python-env`, made on first use), none of the app's environment, 30 s (setting) and 20,000 characters per output stream. The last expression is printed, as in the REPL. Stop kills the process tree.
+- It works in the chat's folder, so files stay for later runs and attachments are in `uploads/`. One run at a time per chat. Its home and temp folders are new each time and deleted. In a temporary chat the working folder is too, with the attachments copied in.
+- **Images:** matplotlib figures, and image files the snippet writes or changes in its folder, are kept with the call (`meta.images`, at most 8 of 3 MB) and shown below its card. `plt.show()` is replaced, since there is no window to show; figures never shown are picked up at the end. The model is told their names but doesn't see them.
 - Standard library only; Settings installs extras. It also shows the venv's folder, and Reset deletes the venv and makes it again with just the packages listed there.
 - The packaged app is not a Python, so it needs Python 3 or uv on the computer.
 

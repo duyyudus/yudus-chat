@@ -103,19 +103,28 @@ WEB_GUIDANCE = (
 
 PYTHON_GUIDANCE = (
     "You can run Python code with run_python for calculations, data work and checking code. "
-    "Each run starts fresh (no state is kept between runs); print what you need to see. "
+    "Each run starts fresh (variables aren't kept between runs); print what you need to see. "
+    "Files attached to the chat are in the folder uploads/ of the working directory. "
     "To show the user a chart, draw it with matplotlib and call plt.show(): it appears in the "
     "chat by itself, so don't link to it or embed it in your answer. You don't see the image."
 )
 
 
-def tool_guidance(tools: list[Tool]) -> str:
+PYTHON_FILES = (
+    "Files you save in the working directory stay for later runs in this chat: save data that "
+    "was slow to get, and read it again instead of fetching it twice."
+)
+
+
+def tool_guidance(tools: list[Tool], keeps_files: bool = False) -> str:
     names = {t.name for t in tools}
     parts = [f"Today's date is {date.today().isoformat()}."]
     if names & {"web_search", "fetch_page"}:
         parts.append(WEB_GUIDANCE)
     if "run_python" in names:
         parts.append(PYTHON_GUIDANCE)
+        if keeps_files:
+            parts.append(PYTHON_FILES)
     return " ".join(parts)
 
 
@@ -227,11 +236,12 @@ def build_body(
     *,
     model_info: dict[str, Any] | None = None,
     attachments: dict[str, Attachment] | None = None,
+    keeps_files: bool = False,
 ) -> dict[str, Any]:
     info = model_info or {}
     override = (info.get("override") or {}).get("params") or {}
     system = chat.system_prompt if chat.system_prompt is not None else settings["system_prompt"]
-    guidance = tool_guidance(tools) if tools else ""
+    guidance = tool_guidance(tools, keeps_files) if tools else ""
     body: dict[str, Any] = {
         "model": model,
         "messages": build_messages(
@@ -411,6 +421,7 @@ async def run_reply(
     data_dir: Path | None = None,
     model_info: dict[str, Any] | None = None,
     files: dict[str, Attachment] | None = None,
+    folder: Path | None = None,
 ) -> None:
     """Stream one reply into `reply` (already stored, empty) and save it when it ends.
 
@@ -418,13 +429,21 @@ async def run_reply(
     `tools` are the tools the model may call; the reply loops through them (agent_loop).
     `model_info` is the model as detected, with the user's override (capabilities, params).
     `files` are attachments in `history` that belong to another chat (side chats).
+    `folder` is the chat's folder; None for a temporary chat.
     """
     tools = tools or []
     ids = [i for m in history for i in attachment_ids(m.content)]
     own = await store.attachments(chat.id, ids) if ids else []
     files = {**(files or {}), **{a.id: a for a in own}}
     body = build_body(
-        chat, settings, model, history, tools, model_info=model_info, attachments=files
+        chat,
+        settings,
+        model,
+        history,
+        tools,
+        model_info=model_info,
+        attachments=files,
+        keeps_files=folder is not None,
     )
     override = ((model_info or {}).get("override") or {}).get("params") or {}
     text_tools = bool(override.get("text_tool_calls", settings.get("text_tool_calls")))
@@ -463,6 +482,8 @@ async def run_reply(
                 settings=settings,
                 next_cite=next_citation(history),
                 data_dir=data_dir,
+                folder=folder,
+                uploads=[] if folder else [(a.name, a.mime, a.data) for a in files.values()],
             ),
             state=state,
             max_rounds=int(settings.get("max_tool_rounds") or DEFAULT_MAX_ROUNDS),

@@ -1,16 +1,23 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { DownloadIcon, XIcon } from "@/components/icons";
+import { toolImageUrl } from "@/lib/api";
+import { useThisChat } from "./store";
 
 export interface ToolImage {
   mime_type: string;
-  /** Base64. */
-  data: string;
+  /** Its name in the chat's folder. */
+  file?: string;
+  /** Base64 instead, in temporary chats: nothing of them is kept on disk. */
+  data?: string;
   /** run_python: the file's name. */
   name?: string;
 }
 
-const srcOf = (img: ToolImage) => `data:${img.mime_type};base64,${img.data}`;
+const srcOf = (img: ToolImage, chatId?: string) =>
+  img.file && chatId
+    ? toolImageUrl(chatId, img.file)
+    : `data:${img.mime_type};base64,${img.data ?? ""}`;
 
 function nameOf(img: ToolImage, i: number): string {
   if (img.name) return img.name;
@@ -72,6 +79,7 @@ function Viewer({ src, name, onClose }: { src: string; name: string; onClose: ()
 /** Images a tool returned (charts, screenshots). Click one to enlarge or save it. */
 export function ToolImages({ images }: { images: ToolImage[] }) {
   const [open, setOpen] = useState<number | null>(null);
+  const chatId = useThisChat((s) => s.chat?.id);
   const shown = open === null ? undefined : images[open];
   return (
     <div className="flex flex-col items-start gap-3">
@@ -84,11 +92,19 @@ export function ToolImages({ images }: { images: ToolImage[] }) {
           className="max-w-full cursor-zoom-in overflow-hidden rounded-xl border border-surface-2 bg-white"
         >
           {/* White: charts saved with a transparent background have dark text. */}
-          <img src={srcOf(img)} alt={nameOf(img, i)} className="block max-h-[460px] max-w-full" />
+          <img
+            src={srcOf(img, chatId)}
+            alt={nameOf(img, i)}
+            className="block max-h-[460px] max-w-full"
+          />
         </button>
       ))}
       {shown && open !== null && (
-        <Viewer src={srcOf(shown)} name={nameOf(shown, open)} onClose={() => setOpen(null)} />
+        <Viewer
+          src={srcOf(shown, chatId)}
+          name={nameOf(shown, open)}
+          onClose={() => setOpen(null)}
+        />
       )}
     </div>
   );

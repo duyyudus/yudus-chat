@@ -4,6 +4,8 @@ Secrets stay out of the file: API keys of endpoints and search services, and MCP
 values (whose names are kept, so it's clear what to fill in again). Importing adds what isn't there
 yet and never overwrites: chats and servers already present (same id / name) are skipped,
 endpoints are matched by base URL.
+
+Chats come with their attachments and their tools' images, but not the files run_python wrote.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ from __future__ import annotations
 import base64
 import binascii
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -19,6 +22,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from .. import endpoint_store, mcp_store, model_store, settings_store
+from ..chat_files import load_images, map_images
 from ..chat_store import Attachment, Chat, Chats, Message
 from ..llm.discovery import api_base
 from . import mcp
@@ -29,6 +33,14 @@ router = APIRouter()
 
 FORMAT = "yudus-chat-backup"
 VERSION = 1
+
+
+def _with_images(chats: Chats, m: Message) -> dict[str, Any]:
+    """The message with its tools' images in it, not in files."""
+    if chats.files:
+        folder = chats.files.folder(m.chat_id)
+        m = replace(m, tool_calls=map_images(m.tool_calls, lambda i: load_images(folder, i)))
+    return m.to_json()
 
 
 @router.get("/export")
@@ -43,7 +55,7 @@ async def export_all(request: Request) -> JSONResponse:
         out_chats.append(
             {
                 **chat.to_json(),
-                "messages": [m.to_json() for m in await chats.saved.messages(chat.id)],
+                "messages": [_with_images(chats, m) for m in await chats.saved.messages(chat.id)],
                 "attachments": [
                     {
                         "id": a.id,

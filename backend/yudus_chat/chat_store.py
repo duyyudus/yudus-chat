@@ -20,6 +20,7 @@ from typing import Any
 
 import aiosqlite
 
+from .chat_files import ChatFiles, map_images, store_images, write_upload
 from .db_backups import Backups
 
 TEMP_IDLE_SECONDS = 2 * 60 * 60
@@ -156,7 +157,7 @@ class Attachment:
         return self.mime.startswith("image/")
 
     def meta(self) -> dict[str, Any]:
-        """The content part a message keeps for it (the data stays in the attachments table)."""
+        """The content part a message keeps for it (the file itself is stored apart)."""
         return {
             "type": "attachment",
             "id": self.id,
@@ -256,9 +257,15 @@ def _like(q: str) -> str:
 
 
 class SqliteChats:
-    def __init__(self, db: aiosqlite.Connection, backups: Backups | None = None) -> None:
+    def __init__(
+        self,
+        db: aiosqlite.Connection,
+        backups: Backups | None = None,
+        files: ChatFiles | None = None,
+    ) -> None:
         self.db = db
         self.backups = backups  # copies of the database: deleted chats go from them too
+        self.files = files  # the chats' folders; None keeps files in the database (tests)
         # One connection is shared by every request: keep each write's statements together.
         self.lock = asyncio.Lock()
 
@@ -410,14 +417,20 @@ class SqliteChats:
             await self.db.commit()
 
     async def _insert_attachment(self, a: Attachment) -> None:
+        path, data = None, a.data
+        if self.files:
+            path = await asyncio.to_thread(
+                write_upload, self.files.uploads(a.chat_id), a.name, a.mime, a.data
+            )
+            data = b""
         await self.db.execute(
-            "INSERT INTO attachments (id, chat_id, name, mime, size, data, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (a.id, a.chat_id, a.name, a.mime, a.size, a.data, a.created_at),
+            "INSERT INTO attachments (id, chat_id, name, mime, size, data, path, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (a.id, a.chat_id, a.name, a.mime, a.size, data, path, a.created_at),
         )
 
     async def attachments(self, chat_id: str, ids: list[str] | None = None) -> list[Attachment]:
-        """The chat's attachments (all of them, or just `ids`)."""
+        """The chat's attachments (all, or just `ids`), without those whose file is gone."""
         sql, args = "SELECT * FROM attachments WHERE chat_id = ?", [chat_id]
         if ids is not None:
             if not ids:
@@ -425,33 +438,53 @@ class SqliteChats:
             sql += f" AND id IN ({','.join('?' * len(ids))})"
             args += ids
         async with self.db.execute(sql + " ORDER BY created_at, rowid", args) as cur:
-            return [
+            rows = await cur.fetchall()
+        out = []
+        for r in rows:
+            data = bytes(r["data"])
+            if r["path"] and self.files:
+                try:
+                    path = self.files.uploads(chat_id) / r["path"]
+                    data = await asyncio.to_thread(path.read_bytes)
+                except OSError:
+                    continue
+            out.append(
                 Attachment(
                     id=r["id"],
                     chat_id=r["chat_id"],
                     name=r["name"],
                     mime=r["mime"],
                     size=r["size"],
-                    data=bytes(r["data"]),
+                    data=data,
                     created_at=r["created_at"],
                 )
-                for r in await cur.fetchall()
-            ]
+            )
+        return out
 
     async def import_chat(
         self, chat: Chat, messages: list[Message], attachments: list[Attachment] | None = None
     ) -> None:
         """Write a whole chat at once (keeping a temporary chat, importing a backup)."""
         async with self.lock:
+            inserted = False
             try:
                 await self._insert_chat(replace(chat, temporary=False))
+                inserted = True
                 for m in messages:
+                    if self.files:
+                        folder = self.files.folder(chat.id)
+                        rounds = await asyncio.to_thread(
+                            map_images, m.tool_calls, lambda i, f=folder: store_images(f, i)
+                        )
+                        m = replace(m, tool_calls=rounds)
                     await self._insert_message(m)
                 for a in attachments or []:
                     await self._insert_attachment(a)
                 await self.db.commit()
             except BaseException:
                 await self.db.rollback()
+                if self.files and inserted:  # else the folder is another chat's
+                    self.files.delete([chat.id])
                 raise
 
     async def delete(self, ids: list[str]) -> list[str]:
@@ -478,6 +511,8 @@ class SqliteChats:
             except BaseException:
                 await self.db.rollback()
                 raise
+        if found and self.files:
+            await asyncio.to_thread(self.files.delete, found)
         if found and self.backups:
             await self.backups.forget(found)
         return found
@@ -485,8 +520,8 @@ class SqliteChats:
     async def delete_all(self) -> int:
         async with self.lock:
             try:
-                async with self.db.execute("SELECT COUNT(*) FROM chats") as cur:
-                    row = await cur.fetchone()
+                async with self.db.execute("SELECT id FROM chats") as cur:
+                    ids = [r[0] for r in await cur.fetchall()]
                 await self.db.execute("DELETE FROM messages_fts")
                 await self.db.execute("DELETE FROM attachments")
                 await self.db.execute("DELETE FROM messages")
@@ -495,9 +530,11 @@ class SqliteChats:
             except BaseException:
                 await self.db.rollback()
                 raise
+        if self.files:
+            await asyncio.to_thread(self.files.delete, ids)
         if self.backups:
             await self.backups.forget(None)
-        return row[0] if row else 0
+        return len(ids)
 
 
 # --- in memory (temporary chats) --------------------------------------------------------
@@ -618,8 +655,10 @@ class Chats:
         db: aiosqlite.Connection,
         idle_seconds: float = TEMP_IDLE_SECONDS,
         backups: Backups | None = None,
+        files: ChatFiles | None = None,
     ) -> None:
-        self.saved = SqliteChats(db, backups)
+        self.files = files
+        self.saved = SqliteChats(db, backups, files)
         self.temp = MemoryChats(idle_seconds)
 
     async def find(self, chat_id: str) -> tuple[SqliteChats | MemoryChats, Chat] | None:

@@ -42,7 +42,7 @@ One app runs per data folder. Starting a second one opens the running app (`--ap
 
 The data folder (`%LOCALAPPDATA%\yudus-chat` on Windows, or `--data-dir`) has a `backups` folder with copies of the database: the last 3 days the app was used, and the last 2 from before a schema upgrade. Chats you delete are deleted from the copies too, so a backup can't bring those back. Like the database itself, the copies hold your saved API keys.
 
-To restore one: close the app, delete `yudus-chat.sqlite3` and any `yudus-chat.sqlite3-wal` / `-shm` next to it, then copy the backup there under the name `yudus-chat.sqlite3`. These copies are on the same disk; for one elsewhere, use Settings › Appearance & data › Export.
+To restore one: close the app, delete `yudus-chat.sqlite3` and any `yudus-chat.sqlite3-wal` / `-shm` next to it, then copy the backup there under the name `yudus-chat.sqlite3`. Attached files, images and files written by Python aren't in these copies: they are in the `chats` folder, one folder per chat, so keep that. These copies are on the same disk; for one elsewhere, use Settings › Appearance & data › Export.
 
 ## Build the app
 

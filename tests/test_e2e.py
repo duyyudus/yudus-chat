@@ -385,6 +385,7 @@ def test_chart_from_python(base_url: str) -> None:
         page.reload()
         expect(chart).to_be_visible()
         assert chart.evaluate("e => e.naturalWidth") == 300
+        assert "/tool-images/" in chart.get_attribute("src")
         # The model's own link to the file can't work: just its caption.
         expect(page.get_by_role("article").locator("em")).to_have_text("My chart")
         expect(page.get_by_role("article").locator("img")).to_have_count(1)

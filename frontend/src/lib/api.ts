@@ -443,6 +443,9 @@ export const updateMcpServer = (
 export const deleteMcpServer = (id: string) => apiDelete(`/mcp-servers/${id}`);
 export const restartMcpServer = (id: string) => apiPost<McpServer>(`/mcp-servers/${id}/restart`);
 
+export const toolImageUrl = (chatId: string, file: string) =>
+  `/api/chats/${chatId}/tool-images/${file}`;
+
 export const attachmentUrl = (chatId: string, id: string) =>
   `/api/chats/${chatId}/attachments/${id}`;
 /** A PDF's text; `data` is the file in base64. */

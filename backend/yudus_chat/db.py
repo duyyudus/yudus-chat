@@ -130,6 +130,11 @@ MIGRATIONS: list[str] = [
                    instr(substr(base_url, instr(base_url, '://') + 3), '/') - 1)
         );
     """,
+    # Attached files move to the chat's folder (chat_files.py): `path` is the name there, and
+    # `data` is empty. Without a data folder `path` stays null and `data` has the file.
+    """
+    ALTER TABLE attachments ADD COLUMN path TEXT;
+    """,
 ]
 
 
