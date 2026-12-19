@@ -42,10 +42,10 @@ const away = () => document.hidden || !document.hasFocus();
 let pageTitle: string | null = null;
 
 function announce({ kind, chatId, title }: News) {
+  flashTaskbar(); // the desktop window checks for itself whether it is in front
   if (!away()) return;
   pageTitle ??= document.title;
   document.title = `● ${TEXT[kind]} – ${pageTitle}`;
-  flashTaskbar();
   if (!useNotify.getState().enabled || !("Notification" in window)) return;
   if (Notification.permission !== "granted") return;
   try {

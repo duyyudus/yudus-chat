@@ -178,7 +178,10 @@ class DesktopApi:
         return path
 
     def attention(self) -> None:
-        """Flash the taskbar button until the window is brought to the front (Windows)."""
+        """Flash the taskbar button until the window is brought to the front (Windows).
+
+        Does nothing if it is in front already. The page can't tell: in WebView2,
+        `document.hasFocus()` doesn't always follow the window."""
         if sys.platform != "win32" or self._window is None:
             return
         import ctypes
@@ -193,10 +196,14 @@ class DesktopApi:
                 ("dwTimeout", wintypes.DWORD),
             )
 
-        tray_until_foreground = 0x2 | 0xC
+        user32 = ctypes.windll.user32
+        user32.GetForegroundWindow.restype = wintypes.HWND
         hwnd = self._window.native.Handle.ToInt64()
+        if user32.GetForegroundWindow() == hwnd:
+            return
+        tray_until_foreground = 0x2 | 0xC
         info = FlashInfo(ctypes.sizeof(FlashInfo), hwnd, tray_until_foreground, 3, 0)
-        ctypes.windll.user32.FlashWindowEx(ctypes.byref(info))
+        user32.FlashWindowEx(ctypes.byref(info))
 
     def _ask_path(self, filename: str) -> str | None:
         import webview

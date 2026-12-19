@@ -86,6 +86,26 @@ def test_save_cancelled_writes_nothing(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the taskbar is flashed on Windows only")
+def test_attention_flashes_unless_in_front(monkeypatch) -> None:
+    import ctypes
+
+    native = SimpleNamespace(Handle=SimpleNamespace(ToInt64=lambda: 7))
+    flashed, front = [], [7]
+    user32 = ctypes.windll.user32
+    monkeypatch.setattr(user32, "GetForegroundWindow", lambda: front[0])
+    monkeypatch.setattr(user32, "FlashWindowEx", flashed.append)
+    api = desktop.DesktopApi("http://127.0.0.1:1")
+    api.attention()  # no window yet
+    api._window = FakeWindow(None)
+    api._window.native = native
+    api.attention()
+    assert flashed == []
+    front[0] = 8
+    api.attention()
+    assert len(flashed) == 1
+
+
 def test_save_url_only_takes_api_paths() -> None:
     api = desktop.DesktopApi("http://127.0.0.1:1")
     api._window = FakeWindow("unused")
