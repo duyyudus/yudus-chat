@@ -230,3 +230,4 @@ backend/yudus_chat/static/
 
 # Packaging (build.bat): the spec is source here, not a generated file
 !packaging/*.spec
+.claude/
