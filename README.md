@@ -59,7 +59,11 @@ builds everything into `dist\Yudus Chat\` (PyInstaller, about 110 MB). Nothing i
 
 ## Develop
 
-Two terminals:
+Double-click `run-dev.bat` (Windows), or run `./run-dev.sh` (macOS, Linux). The app stays open while you edit: frontend changes show at once, and Python changes restart the backend (which stops a reply in progress). `--browser` uses a browser tab instead of the window (always so on Linux).
+
+It uses your real chats and settings, so close the app first. To keep both open, give it its own: `--data-dir .dev-data --port 8770`.
+
+By hand, in two terminals:
 
 ```sh
 uv run yudus-chat            # backend on :8765

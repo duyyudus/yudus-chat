@@ -225,6 +225,7 @@ __marimo__/
 # Yudus Chat
 node_modules/
 frontend/dist/
+.dev-data/
 backend/yudus_chat/static/
 *.tsbuildinfo
 
