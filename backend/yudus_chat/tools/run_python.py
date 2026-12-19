@@ -10,13 +10,18 @@ it on in Settings, and it asks before every run by default. What it does limit:
 - a timeout (default 30 s) and an output cap (20k characters per stream).
 
 The snippet's last expression is printed like the REPL does (`2 + 2` → `4`).
+
+Images go to the tool card, not to the model: matplotlib figures (shown, or still open at the
+end) and image files the snippet leaves in its working directory.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -32,17 +37,71 @@ from .registry import Tool, ToolContext, ToolResult
 ENV_DIRNAME = "python-env"
 OUTPUT_CAP = 20_000
 DEFAULT_TIMEOUT = 30
+MAX_IMAGES = 8
+MAX_IMAGE_BYTES = 3_000_000
+IMAGE_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+}
+# matplotlib figures are saved here, in the working directory.
+FIGURES_DIRNAME = ".figures"
 DEFAULT_SETTINGS: dict[str, Any] = {"timeout": DEFAULT_TIMEOUT, "packages": ""}
 
 # Runs the snippet: prints the last expression's value to a separate file, and shows tracebacks
-# from the snippet's own frames only.
+# from the snippet's own frames only. There is no window to show matplotlib figures in, so
+# `show()` saves them as PNGs, and so does the end of the run for those never shown. Figures the
+# snippet saved itself are skipped: their file is picked up anyway.
 RUNNER = r"""
-import ast, linecache, sys, traceback
-code_path, result_path = sys.argv[1], sys.argv[2]
+import ast, linecache, os, re, sys, traceback
+code_path, result_path, figures_dir = sys.argv[1:4]
+
+def patch_matplotlib():
+    try:
+        import matplotlib.pyplot as plt
+        from matplotlib.figure import Figure
+    except Exception:
+        return None
+    savefig, cwd, count = Figure.savefig, os.path.realpath("."), 0
+
+    def save(self, fname, *args, **kwargs):
+        out = savefig(self, fname, *args, **kwargs)
+        if isinstance(fname, (str, os.PathLike)):
+            path = os.path.realpath(fname)
+            shown = (".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif", "")
+            if path.startswith(cwd + os.sep) and os.path.splitext(path)[1].lower() in shown:
+                self._yudus_kept = True
+        return out
+
+    def keep(fig):
+        nonlocal count
+        if getattr(fig, "_yudus_kept", False) or not (fig.axes or fig.texts):
+            return
+        count += 1
+        os.makedirs(figures_dir, exist_ok=True)
+        path = os.path.join(figures_dir, f"figure-{count}.png")
+        savefig(fig, path, dpi=150, bbox_inches="tight")
+        fig._yudus_kept = True
+
+    def show(*args, **kwargs):
+        for n in plt.get_fignums():
+            keep(plt.figure(n))
+        plt.close("all")
+
+    Figure.savefig = save
+    Figure.show = lambda self, *args, **kwargs: keep(self)
+    plt.show = show
+    return show
+
 sys.argv = ["snippet"]
 src = open(code_path, encoding="utf-8").read()
 linecache.cache["<snippet>"] = (len(src), None, src.splitlines(True), "<snippet>")
 ns = {"__name__": "__main__", "__builtins__": __builtins__}
+# pandas, seaborn and others plot through matplotlib.
+keep_figures = patch_matplotlib() if re.search(r"plot|seaborn|pylab|\.hist\(", src) else None
 try:
     tree = ast.parse(src, "<snippet>")
     last = None
@@ -54,6 +113,8 @@ try:
         if value is not None:
             with open(result_path, "w", encoding="utf-8") as f:
                 f.write(repr(value))
+    if keep_figures:
+        keep_figures()
 except SystemExit as e:
     sys.stdout.flush()
     raise
@@ -241,6 +302,11 @@ async def env_status(data_dir: Path | None) -> dict[str, Any]:
 def minimal_env(workdir: str, python: Path) -> dict[str, str]:
     """Only what Python needs to start; nothing from the app's own environment."""
     env = {"PYTHONIOENCODING": "utf-8", "TMPDIR": workdir, "TEMP": workdir, "TMP": workdir}
+    env["MPLBACKEND"] = "Agg"  # no windows
+    venv = python.parent.parent
+    if (venv / "pyvenv.cfg").exists():
+        # matplotlib's font cache takes seconds to build, so it outlives the run.
+        env["MPLCONFIGDIR"] = str(venv / "matplotlib")
     bin_dir = str(python.parent)
     if sys.platform == "win32":
         root = os.environ.get("SYSTEMROOT", r"C:\Windows")
@@ -273,6 +339,41 @@ class RunOutput:
     exit_code: int | None
     timed_out: bool
     result: str | None
+    images: list[dict[str, str]]  # {name, mime_type, data (base64)}
+    images_left_out: int  # too many or too large
+
+
+def collect_images(workdir: Path) -> tuple[list[dict[str, str]], int]:
+    """Image files in the working directory, oldest first, and how many were left out."""
+    found: list[tuple[int, Path]] = []
+    for root, dirs, files in os.walk(workdir):
+        # The working directory is also the home folder: skip what libraries keep there.
+        dirs[:] = [
+            d
+            for d in dirs
+            if d == FIGURES_DIRNAME or not (d.startswith((".", "_")) or d in ("AppData", "Library"))
+        ]
+        for name in files:
+            path = Path(root, name)
+            if path.suffix.lower() in IMAGE_TYPES and path.is_file() and not path.is_symlink():
+                found.append((path.stat().st_mtime_ns, path))
+    images: list[dict[str, str]] = []
+    left_out = 0
+    for _, path in sorted(found):
+        size = path.stat().st_size
+        if not size:
+            continue
+        if len(images) >= MAX_IMAGES or size > MAX_IMAGE_BYTES:
+            left_out += 1
+            continue
+        images.append(
+            {
+                "name": path.name,
+                "mime_type": IMAGE_TYPES[path.suffix.lower()],
+                "data": base64.b64encode(path.read_bytes()).decode(),
+            }
+        )
+    return images, left_out
 
 
 def _kill(proc: subprocess.Popen[bytes]) -> None:
@@ -304,7 +405,10 @@ def _run_snippet(
         result_path = Path(workdir, ".result")
         code_path.write_text(code, encoding="utf-8")
         proc = subprocess.Popen(
-            [str(python), "-I", "-X", "utf8", "-c", RUNNER, str(code_path), str(result_path)],
+            [
+                *(str(python), "-I", "-X", "utf8", "-c", RUNNER),
+                *(str(code_path), str(result_path), str(Path(workdir, FIGURES_DIRNAME))),
+            ],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -359,7 +463,22 @@ def _run_snippet(
             result = result_path.read_text(encoding="utf-8", errors="replace")
             if len(result) > cap:
                 result = result[:cap] + "…"
-        return RunOutput(stdout, stderr, stdout_cut, stderr_cut, proc.returncode, timed_out, result)
+        images: list[dict[str, str]] = []
+        left_out = 0
+        if not timed_out:  # else a file may be half written
+            with contextlib.suppress(OSError):
+                images, left_out = collect_images(Path(workdir))
+        return RunOutput(
+            stdout,
+            stderr,
+            stdout_cut,
+            stderr_cut,
+            proc.returncode,
+            timed_out,
+            result,
+            images,
+            left_out,
+        )
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
@@ -386,6 +505,19 @@ def format_output(o: RunOutput, timeout: float) -> str:
         parts.append("stderr:\n" + o.stderr + ("\n[stderr cut off]" if o.stderr_cut else ""))
     if o.result is not None:
         parts.append("result:\n" + o.result)
+    if o.images:
+        names = ", ".join(i["name"] for i in o.images)
+        parts.append(f"The user sees these images below the code: {names}")
+    if o.images_left_out:
+        parts.append(
+            f"{o.images_left_out} images were not shown (at most {MAX_IMAGES} images of "
+            f"{MAX_IMAGE_BYTES // 1_000_000} MB each)."
+        )
+    if m := re.search(r"^ModuleNotFoundError: No module named '([^'.]+)", o.stderr, re.M):
+        parts.append(
+            f"{m[1]} is not installed. Code can't install it; the user can, under Settings > "
+            "Tools > Run Python > Extra packages."
+        )
     if o.timed_out:
         parts.append(f"The run was stopped after {timeout:g} seconds (time limit).")
     elif o.exit_code:
@@ -427,6 +559,8 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         "timed_out": o.timed_out,
         "run_ms": ms,
     }
+    if o.images:
+        meta["images"] = o.images
     return ToolResult(format_output(o, timeout), summary=summary, meta=meta, ok=ok)
 
 
@@ -435,7 +569,8 @@ TOOL = Tool(
     title="Run Python",
     description=(
         "Run a Python snippet and return stdout, stderr and the value of the last expression. "
-        "Use for maths, data wrangling and checking code. Each run is a fresh process."
+        "Use for maths, data wrangling, charts and checking code. Each run is a fresh process. "
+        "matplotlib figures and image files saved in the working directory are shown to the user."
     ),
     parameters={
         "type": "object",

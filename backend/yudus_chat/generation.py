@@ -103,7 +103,9 @@ WEB_GUIDANCE = (
 
 PYTHON_GUIDANCE = (
     "You can run Python code with run_python for calculations, data work and checking code. "
-    "Each run starts fresh (no state is kept between runs); print what you need to see."
+    "Each run starts fresh (no state is kept between runs); print what you need to see. "
+    "To show the user a chart, draw it with matplotlib and call plt.show(): it appears in the "
+    "chat by itself, so don't link to it or embed it in your answer. You don't see the image."
 )
 
 

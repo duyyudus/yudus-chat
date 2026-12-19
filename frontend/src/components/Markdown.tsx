@@ -1,6 +1,6 @@
 import { code } from "@streamdown/code";
 import { createMathPlugin } from "@streamdown/math";
-import { memo, type AnchorHTMLAttributes } from "react";
+import { memo, type AnchorHTMLAttributes, type ImgHTMLAttributes } from "react";
 // `streamdown/core` leaves out rehype-raw: raw HTML in model output is shown as text.
 import { Streamdown } from "streamdown/core";
 import "katex/dist/katex.min.css";
@@ -27,7 +27,16 @@ function Link({ href, title, children }: AnchorHTMLAttributes<HTMLAnchorElement>
   );
 }
 
-const components = { a: Link };
+/**
+ * An image from the web. Models also "embed" files their Python code saved (`chart.png`), which
+ * no address leads to: those show below the tool card, so here only the caption is left.
+ */
+function Image({ src, alt, title }: ImgHTMLAttributes<HTMLImageElement>) {
+  if (!src || !/^(https?:|data:)/i.test(src)) return alt ? <em>{alt}</em> : null;
+  return <img src={src} alt={alt} title={title} className="my-4 max-w-full rounded-lg" />;
+}
+
+const components = { a: Link, img: Image };
 
 interface Props {
   children: string;

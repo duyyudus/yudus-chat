@@ -26,6 +26,11 @@ from yudus_chat.tools import web_search as ws
 pytestmark = pytest.mark.e2e
 
 
+# Stands in for a plot, so the test needs no matplotlib.
+CHART = """s = '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"><circle/></svg>'
+open("chart.svg", "w").write(s)"""
+
+
 class FakeModel(BaseHTTPRequestHandler):
     """Searches the web for a question, then answers from the result. Asked to be "slow", it
     reads the prompt for a while first, as llama.cpp reports it."""
@@ -58,7 +63,13 @@ class FakeModel(BaseHTTPRequestHandler):
         side = "<passage>" in str(req["messages"])
         if req["messages"][-1]["role"] == "tool":
             text = "It means **Yunnan** [2]." if side else "Tea comes from **China** [1]."
+            if "chart.svg" in req["messages"][-1]["content"]:
+                text = "Here it is:\n\n![My chart](chart.svg)\n\nIt went up."
             delta, reason = {"content": text}, "stop"
+        elif "chart" in str(req["messages"][-1]["content"]):
+            fn = {"name": "run_python", "arguments": json.dumps({"code": CHART})}
+            delta = {"tool_calls": [{"index": 0, "id": "c3", "type": "function", "function": fn}]}
+            reason = "tool_calls"
         elif "python" in str(req["messages"][-1]["content"]):
             fn = {"name": "run_python", "arguments": '{"code": "print(1)"}'}
             delta = {"tool_calls": [{"index": 0, "id": "c2", "type": "function", "function": fn}]}
@@ -355,6 +366,38 @@ def test_side_question(base_url: str) -> None:
         page.reload()
         expect(reply).to_contain_text("Tea comes from China")
         expect(page.get_by_text("Yunnan")).to_have_count(0)
+
+
+def test_chart_from_python(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    httpx.put(
+        f"{base_url}/api/settings",
+        json={"tools_enabled": {"run_python": True}, "tool_approval": {"run_python": "auto"}},
+    ).raise_for_status()
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        box = page.get_by_role("textbox", name="Message")
+        box.fill("Draw a chart")
+        box.press("Enter")
+        chart = page.get_by_role("article").get_by_role("img", name="chart.svg")
+        expect(chart).to_be_visible(timeout=60000)  # makes the venv first
+        page.reload()
+        expect(chart).to_be_visible()
+        assert chart.evaluate("e => e.naturalWidth") == 300
+        # The model's own link to the file can't work: just its caption.
+        expect(page.get_by_role("article").locator("em")).to_have_text("My chart")
+        expect(page.get_by_role("article").locator("img")).to_have_count(1)
+
+        chart.click()
+        viewer = page.get_by_role("dialog", name="chart.svg")
+        with page.expect_download() as download:
+            viewer.get_by_role("link", name="Save image").click()
+        assert download.value.suggested_filename == "chart.svg"
+        page.keyboard.press("Escape")
+        expect(viewer).to_have_count(0)
+        if path := os.environ.get("E2E_CHART_SCREENSHOT"):
+            page.screenshot(path=path)
 
 
 def inside(outer: Any, inner: Any) -> None:

@@ -23,13 +23,13 @@ from typing import Any
 
 from ..mcp_store import McpServer
 from .registry import Registry, Tool, ToolContext, ToolResult
+from .run_python import IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_IMAGES
 
 log = logging.getLogger(__name__)
 
 CONNECT_TIMEOUT = 60.0  # seconds; `npx` may download the server on first start
 CALL_TIMEOUT = 120.0
 STOP_TIMEOUT = 5.0
-MAX_IMAGE_BYTES = 1_500_000  # base64 characters kept per image for the tool card
 MAX_NAME = 64  # OpenAI's limit on function names
 
 
@@ -52,21 +52,34 @@ def convert_result(result: Any) -> ToolResult:
     """A CallToolResult as the model's text plus what the tool card shows."""
     texts: list[str] = []
     images: list[dict[str, str]] = []
+
+    def add_image(mime_type: str, data: str) -> None:
+        if len(images) >= MAX_IMAGES or len(data) * 3 // 4 > MAX_IMAGE_BYTES:
+            texts.append(
+                f"[image: {mime_type}, not shown to the user: at most {MAX_IMAGES} images of "
+                f"{MAX_IMAGE_BYTES // 1_000_000} MB each]"
+            )
+            return
+        texts.append(f"[image: {mime_type}]")
+        images.append({"mime_type": mime_type, "data": data})
+
     for c in result.content or []:
         kind = getattr(c, "type", "")
         if kind == "text":
             texts.append(c.text)
         elif kind == "image":
-            texts.append(f"[image: {c.mime_type}]")
-            if len(c.data) <= MAX_IMAGE_BYTES and len(images) < 4:
-                images.append({"mime_type": c.mime_type, "data": c.data})
+            add_image(c.mime_type, c.data)
         elif kind == "audio":
             texts.append(f"[audio: {c.mime_type}]")
         elif kind == "resource_link":
             texts.append(f"[resource: {c.name} — {c.uri}]")
         elif kind == "resource":
             r = c.resource
-            texts.append(getattr(r, "text", None) or f"[resource: {r.uri}]")
+            blob = getattr(r, "blob", None)
+            if blob and r.mime_type in IMAGE_TYPES.values():
+                add_image(r.mime_type, blob)
+            else:
+                texts.append(getattr(r, "text", None) or f"[resource: {r.uri}]")
     if not texts and result.structured_content is not None:
         texts.append(json.dumps(result.structured_content, ensure_ascii=False, indent=2))
     text = "\n\n".join(t for t in texts if t) or "(the tool returned nothing)"

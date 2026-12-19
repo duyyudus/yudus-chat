@@ -87,7 +87,7 @@ export function PythonToolOptions({
             <input
               value={packages}
               onChange={(e) => setPackages(e.target.value)}
-              placeholder="numpy pandas sympy"
+              placeholder="pandas matplotlib yfinance"
               spellCheck={false}
               className={`${fieldInput} font-mono`}
             />

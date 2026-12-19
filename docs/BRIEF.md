@@ -208,12 +208,13 @@ Plain OpenAI function definitions in a registry (`tools/registry.py`). Results a
 ### run_python
 - **Not a sandbox:** it runs with the user's rights, so it is off by default and asks before every run.
 - Its own venv (`<data dir>/python-env`, made on first use), a fresh temp folder, none of the app's environment, 30 s (setting) and 20,000 characters per output stream. The last expression is printed, as in the REPL. Stop kills the process tree.
+- **Images:** matplotlib figures, and image files the snippet leaves in its folder, are kept with the call (`meta.images`, at most 8 of 3 MB) and shown below its card. `plt.show()` is replaced, since there is no window to show; figures never shown are picked up at the end. The model is told their names but doesn't see them.
 - Standard library only; Settings installs extras. It also shows the venv's folder, and Reset deletes the venv and makes it again with just the packages listed there.
 - The packaged app is not a Python, so it needs Python 3 or uv on the computer.
 
 ### MCP
 - stdio and streamable HTTP servers, each connected once and kept running. Config can be pasted as `{"mcpServers": {…}}`. One switch for all (off by default), one per server.
-- Tools are `server__tool`, each with a policy: ask (default), auto or off. Text goes to the model, images to the card.
+- Tools are `server__tool`, each with a policy: ask (default), auto or off. Text goes to the model, images below the card (same limits as `run_python`).
 - Saved env and header values are shown as `********`.
 - Only tools: no resources, prompts or sampling.
 

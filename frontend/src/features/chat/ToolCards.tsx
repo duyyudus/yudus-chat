@@ -9,6 +9,7 @@ import {
 } from "@/components/icons";
 import { Markdown } from "@/components/Markdown";
 import { useThisChat, type ToolCall } from "./store";
+import { ToolImages, type ToolImage } from "./ToolImages";
 
 export interface SearchResult {
   n: number;
@@ -282,12 +283,7 @@ export function PythonCard({ call }: { call: ToolCall }) {
   );
 }
 
-interface ToolImage {
-  mime_type: string;
-  data: string;
-}
-
-/** MCP tools and anything else: arguments, the result, and images the tool returned. */
+/** MCP tools and anything else: the arguments and the result. */
 export function GenericToolCard({ call }: { call: ToolCall }) {
   const waiting = call.status === "needs_approval";
   const [opened, setOpen] = useState<boolean | null>(null);
@@ -298,7 +294,6 @@ export function GenericToolCard({ call }: { call: ToolCall }) {
   const server = split > 0 ? call.name.slice(0, split) : null;
   const tool = split > 0 ? call.name.slice(split + 2) : call.name;
   const preview = call.meta?.preview as string | undefined;
-  const images = (call.meta?.images as ToolImage[] | undefined) ?? [];
   const Icon = server ? PlugIcon : WrenchIcon;
   return (
     <div className={`${card} ${waiting ? "border-accent/60" : ""}`}>
@@ -331,14 +326,6 @@ export function GenericToolCard({ call }: { call: ToolCall }) {
               <pre className={pre}>{preview}</pre>
             </div>
           )}
-          {images.map((img, i) => (
-            <img
-              key={i}
-              src={`data:${img.mime_type};base64,${img.data}`}
-              alt={`Image ${i + 1} returned by ${tool}`}
-              className="max-h-80 max-w-full self-start rounded-lg"
-            />
-          ))}
         </div>
       )}
       <ApprovalBar call={call} what={server ? `${tool} from ${server}` : tool} />
@@ -346,9 +333,20 @@ export function GenericToolCard({ call }: { call: ToolCall }) {
   );
 }
 
-export function ToolCard({ call }: { call: ToolCall }) {
+function Card({ call }: { call: ToolCall }) {
   if (call.name === "web_search") return <WebSearchCard call={call} />;
   if (call.name === "fetch_page") return <FetchPageCard call={call} />;
   if (call.name === "run_python") return <PythonCard call={call} />;
   return <GenericToolCard call={call} />;
+}
+
+/** A tool call, with the images it returned below it: they show while the card is closed. */
+export function ToolCard({ call }: { call: ToolCall }) {
+  const images = (call.meta?.images as ToolImage[] | undefined) ?? [];
+  return (
+    <>
+      <Card call={call} />
+      {images.length > 0 && <ToolImages images={images} />}
+    </>
+  );
 }

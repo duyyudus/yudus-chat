@@ -230,6 +230,53 @@ async def test_python_env_is_stripped(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "yudus-py-" in r.meta["result"]
 
 
+async def test_python_images_go_to_the_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rp, "MAX_IMAGES", 2)
+    code = """
+import os, pathlib
+os.makedirs(".cache"); os.makedirs("out")
+names = ["b.png", "out/a.SVG", "c.jpg", ".cache/icon.png", "notes.txt"]
+for i, name in enumerate(names):
+    pathlib.Path(name).write_bytes(b"hi")
+    os.utime(name, (i + 1, i + 1))
+open("empty.png", "w").close()
+"""
+    r = await run_snippet(code)
+    assert r.meta["images"] == [
+        {"name": "b.png", "mime_type": "image/png", "data": "aGk="},
+        {"name": "a.SVG", "mime_type": "image/svg+xml", "data": "aGk="},
+    ]
+    assert "sees these images below the code: b.png, a.SVG" in r.text
+    assert "1 images were not shown" in r.text and "aGk" not in r.text
+    assert "images" not in (await run_snippet("1")).meta
+
+
+async def test_python_missing_package_names_the_setting() -> None:
+    r = await run_snippet("import nosuchpkg.sub")
+    assert not r.ok and "nosuchpkg is not installed" in r.text and "Extra packages" in r.text
+
+
+async def test_python_matplotlib_figures(tmp_path: Path) -> None:
+    """Needs matplotlib: uv run --with matplotlib pytest -k matplotlib"""
+    pytest.importorskip("matplotlib")
+
+    async def names(code: str) -> list[str]:
+        r = await run_snippet("import matplotlib.pyplot as plt\n" + code)
+        assert r.ok and not r.meta["stderr"], r.text
+        return [i["name"] for i in r.meta.get("images", [])]
+
+    two = "plt.plot([1, 2])\nplt.show()\nplt.plot([2, 1])\nplt.show()"
+    assert await names(two) == ["figure-1.png", "figure-2.png"]
+    assert await names("plt.plot([1, 2])") == ["figure-1.png"]  # never shown
+    assert await names("fig, ax = plt.subplots()\nfig.show()") == ["figure-1.png"]
+    # Saved and shown: once. Saved elsewhere, or as something a page can't show: still shown.
+    assert await names("plt.plot([1])\nplt.savefig('a.png')\nplt.show()") == ["a.png"]
+    assert await names("plt.plot([1])\nplt.savefig('a.pdf')\nplt.show()") == ["figure-1.png"]
+    away = str(tmp_path / "a.png")
+    assert await names(f"plt.plot([1])\nplt.savefig({away!r})") == ["figure-1.png"]
+    assert await names("plt.switch_backend('agg')\nplt.figure()\nplt.show()") == []
+
+
 async def test_python_stop_kills_the_process() -> None:
     task = asyncio.create_task(run_snippet("import time\ntime.sleep(30)"))
     await asyncio.sleep(0.5)
@@ -352,7 +399,13 @@ def test_tool_names_and_config_import() -> None:
 
 
 def test_convert_result() -> None:
-    from mcp_types import CallToolResult, ImageContent, TextContent
+    from mcp_types import (
+        BlobResourceContents,
+        CallToolResult,
+        EmbeddedResource,
+        ImageContent,
+        TextContent,
+    )
 
     ok = convert_result(
         CallToolResult(
@@ -365,6 +418,13 @@ def test_convert_result() -> None:
     assert ok.ok and ok.summary == "line one"
     assert ok.text == "line one\nline two\n\n[image: image/png]"
     assert ok.meta["images"] == [{"mime_type": "image/png", "data": "aGk="}]
+    big = ImageContent(type="image", data="A" * 4_000_004, mime_type="image/png")
+    blob = BlobResourceContents(uri="file:///a.png", mime_type="image/png", blob="aGk=")
+    mixed = convert_result(
+        CallToolResult(content=[big, EmbeddedResource(type="resource", resource=blob)])
+    )
+    assert mixed.meta["images"] == [{"mime_type": "image/png", "data": "aGk="}]
+    assert "not shown to the user" in mixed.text
     no = [TextContent(type="text", text="no")]
     bad = convert_result(CallToolResult(content=no, is_error=True))
     assert not bad.ok and bad.text == "Error: no"

@@ -4,6 +4,13 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-19: charts in replies
+
+- matplotlib figures and image files from `run_python` show below its card, also when the card is closed. Click to enlarge or save. Images from MCP tools show the same way.
+- When a package is missing, the model is told that the user can add it in Settings.
+
+The matplotlib tests are skipped unless it is there: `uv run --with matplotlib pytest -k matplotlib`. Not tested: a real model, and saving an image in the desktop window.
+
 ## 2026-12-19: resetting run_python's environment
 
 - Settings, Tools shows the folder of `run_python`'s venv, and Reset deletes it and makes it again with just the packages listed there. Refused while a snippet is running.
