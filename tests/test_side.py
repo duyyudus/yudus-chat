@@ -84,8 +84,8 @@ def test_side_chat_uses_tools(
 ) -> None:
     from yudus_chat.tools import web_search as ws
 
-    async def search(query: str, settings: dict) -> list[dict]:
-        return [{"title": "Tea", "url": "https://tea.example/", "snippet": "Yunnan"}]
+    async def search(query: str, settings: dict, http: object) -> ws.Found:
+        return ws.Found([{"title": "Tea", "url": "https://tea.example/", "snippet": "Yunnan"}])
 
     def ask_search() -> None:
         fn = {"name": "web_search", "arguments": '{"query": "tea"}'}

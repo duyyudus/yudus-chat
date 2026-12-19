@@ -388,7 +388,11 @@ async def _start_reply(
     }
     await gen.emit("message_start", start)
 
-    settings = await settings_store.get_all(request.app.state.db)
+    db = request.app.state.db
+    settings = {
+        **await settings_store.get_all(db),
+        "search_keys": await settings_store.search_keys(db),
+    }
     info = await model_info(request, ep, model)
     # A model marked as not handling tools gets none (Settings, Models).
     tools = (

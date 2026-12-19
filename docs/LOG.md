@@ -4,6 +4,18 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-19: web search fallbacks
+
+- When the search engines find almost nothing: Exa (with a key), Tavily (with or without one), then Wikipedia's full-text search and Grokipedia.
+- Our own parser for Yahoo, the only engine that still answers.
+
+**Surprises**
+- ddgs reports a captcha as "No results found", and did the same for half of Yahoo's pages, whose second layout it can't read. It also ran Yahoo's results together and let ads through as results.
+- Wikipedia answers 403 unless the client says where to reach its maker.
+- Tavily's keyless access refused the very first request from here, then worked a minute later.
+
+Not tested: Exa, or Tavily with a key; the desktop build.
+
 ## 2026-12-19: docs split
 
 The implementation plan became [BRIEF.md](BRIEF.md) (the app as it is), this log and [BACKLOG.md](BACKLOG.md). Where the plan and the code disagreed, the brief follows the code.

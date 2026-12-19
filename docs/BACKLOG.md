@@ -10,11 +10,12 @@ Built and covered by tests, with no record of a try against the real thing:
 - **Think switch** on gpt-oss and Ollama.
 - **A remote HTTP MCP server**: only stdio was tried.
 - **Extra `run_python` packages**: installing them from Settings.
+- **Exa, and Tavily with a key**: written from their API docs; only their answer to a bad key was seen for real. Tavily without a key was tried.
 - **Save dialogs** in the desktop window, by hand.
 
 ## To fix or watch
 
-- **Search engines.** On 2026-12-19 DuckDuckGo and Mojeek refused automated searches and Startpage had no results, so search leaned on Yahoo. Run `uv run pytest -m live` now and then, and update `ddgs` when engines break.
+- **Search engines.** On 2026-12-19 DuckDuckGo, Mojeek and Startpage all answered with a bot check, so search leans on Yahoo, then on the fallbacks. Run `uv run pytest -m live` now and then, and update `ddgs` when engines break. The live test passes as long as one search engine works. Drop `tools/yahoo.py` once ddgs fixes its Yahoo engine (its issues 499, 503 and 506).
 - **Log noise on Windows.** Sites that reset connections log harmless `ConnectionResetError`s from asyncio.
 
 ## To decide

@@ -8,6 +8,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
 from .. import settings_store
+from ..tools.search_apis import KEYED
 from . import mcp
 
 router = APIRouter()
@@ -45,6 +46,13 @@ class SettingsPatch(BaseModel):
     mcp_enabled: bool | None = None
 
 
+class SearchKeysPatch(BaseModel):
+    """Keys to set; "" removes one."""
+
+    exa: str | None = Field(default=None, max_length=500)
+    tavily: str | None = Field(default=None, max_length=500)
+
+
 @router.get("/settings")
 async def get_settings(request: Request) -> dict[str, Any]:
     return await settings_store.get_all(request.app.state.db)
@@ -57,3 +65,21 @@ async def put_settings(request: Request, body: SettingsPatch) -> dict[str, Any]:
     if "mcp_enabled" in changes:
         await mcp.sync(request)
     return saved
+
+
+def _which(keys: dict[str, str]) -> dict[str, bool]:
+    """What the frontend may see: never a key itself, only whether one is set."""
+    return {name: bool(keys.get(name)) for name in KEYED}
+
+
+@router.get("/settings/search-keys")
+async def get_search_keys(request: Request) -> dict[str, bool]:
+    return _which(await settings_store.search_keys(request.app.state.db))
+
+
+@router.put("/settings/search-keys")
+async def put_search_keys(request: Request, body: SearchKeysPatch) -> dict[str, bool]:
+    changes = {
+        k: v.strip() for k, v in body.model_dump(exclude_unset=True).items() if v is not None
+    }
+    return _which(await settings_store.put_search_keys(request.app.state.db, changes))

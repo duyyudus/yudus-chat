@@ -22,6 +22,7 @@ from yudus_chat.llm.client import _Turn, parse_text_tool_calls
 from yudus_chat.main import create_app
 from yudus_chat.settings_store import DEFAULTS
 from yudus_chat.tools import fetch_page as fp
+from yudus_chat.tools import search_apis
 from yudus_chat.tools import web_search as ws
 from yudus_chat.tools.registry import (
     ArgumentError,
@@ -245,15 +246,48 @@ def hit(url: str, title: str = "T", body: str = "snippet") -> dict:
     return {"href": url, "title": title, "body": body}
 
 
-def search_ctx(**search: Any) -> ToolContext:
-    return ToolContext(http=None, settings={"search": search})  # type: ignore[arg-type]
+class FakeWeb:
+    """Answers the HTTP search APIs by host: JSON, or a status code. Others get a 404."""
+
+    def __init__(self, **by_host: Any) -> None:
+        self.by_host = {h.replace("_", "."): v for h, v in by_host.items()}
+        self.requests: list[httpx.Request] = []
+        self.client = httpx.AsyncClient(transport=httpx.MockTransport(self.answer))
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        v = self.by_host.get(request.url.host, 404)
+        return httpx.Response(v) if isinstance(v, int) else httpx.Response(200, json=v)
+
+    @property
+    def hosts(self) -> list[str]:
+        return [r.url.host for r in self.requests]
+
+
+def search_ctx(
+    web: FakeWeb | None = None, keys: dict[str, str] | None = None, **search: Any
+) -> ToolContext:
+    return ToolContext(
+        http=(web or FakeWeb()).client, settings={"search": search, "search_keys": keys or {}}
+    )
+
+
+def wiki(*titles: str) -> dict:
+    hits = [{"title": t, "snippet": f"<span>{t}</span> &amp; more"} for t in titles]
+    return {"query": {"search": hits}}
+
+
+EXA = {"results": [{"title": "E", "url": "https://e.org", "highlights": ["one", "two"]}]}
+TAVILY = {
+    "results": [{"title": f"T{i}", "url": f"https://t{i}.org", "content": "c"} for i in range(3)]
+}
 
 
 async def test_search_falls_back_to_tier_two_and_dedupes(fake_ddgs: type[FakeDDGS]) -> None:
     fake_ddgs.by_engine = {
         "duckduckgo": [hit("https://a.org/x"), hit("/go/v1/cloaked"), hit("https://www.a.org/x/")],
         "yahoo": [hit("https://b.org")],
-        "wikipedia": [hit("https://a.org/x"), hit("https://c.org")],
+        "startpage": [hit("https://a.org/x"), hit("https://c.org")],
     }
     ctx = search_ctx(max_results=3)
     res = await ws.run({"query": "q"}, ctx)
@@ -264,9 +298,7 @@ async def test_search_falls_back_to_tier_two_and_dedupes(fake_ddgs: type[FakeDDG
     ]
     assert [r["n"] for r in res.meta["results"]] == [1, 2, 3]
     assert sorted(fake_ddgs.calls[:3]) == ["duckduckgo", "mojeek", "yahoo"]
-    assert sorted(fake_ddgs.calls[3:]) == ["startpage", "wikipedia"]
-    # ddgs would ask "wt.wikipedia.org" for wt-wt.
-    assert fake_ddgs.regions["wikipedia"] == "us-en" and fake_ddgs.regions["yahoo"] == "wt-wt"
+    assert fake_ddgs.calls[3:] == ["startpage"]
     assert "[2] T — https://b.org" in res.text
 
     # Numbers continue across searches in one reply.
@@ -290,6 +322,63 @@ async def test_search_asks_yahoo_again(fake_ddgs: type[FakeDDGS]) -> None:
     assert res.ok and [r["url"] for r in res.meta["results"]] == ["https://a.org"]
 
 
+async def test_search_asks_services_with_a_key_before_the_encyclopedias(
+    fake_ddgs: type[FakeDDGS],
+) -> None:
+    web = FakeWeb(api_exa_ai=EXA, api_tavily_com=TAVILY, vi_wikipedia_org=wiki("W"))
+    keys = {"exa": "key-e", "tavily": "key-t"}
+    res = await ws.run({"query": "q"}, search_ctx(web, keys, region="vn-vi"))
+    assert web.hosts == ["api.exa.ai", "api.tavily.com"]  # Exa alone found too little
+    assert [r["title"] for r in res.meta["results"]] == ["E", "T0", "T1", "T2"]
+    assert res.meta["results"][0]["snippet"] == "one … two"
+    assert "problems" not in res.meta
+    exa, tavily = web.requests
+    assert exa.headers["x-api-key"] == "key-e"
+    assert tavily.headers["authorization"] == "Bearer key-t"
+    assert json.loads(exa.content)["userLocation"] == "VN"
+    assert json.loads(tavily.content)["country"] == "vietnam"
+
+
+async def test_search_spends_no_credits_when_engines_found_enough(
+    fake_ddgs: type[FakeDDGS],
+) -> None:
+    fake_ddgs.by_engine = {"yahoo": [hit(f"https://{i}.org") for i in range(3)]}
+    web = FakeWeb(api_exa_ai=EXA)
+    res = await ws.run({"query": "q", "max_results": 10}, search_ctx(web, {"exa": "k"}))
+    assert len(res.meta["results"]) == 3 and web.hosts == []
+
+
+async def test_search_uses_tavily_without_a_key(fake_ddgs: type[FakeDDGS]) -> None:
+    web = FakeWeb(api_tavily_com=TAVILY)
+    res = await ws.run({"query": "q"}, search_ctx(web))
+    assert web.hosts == ["api.tavily.com"] and len(res.meta["results"]) == 3
+    sent = web.requests[0].headers
+    assert sent["x-tavily-access-mode"] == "keyless" and "authorization" not in sent
+
+
+async def test_search_falls_back_to_encyclopedias(fake_ddgs: type[FakeDDGS]) -> None:
+    fake_ddgs.by_engine = {"grokipedia": [hit("https://grokipedia.com/page/Tea")]}
+    web = FakeWeb(api_tavily_com=429, en_wikipedia_org=wiki("Green tea", "AC/DC?"))
+    res = await ws.run({"query": "q"}, search_ctx(web))
+    assert web.hosts == ["api.tavily.com", "en.wikipedia.org"]  # no key, so no Exa
+    assert "problems" not in res.meta  # the keyless limit is nothing the user can fix
+    assert not ws._cache  # Tavily may answer next time
+    assert [r["url"] for r in res.meta["results"]] == [
+        "https://en.wikipedia.org/wiki/Green_tea",
+        "https://en.wikipedia.org/wiki/AC/DC%3F",
+        "https://grokipedia.com/page/Tea",
+    ]
+    assert res.meta["results"][0]["snippet"] == "Green tea & more"
+
+
+async def test_search_reports_a_refused_key(fake_ddgs: type[FakeDDGS]) -> None:
+    web = FakeWeb(api_exa_ai=401, en_wikipedia_org=wiki("Tea"))
+    res = await ws.run({"query": "q"}, search_ctx(web, {"exa": "secret"}))
+    assert res.ok and res.meta["problems"] == ["Exa: the API key was refused"]
+    assert "secret" not in json.dumps(res.meta) + res.text
+    assert not ws._cache  # a corrected key counts at once
+
+
 async def test_search_does_not_wait_for_a_stuck_engine(
     fake_ddgs: type[FakeDDGS], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -310,12 +399,67 @@ async def test_search_with_nothing_tells_the_model(fake_ddgs: type[FakeDDGS]) ->
     assert not ws._cache  # so the next try really searches
 
 
+YAHOO_REDIRECT = "https://rd.search.yahoo.com/_ylt=x/RV=2/RO=10/RU={}/RK=0/RS=y-"
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        # As Yahoo does at times, each leaves a <div> open, which nests the results after it.
+        """<li><div class="dd algo relsrch"><div class="compTitle"><h3><a href="{url}">{title}</a>
+        </h3></div><div class="compText"><p>About <b>{title}</b>.</p></div>
+        <div class="compList"><a href="{url}">A link below</a></div><div></div></li>""",
+        """<div class="grp grp-talgo sngl"><div class="compTitle"><h3 class="title">
+        <a href="{url}" aria-label="{title}"><span class="title-url">Site</span>{title}</a></h3>
+        </div></div><div class="grp grp-talgo-ext"><div><div class="compText"><p>About
+        <b>{title}</b>.</p></div><div class="compList"><a href="{url}">A link below</a></div>
+        </div>""",
+    ],
+    ids=["relsrch", "talgo"],
+)
+def test_yahoo_reads_both_layouts(item: str) -> None:
+    from yudus_chat.tools.yahoo import Yahoo
+
+    def page_item(title: str, url: str) -> str:
+        return item.format(title=title, url=YAHOO_REDIRECT.format(url))
+
+    engine = Yahoo()
+    ad = page_item("Ad", "https%3a%2f%2fwww.bing.com%2faclick%3fld%3d1")
+    page = (
+        ad + page_item("One", "https%3a%2f%2fa.org%2ft") + page_item("Two", "https%3a%2f%2fb.org")
+    )
+    found = engine.post_extract_results(engine.extract_results(f"<html><body>{page}</body></html>"))
+    assert [(r.title, r.href, r.body) for r in found] == [
+        ("One", "https://a.org/t", "About One."),
+        ("Two", "https://b.org", "About Two."),
+    ]
+
+
+def test_yahoo_is_installed_in_ddgs() -> None:
+    from ddgs.engines import ENGINES
+
+    from yudus_chat.tools import yahoo
+
+    yahoo.install()
+    assert ENGINES["text"]["yahoo"] is yahoo.Yahoo
+
+
 @pytest.mark.live
 async def test_live_search() -> None:
     """Real engines: `uv run pytest -m live`. Fails when web search is broken for users."""
     ws._cache.clear()
-    res = await ws.run({"query": "history of tea"}, search_ctx())
-    assert res.ok and len(res.meta["results"]) >= 3, res.text
+    async with httpx.AsyncClient() as http:
+        ctx = ToolContext(http=http, settings={})
+        res = await ws.run({"query": "history of tea"}, ctx)
+    sites = [r["url"] for r in res.meta["results"]]
+    # Wikipedia nearly always answers, so it says nothing about the search engines.
+    assert len([u for u in sites if "wikipedia.org" not in u]) >= 3, res.text
+
+
+@pytest.mark.live
+async def test_live_wikipedia() -> None:
+    async with httpx.AsyncClient() as http:
+        assert len(await search_apis.wikipedia(http, "python asyncio tutorial", 5, "wt-wt")) >= 2
 
 
 # --- fetch_page and the SSRF guard -----------------------------------------------------
@@ -518,11 +662,13 @@ def chat(client: TestClient) -> dict:
 
 @pytest.fixture
 def results(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def search(query: str, settings: dict) -> list[dict]:
-        return [
-            {"title": f"{query} A", "url": "https://a.org", "snippet": "about a"},
-            {"title": f"{query} B", "url": "https://b.org", "snippet": "about b"},
-        ]
+    async def search(query: str, settings: dict, http: httpx.AsyncClient) -> ws.Found:
+        return ws.Found(
+            [
+                {"title": f"{query} A", "url": "https://a.org", "snippet": "about a"},
+                {"title": f"{query} B", "url": "https://b.org", "snippet": "about b"},
+            ]
+        )
 
     monkeypatch.setattr(ws, "search", search)
 
@@ -542,6 +688,34 @@ def test_tools_listed_and_toggled(client: TestClient) -> None:
     assert [t["available"] for t in client.get("/api/tools").json()] == [True, False, False]
     r = client.put("/api/settings", json={"search": {"max_results": 99}})
     assert r.status_code == 422
+
+
+def test_search_keys_never_come_back(client: TestClient) -> None:
+    url = "/api/settings/search-keys"
+    assert client.get(url).json() == {"exa": False, "tavily": False}
+    assert client.put(url, json={"exa": " sk-exa "}).json() == {"exa": True, "tavily": False}
+    assert client.put(url, json={"tavily": "sk-tav"}).json() == {"exa": True, "tavily": True}
+    for path in ("/api/settings", "/api/export", url):
+        assert "sk-" not in client.get(path).text
+    assert "sk-" not in client.put("/api/settings", json={"auto_title": False}).text
+    assert client.put(url, json={"exa": ""}).json() == {"exa": False, "tavily": True}
+
+
+def test_reply_gets_the_search_keys(
+    client: TestClient, llm: FakeLLM, chat: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    got: list[dict] = []
+
+    async def search(query: str, settings: dict, http: httpx.AsyncClient) -> ws.Found:
+        got.append(settings["search_keys"])
+        return ws.Found([])
+
+    monkeypatch.setattr(ws, "search", search)
+    client.put("/api/settings/search-keys", json={"exa": "sk-exa"})
+    llm.reply(*call_chunks(("c1", "web_search", {"query": "cats"})))
+    llm.reply(delta(content="Nothing."))
+    send(client, chat["id"], "cats?")
+    assert got == [{"exa": "sk-exa"}]
 
 
 def test_reply_with_a_tool_round(

@@ -2,14 +2,14 @@
 
 What the app is, how it works now, and why. Update it in the same commit as the behaviour it describes. What changed and when is in [LOG.md](LOG.md); what is left to do is in [BACKLOG.md](BACKLOG.md); running, building and checking are in the [README](../README.md).
 
-A minimal, chat-only UI for local LLMs served over OpenAI-compatible APIs (llama.cpp, LM Studio, Ollama, vLLM, TabbyAPI…). It does chat, tool calling and keyless web search, and nothing else.
+A minimal, chat-only UI for local LLMs served over OpenAI-compatible APIs (llama.cpp, LM Studio, Ollama, vLLM, TabbyAPI…). It does chat, tool calling and web search that needs no key, and nothing else.
 
 ## 1. Scope
 
 **In scope**
 - Any number of OpenAI-compatible endpoints, with automatic model detection.
 - Streaming chat with Markdown, code highlighting, math and collapsible reasoning.
-- Tool calling: web search without an API key, a page reader, and (off by default) a Python tool and MCP servers.
+- Tool calling: web search without an API key (Exa and Tavily as optional fallbacks), a page reader, and (off by default) a Python tool and MCP servers.
 - Local chat history: search, rename, pin, branches, temporary chats, deletion that really deletes.
 - System prompt and sampling per app, model and chat; image and text-file attachments.
 - A desktop window or a browser tab, from the same code.
@@ -114,6 +114,7 @@ JSON under `/api`; the generated reference is at `/api/docs`.
 | `POST /chats/{id}/attachments`, `GET …/{attachment_id}` | Upload (base64 JSON), then send by id; serve a file |
 | `POST /chats/{id}/summary` | Summary for "Continue in a new chat" |
 | `GET/PUT /settings` | App-wide defaults (`settings_store.py`) |
+| `GET/PUT /settings/search-keys` | Exa and Tavily keys. Only says which are set |
 | `GET /tools`, `GET/POST /tools/run_python/env` | Available tools; run_python's venv |
 | `GET/POST /mcp-servers`, `PATCH/DELETE …/{id}`, `POST …/{id}/restart`, `POST …/import` | MCP servers |
 | `GET /export`, `POST /import` | JSON backup |
@@ -189,8 +190,11 @@ Plain OpenAI function definitions in a registry (`tools/registry.py`). Results a
 **Approval.** A tool that asks pauses its call (`needs_approval`) until Run or Skip; other calls keep going, and its time limit starts after the answer. "Always allow in this chat" is stored per chat and can be revoked in the chat's settings. Search and page reading run by themselves; `run_python` and MCP tools ask by default.
 
 ### web_search
-- Each engine is asked separately, in two tiers of 7 s: `duckduckgo, yahoo, mojeek`, then `startpage, wikipedia` if there are too few results, with Yahoo asked again if it was empty. Merged without duplicates, cached 10 minutes.
+- Each engine is asked separately, in two tiers of 7 s: `duckduckgo, yahoo, mojeek`, then `startpage` if there are too few results, with Yahoo asked again if it was empty. Merged without duplicates, cached 10 minutes.
+- With fewer than 3 results, the fallbacks follow. First Exa, only if the user has set a key, then Tavily, with the user's key or else its free keyless access, which has a tight limit per IP address. They cost credits, so one at a time (`tools/search_apis.py`). Last Wikipedia and Grokipedia, since full-text Wikipedia finds something loosely related for nearly anything. The search card says when a service fails although it has a key.
+- Wikipedia refuses clients that don't identify themselves, so the app sends its name and repository address there.
 - Engines refuse scripts at times. The app doesn't try to get around that. When nothing comes back, the model is told to say search isn't working, not to answer as if it had searched.
+- Yahoo is read by our own parser (`tools/yahoo.py`): ddgs misses one of its two page layouts, runs results together and lets ads through.
 - Brave is left out: ddgs returns its results as cloaked links.
 - Results are numbered **across the conversation**, so `[n]` always means one source and follow-ups can cite earlier searches.
 
@@ -256,7 +260,7 @@ Source Serif 4 for replies (or sans, a setting), Inter for the interface, JetBra
 
 - **Other websites** (`guard.py`, in front of everything): a request from another `Origin` gets 403. Without a token, `Host` must be a loopback name (else 421), which stops DNS rebinding; otherwise any web page could reach MCP commands and `run_python`.
 - **LAN:** a host beyond loopback needs `--token`. The `/?token=…` link sets an HttpOnly, SameSite=Strict cookie; scripts send `Authorization: Bearer`. With a token every request needs it, loopback included.
-- API keys are in SQLite in the user data folder, and so also in its copies. They never go back to the frontend.
+- API keys (endpoints, search services) are in SQLite in the user data folder, and so also in its copies. They never go back to the frontend.
 - Replies are rendered without raw HTML. Links get `rel="noopener noreferrer"`. Attachments are served with `nosniff` and a sandbox CSP.
 - Fetched text is marked as untrusted data, in each result and in the system prompt.
 - Logs have warnings and a few status lines, never conversations. The windowed build writes them to `yudus-chat.log`.

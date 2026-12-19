@@ -86,6 +86,7 @@ export function WebSearchCard({ call }: { call: ToolCall }) {
   const results = (call.meta?.results as SearchResult[] | undefined) ?? [];
   const [open, setOpen] = useState(false);
   const query = (call.meta?.query as string | undefined) ?? arg(call, "query");
+  const problems = (call.meta?.problems as string[] | undefined) ?? [];
   const canOpen = results.length > 0;
   const title = call.status === "running" ? "Searching the web" : "Searched the web";
   return (
@@ -109,6 +110,9 @@ export function WebSearchCard({ call }: { call: ToolCall }) {
           />
         )}
       </button>
+      {problems.length > 0 && (
+        <p className="px-3.5 pb-2.5 text-[12.5px] text-danger">{problems.join(" · ")}</p>
+      )}
       {open && (
         <ol className="flex flex-col gap-0.5 px-2 pb-2">
           {results.map((r) => (

@@ -1,7 +1,7 @@
 """`GET /api/export` and `POST /api/import`: a JSON backup of everything the app keeps.
 
-Secrets stay out of the file: endpoint API keys and MCP env / header values are left out
-(their names are kept, so it's clear what to fill in again). Importing adds what isn't there
+Secrets stay out of the file: API keys of endpoints and search services, and MCP env / header
+values (whose names are kept, so it's clear what to fill in again). Importing adds what isn't there
 yet and never overwrites: chats and servers already present (same id / name) are skipped,
 endpoints are matched by base URL.
 """

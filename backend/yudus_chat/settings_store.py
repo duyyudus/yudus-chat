@@ -48,6 +48,29 @@ async def get_all(db: aiosqlite.Connection) -> dict[str, Any]:
     return values
 
 
+# The user's keys for search services, under their own name in the table. Not in DEFAULTS, so
+# that `get_all` (sent to the frontend and written to backups) never includes them.
+SEARCH_KEYS = "search_keys"
+
+
+async def search_keys(db: aiosqlite.Connection) -> dict[str, str]:
+    async with db.execute("SELECT value_json FROM settings WHERE key = ?", (SEARCH_KEYS,)) as cur:
+        row = await cur.fetchone()
+    return json.loads(row["value_json"]) if row else {}
+
+
+async def put_search_keys(db: aiosqlite.Connection, changes: dict[str, str]) -> dict[str, str]:
+    """Set keys; an empty one is removed."""
+    keys = {k: v for k, v in {**await search_keys(db), **changes}.items() if v}
+    await db.execute(
+        "INSERT INTO settings (key, value_json) VALUES (?, ?)"
+        " ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json",
+        (SEARCH_KEYS, json.dumps(keys)),
+    )
+    await db.commit()
+    return keys
+
+
 async def put(db: aiosqlite.Connection, changes: dict[str, Any]) -> dict[str, Any]:
     for key, value in changes.items():
         if key in DEFAULTS:

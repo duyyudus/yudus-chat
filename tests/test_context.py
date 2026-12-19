@@ -118,8 +118,8 @@ def send(client: TestClient, chat_id: str, content: str) -> list[tuple[str, dict
 def test_old_tool_results_are_left_out_and_the_reply_goes_on(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def search(query: str, settings: dict) -> list[dict]:
-        return [{"title": "T", "url": "https://a.org", "snippet": "s" * 6000}]
+    async def search(query: str, settings: dict, http: httpx.AsyncClient) -> ws.Found:
+        return ws.Found([{"title": "T", "url": "https://a.org", "snippet": "s" * 6000}])
 
     monkeypatch.setattr(ws, "search", search)
     llm = ContextLLM(limit=1_000_000)

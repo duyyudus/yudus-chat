@@ -306,6 +306,12 @@ export interface SearchSettings {
   safesearch: "on" | "moderate" | "off";
 }
 
+/** Which search services have a key. The keys themselves never leave the backend. */
+export interface SearchKeys {
+  exa: boolean;
+  tavily: boolean;
+}
+
 export interface Settings {
   system_prompt: string;
   params: Params;
@@ -461,3 +467,8 @@ export const importBackup = (data: unknown) => apiPost<ImportReport>("/import", 
 export const getSettings = () => apiGet<Settings>("/settings");
 export const putSettings = (patch: Partial<Settings>) =>
   request<Settings>("PUT", "/settings", patch);
+
+export const getSearchKeys = () => apiGet<SearchKeys>("/settings/search-keys");
+/** An empty string removes a key. */
+export const putSearchKeys = (patch: Partial<Record<keyof SearchKeys, string>>) =>
+  request<SearchKeys>("PUT", "/settings/search-keys", patch);

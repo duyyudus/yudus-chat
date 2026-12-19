@@ -39,6 +39,7 @@ import { enableNotifications, useNotify } from "@/features/chat/notify";
 import { McpSection } from "./McpServers";
 import { ModelsSection } from "./ModelsSection";
 import { PythonToolOptions } from "./PythonTool";
+import { SearchKeyFields } from "./SearchKeys";
 
 const SECTIONS = [
   { id: "endpoints", label: "Endpoints" },
@@ -653,7 +654,7 @@ function ToolsSection() {
                     {t.name}
                     {t.name === "web_search" && (
                       <span className="rounded-md bg-accent/14 px-1.5 py-0.5 text-[11.5px] font-medium text-accent-soft">
-                        keyless
+                        no key needed
                       </span>
                     )}
                   </div>
@@ -711,11 +712,14 @@ function ToolsSection() {
                       </select>
                     </label>
                   </div>
+                  <SearchKeyFields />
                   <div className="text-[12.5px] text-text-muted">
-                    Engines, tried in order:{" "}
+                    Tried in order:{" "}
                     <span className="text-text-soft">DuckDuckGo, Yahoo and Mojeek</span>, then
-                    Startpage and Wikipedia as fallback. No API key. Engines sometimes refuse
-                    automated searches.
+                    Startpage. They sometimes refuse automated searches. If they find almost
+                    nothing, the search goes to Exa (only with a key), then Tavily, and last to
+                    Wikipedia and Grokipedia. Tavily also works without a key, but only for a few
+                    searches at a time. Your keys use your own credits.
                   </div>
                 </>
               )}
