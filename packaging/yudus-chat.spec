@@ -1,7 +1,7 @@
 # PyInstaller spec: one folder (dist/Yudus Chat) with two executables sharing it.
 #   yudus-chat.exe          windowed: the standalone desktop app
 #   yudus-chat-browser.exe  console: serves the app for a browser tab (--help for options)
-# Build with build.bat, or: uv run --group build pyinstaller --noconfirm packaging/yudus-chat.spec
+# (no .exe on macOS and Linux). Build with build.bat or build.sh, or: uv run --group build pyinstaller --noconfirm packaging/yudus-chat.spec
 # ruff: noqa
 import importlib.util
 from pathlib import Path

@@ -93,7 +93,7 @@ def run(port: int = 0):
 - Entry points: `yudus-chat` (browser mode, prints the URL) and `yudus-chat --app` (pywebview window). Develop in browser mode, with Vite's hot reload.
 - On Windows pywebview uses the Edge WebView2 runtime, which ships with Windows 10/11. No Chromium is bundled, so the app stays small.
 - Things that need care in the window (not in a browser): file save dialogs for export (use `window.create_file_dialog` through a small `js_api`), opening links in the system browser instead of inside the window, and remembering window size.
-- Windows build: a PyInstaller one-folder app in `dist/Yudus Chat`, made by `build.bat` (M6). No installer: it runs from that folder.
+- Windows build: a PyInstaller one-folder app in `dist/Yudus Chat`, made by `build.bat` (M6). No installer: it runs from that folder. `build.sh` does the same on macOS and Linux (on Linux, browser mode only).
 - If pywebview is dropped, nothing else changes: browser mode is the same app.
 
 ### Repo layout
@@ -101,7 +101,7 @@ def run(port: int = 0):
 ```
 yudus-chat/
 ├─ pyproject.toml                # uv project; entry point `yudus-chat`
-├─ build.bat                     # Windows build: frontend, then PyInstaller into dist/
+├─ build.bat, build.sh           # build: frontend, then PyInstaller into dist/
 ├─ run.bat, run.sh               # run the app from the source code, no packaging
 ├─ packaging/                    # PyInstaller spec + entry, make_icon.py
 ├─ backend/yudus_chat/

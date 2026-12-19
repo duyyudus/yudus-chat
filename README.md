@@ -44,13 +44,11 @@ The data folder (`%LOCALAPPDATA%\yudus-chat` on Windows, or `--data-dir`) has a 
 
 To restore one: close the app, delete `yudus-chat.sqlite3` and any `yudus-chat.sqlite3-wal` / `-shm` next to it, then copy the backup there under the name `yudus-chat.sqlite3`. These copies are on the same disk; for one elsewhere, use Settings › Appearance & data › Export.
 
-## Windows app
+## Build the app
 
-```bat
-build.bat
-```
+Double-click `build.bat` (Windows), or run `./build.sh` (macOS, Linux). It says at the end whether the build worked, and builds everything into `dist\Yudus Chat\` (PyInstaller, 110–150 MB). Nothing is installed: run it from there, or move the folder anywhere.
 
-builds everything into `dist\Yudus Chat\` (PyInstaller, about 110 MB). Nothing is installed: run it from there, or move the folder anywhere.
+On macOS and Linux the programs have no `.exe`, and on Linux only `yudus-chat-browser` is useful: the window isn't supported there.
 
 - `yudus-chat.exe` is the standalone desktop app (its own window); `yudus-chat-browser.exe` serves the app for a browser tab and prints its URL (`--open` opens it, `--help` lists options).
 - Chats and settings live in `%LOCALAPPDATA%\yudus-chat`, apart from the app folder, so rebuilding or moving it keeps them.
