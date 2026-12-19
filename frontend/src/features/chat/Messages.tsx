@@ -13,6 +13,7 @@ import {
 import { Markdown } from "@/components/Markdown";
 import { attachmentUrl } from "@/lib/api";
 import type { Sources } from "@/lib/citations";
+import { copyText } from "@/lib/clipboard";
 import { formatBytes } from "@/lib/files";
 import { contextNotes, replyText, waitLabel } from "./derive";
 import { continueInNewChat, useContinue } from "./continue";
@@ -67,10 +68,13 @@ function CopyButton({ text, label }: { text: string; label: string }) {
       aria-label={label}
       title="Copy"
       onClick={() => {
-        void navigator.clipboard.writeText(text).then(() => {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
-        });
+        copyText(text).then(
+          () => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          },
+          () => {},
+        );
       }}
       className={iconBtn}
     >
@@ -365,7 +369,7 @@ export function AssistantReply({
     r.calls.some((c) => c.status === "running" || c.status === "needs_approval"),
   );
   const waiting = streaming && !message.content && !message.reasoning && !toolRunning;
-  const copyText = replyText(message);
+  const text = replyText(message);
   const stats: string[] = [];
   if (message.usage?.tok_per_s) stats.push(`${message.usage.tok_per_s} tok/s`);
   if (message.usage?.completion_tokens) stats.push(`${message.usage.completion_tokens} tokens`);
@@ -404,7 +408,7 @@ export function AssistantReply({
       )}
       {!streaming && (
         <div className="-ml-1.5 flex items-center gap-0.5 text-xs text-text-faint">
-          {copyText && <CopyButton text={copyText} label="Copy reply" />}
+          {text && <CopyButton text={text} label="Copy reply" />}
           <button
             type="button"
             aria-label="Regenerate"

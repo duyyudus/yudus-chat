@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { confirmDelete, goNewChat } from "@/features/chat/actions";
 import { replyText } from "@/features/chat/derive";
 import { selectPath, useChat } from "@/features/chat/store";
+import { copyText } from "@/lib/clipboard";
 import { focusComposer } from "@/lib/focus";
 import { useUi } from "./ui";
 
@@ -27,7 +28,7 @@ function copyLastReply() {
   const path = selectPath(useChat.getState());
   const last = [...path].reverse().find((m) => m.role === "assistant" && m.status !== "streaming");
   const text = last ? replyText(last) : "";
-  if (text) void navigator.clipboard.writeText(text).catch(() => {});
+  if (text) void copyText(text).catch(() => {});
 }
 
 function focusSearch() {
