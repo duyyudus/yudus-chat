@@ -1,6 +1,6 @@
 # Yudus Chat
 
-A minimal, chat-only web UI for local LLMs served over OpenAI-compatible APIs (llama.cpp, LM Studio, Ollama, vLLM, TabbyAPI…). See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
+A minimal, chat-only web UI for local LLMs served over OpenAI-compatible APIs (llama.cpp, LM Studio, Ollama, vLLM, TabbyAPI…). What it does and how it works: [docs/BRIEF.md](docs/BRIEF.md). Changes: [docs/LOG.md](docs/LOG.md). Open work: [docs/BACKLOG.md](docs/BACKLOG.md).
 
 ## Requirements
 

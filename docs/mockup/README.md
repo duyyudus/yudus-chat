@@ -1,6 +1,6 @@
 # UI mockup (reference for implementation)
 
-Visual reference for `../IMPLEMENTATION_PLAN.md`. Match the layout, spacing, colors and copy; don't copy the markup structure literally.
+The original design of the interface described in [`../BRIEF.md`](../BRIEF.md). Match the layout, spacing, colors and copy; don't copy the markup structure literally.
 
 | Screenshot | Source | Shows |
 |---|---|---|
@@ -14,4 +14,4 @@ Visual reference for `../IMPLEMENTATION_PLAN.md`. Match the layout, spacing, col
 - `{{ name }}` is a template hole, `<sc-if>` is a conditional and `<sc-for>` is a loop; their data and interaction logic is in the `class Component` script at the bottom of each file (e.g. model list, select-mode behavior, delete dialog text).
 - States not visible in the screenshots, all in `Main.dc.html`: model picker dropdown open, reasoning expanded, chat row `⋯` menu (Rename / Export as Markdown / Delete), delete confirm dialog (single and bulk), collapsed sidebar.
 
-Theme tokens and fonts are also listed in the plan, §8.
+Theme tokens and fonts are also listed in the brief, §8.

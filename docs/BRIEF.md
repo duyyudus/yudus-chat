@@ -1,0 +1,271 @@
+# Yudus Chat: brief
+
+What the app is, how it works now, and why. Update it in the same commit as the behaviour it describes. What changed and when is in [LOG.md](LOG.md); what is left to do is in [BACKLOG.md](BACKLOG.md); running, building and checking are in the [README](../README.md).
+
+A minimal, chat-only UI for local LLMs served over OpenAI-compatible APIs (llama.cpp, LM Studio, Ollama, vLLM, TabbyAPI…). It does chat, tool calling and keyless web search, and nothing else.
+
+## 1. Scope
+
+**In scope**
+- Any number of OpenAI-compatible endpoints, with automatic model detection.
+- Streaming chat with Markdown, code highlighting, math and collapsible reasoning.
+- Tool calling: web search without an API key, a page reader, and (off by default) a Python tool and MCP servers.
+- Local chat history: search, rename, pin, branches, temporary chats, deletion that really deletes.
+- System prompt and sampling per app, model and chat; image and text-file attachments.
+- A desktop window or a browser tab, from the same code.
+
+**Non-goals** (these keep it small)
+- No memory, personas, knowledge base / RAG or "assistant" features.
+- No special code for cloud providers. They work if they speak the OpenAI API.
+- No launching, downloading or managing LLM servers.
+- No voice, image generation, canvas, agents, browser automation or plugin marketplace.
+- No accounts: a single-user, local app.
+
+Rule of thumb: if a feature needs its own settings page, it probably doesn't belong.
+
+## 2. Architecture
+
+```
+Browser or window (React SPA) ──HTTP/SSE──▶ Python backend (FastAPI) ──HTTP──▶ LLM servers
+                                                 │                   └───────▶ Web, MCP servers
+                                                 └── SQLite
+```
+
+**Why a backend:** search and page fetching can't run in a browser (CORS), many local servers send no CORS headers, and a server-side tool loop is simpler, safer and survives a tab reload. Python, because `ddgs` is a Python library.
+
+| Layer | Choice | Why |
+|---|---|---|
+| Backend | Python 3.12+, FastAPI, uvicorn | Small, async, good for SSE |
+| LLM client | httpx, plain REST | No SDK needed, and it tolerates server quirks |
+| Search / pages | `ddgs` / `trafilatura` | Keyless metasearch / clean article text |
+| Storage | SQLite through `aiosqlite` | Nothing to set up |
+| Frontend | React 19, Vite, TypeScript, Tailwind v4 | Streaming Markdown and a lot of UI state; Node only at build time |
+| Markdown | `streamdown` (Shiki, KaTeX) | Copes with half-finished code fences while streaming |
+| State | zustand, TanStack Query | Small |
+| Desktop | pywebview (Edge WebView2 on Windows) | A native window without bundling Chromium |
+| MCP | the official `mcp` SDK | stdio and streamable HTTP built in |
+
+Deliberately not used: `assistant-ui` (far more than needed), LangChain or any agent framework, an ORM.
+
+The frontend talks to the backend over HTTP and SSE only. pywebview's JS bridge is used just for what a page can't do (§9), so browser mode stays the same app.
+
+### Where things are
+
+```
+backend/yudus_chat/
+  main.py             app, SPA mount, command line
+  desktop.py          window, BackendKeeper
+  guard.py            who may connect
+  db.py               schema and migrations        db_backups.py, data_lock.py
+  chat_store.py       chats: SQLite (saved) and in memory (temporary), one interface
+  *_store.py          endpoints, models, MCP servers, settings
+  generation.py       running replies, request building, titles
+  agent_loop.py       model ↔ tools loop, approvals
+  side.py, summary.py side questions, "Continue in a new chat"
+  llm/                client (streaming), discovery (models), reasoning (<think>)
+  tools/              registry, web_search, fetch_page, run_python, mcp_tools
+  routes/             the HTTP API
+frontend/src/
+  app/                shell, shortcuts, appearance
+  features/           chat, composer, sidebar, settings
+  lib/                API, SSE, citations, files, desktop bridge…
+packaging/            PyInstaller spec, icon         scripts/dev.py   dev mode
+docs/mockup/          the original design            tests/           pytest
+```
+
+## 3. Data
+
+The schema is in `db.py` (`MIGRATIONS`, versioned by `PRAGMA user_version`; append only, never edit a shipped one). Tables: `endpoints`, `model_overrides`, `chats`, `messages`, `messages_fts` (search), `attachments`, `settings`, `mcp_servers`.
+
+- **Messages are a tree.** The conversation is the path from the root to `chats.active_leaf_id`. Regenerate adds a sibling reply, editing adds a sibling user message, and `‹ n / m ›` changes the active leaf.
+- **A reply is one assistant message**, however many tool rounds it takes. Each round that ended in tool calls is kept in `tool_calls_json` as `{content, reasoning, think_ms, calls}`; the last round's text is the message's content. Going back to the model, rounds become `assistant(tool_calls)` + `tool` messages. This keeps the tree and regenerate simple.
+- **Attachments** are rows, not files, so they are deleted in the same transaction as the chat.
+- **Per-browser choices** (theme, reply font and size, notifications, last model) live in the browser's localStorage, not in the database. The theme is applied before the first paint.
+
+### Temporary chats
+Kept in memory only, never in SQLite or the logs. Gone when left, when the tab closes, when the app restarts, or after 2 hours idle. Everything else works the same. They get no model-written title. "Keep this chat" saves one. Leaving one with messages asks first (can be turned off).
+
+### Deleting
+One chat, several (select mode: checkboxes, Shift for a range, Ctrl+click to enter, Select all = all search matches) or all (type to confirm). Each is one transaction: chat, branches, attachments, search index. Deleted means gone: `PRAGMA secure_delete` and FTS5 `secure-delete` overwrite the text, and it is deleted from the database copies too.
+
+### Database copies and the data folder
+- `<data dir>/backups`: one copy before a schema upgrade (last 2 kept) and one per day of use (last 3), checked before older ones go. A database with no chats isn't copied, so a lost one can't push out good copies. A copy that can't be cleaned of a deleted chat is removed.
+- One app per data folder: an OS lock on `app.lock`, dropped when the process ends, even in a crash. The file says where the running app is.
+
+### Export and import
+One JSON file: settings, endpoints, model overrides, MCP servers, saved chats with attachments. Secrets are left out (API keys, and env / header values, whose names are kept). Import only adds: chats whose id exists are skipped, endpoints are matched by base URL, MCP servers by name.
+
+## 4. API
+
+JSON under `/api`; the generated reference is at `/api/docs`.
+
+| Path | Purpose |
+|---|---|
+| `GET /health` | Status and version |
+| `GET/POST /endpoints`, `PATCH/DELETE /endpoints/{id}` | Endpoints. The API key is never returned (`has_api_key`) |
+| `POST /endpoints/{id}/test`, `POST /endpoints/scan` | Latency and model count; probe localhost's usual ports |
+| `GET /models?refresh=1`, `PUT /models/{endpoint_id}/{model_id}` | Models with overrides merged (cached 60 s); save an override |
+| `GET /chats?q=`, `POST /chats` | List / search saved chats (with `generating`, `needs_approval`); create (`temporary`, `side`) |
+| `GET/PATCH/DELETE /chats/{id}` | Read with its message tree, update, delete |
+| `POST /chats/{id}/keep`, `POST /chats/delete`, `DELETE /chats` | Save a temporary chat; delete several; delete all |
+| `POST /chats/{id}/messages`, `POST /chats/{id}/regenerate` | **SSE**: send / write another version (`once`: another model for this reply only) |
+| `GET /chats/{id}/stream`, `POST /chats/{id}/stop` | **SSE**: re-attach to a running reply, from its start (204 if none); cancel it |
+| `POST /chats/{id}/tool-approval` | `{call_id, approve, always?}` |
+| `POST /chats/{id}/attachments`, `GET …/{attachment_id}` | Upload (base64 JSON), then send by id; serve a file |
+| `POST /chats/{id}/summary` | Summary for "Continue in a new chat" |
+| `GET/PUT /settings` | App-wide defaults (`settings_store.py`) |
+| `GET /tools`, `GET/POST /tools/run_python/env` | Available tools; run_python's venv |
+| `GET/POST /mcp-servers`, `PATCH/DELETE …/{id}`, `POST …/{id}/restart`, `POST …/import` | MCP servers |
+| `GET /export`, `POST /import` | JSON backup |
+
+### Reply events
+
+```
+user_message     the saved message                                  # send only
+message_start    {message_id, parent_id, model, created_at}         # once per reply
+prompt_progress  {processed, total}                                 # llama.cpp, TabbyAPI
+reasoning_delta  {text}
+content_delta    {text}
+tool_call        {round, call_id, name, arguments, think_ms}        # complete arguments
+tool_status      {call_id, status: running | needs_approval, arguments?}
+tool_result      {call_id, ok, status, summary, meta, duration_ms, cached}
+usage            {prompt_tokens, completion_tokens, tok_per_s, context_tokens}
+context_trimmed  {count}
+done             {finish_reason, think_ms}                          # "cancelled" after /stop
+error            {message}
+title            {chat_id, title}                                   # may follow done
+```
+
+Replies run as background tasks, at most one per chat, not inside the request: closing the tab doesn't stop them. Stop saves the partial reply. A reply that was streaming when the app died reads back as interrupted.
+
+## 5. Endpoints and models
+
+- A base URL with no path gets `/v1`. An endpoint with an empty name is named after its server and address, and follows both.
+- `GET {base}/models` gives the ids. The rest comes from the server's own API:
+
+| Server | Asked | Gives |
+|---|---|---|
+| llama.cpp | `/props` (per model in router mode) | context per slot, vision, tools, reasoning |
+| LM Studio | `/api/v0/models` | type, context, tool use, load state |
+| Ollama | `/api/version`, `/api/show` per model | context (`num_ctx` first), capabilities |
+| vLLM | nothing more | `max_model_len` is in `/models` |
+| TabbyAPI | `/props`; known by `owned_by: "tabbyAPI"` | as llama.cpp; a null `meta.n_ctx` means not loaded |
+
+- `kind: auto` starts from the `owned_by` hint or the last answer, then tries llama.cpp, LM Studio and Ollama. A fixed kind asks only that server; `generic` asks nothing.
+- Embedding, rerank and speech models are hidden, by type or by name.
+- **Overrides** per model: hidden, context length, capabilities, sampling, `extra_body` (can't replace `model`, `messages`, `tools`…) and text tool calls. Sampling layers: app < model < chat.
+- Unknown tool support counts as on, since most current local models have it. A model marked "no tools" gets none.
+
+## 6. Writing a reply
+
+1. **Request:** the system prompt (`{date}` filled in), plus the date and short notes on citing and untrusted web text when tools are on, then the active path. Failed replies are left out. Images go only to vision models; others get a note. Text files go inline as `<file name="…">`, cut at 200,000 characters.
+2. **Stream:** `reasoning_content`, `reasoning` and `<think>` tags become reasoning. Tool calls are put together from deltas.
+3. **Tools:** a round's calls run in parallel, then the loop goes on. After **max tool rounds** (default 8) the model gets `tool_choice: "none"` and must answer.
+4. **Title:** the first message is a provisional title; after the first reply the model writes a 2–6 word one, unless the chat was renamed, is temporary, or the setting is off.
+
+**Loose arguments.** Local models are careless, so broken JSON is repaired, aliases are mapped (`q` → `query`) and types coerced. An identical call within a reply reuses the first result. Any failure goes back to the model as the tool's result and never ends the reply. Calls written as `<tool_call>{json}</tool_call>` text are read only if turned on (app-wide or per model).
+
+**Optional fields.** If the server answers 400 / 422 before streaming, the request is sent again without the think and progress fields.
+
+**Think (auto / on / off), per chat.** Auto sends nothing. gpt-oss gets `reasoning_effort` high / low (it can't be switched off), Ollama `reasoning_effort` high / none, the others `chat_template_kwargs.enable_thinking`.
+
+**Timeouts.** Local servers are slow to start (loading, long prompts) and then steady, so there are two limits per model request: until the first token (600 s) and between chunks (180 s). Both are settings. What streamed before a stall is kept.
+
+**Waiting.** After 3 s the reply shows how long it has waited, after 20 s a note that the server may be loading the model. llama.cpp and TabbyAPI report how much of the prompt they have read (`return_progress`); each report restarts the first-token limit.
+
+### Long conversations
+- The header shows used / total context: amber from 70 %, red from 90 %. From 85 % a bar offers Continue in a new chat and New chat.
+- **Context full** is recognised from the server's error. The request is sent once more with older tool results replaced by a one-line note, since fetched pages are usually the bulk; the round being answered keeps its results. The reply says how many were left out. If it still doesn't fit, it fails with the token counts when known. Ollama cuts the prompt itself and says nothing.
+- **Continue in a new chat:** the model summarises the active branch and the summary goes into a new chat's message box to edit. Nothing is sent and the old chat doesn't change. The transcript has no tool results, reasoning or file contents, long messages are cut in the middle (the question is usually at either end), and it is shrunk and sent again if it doesn't fit.
+- Automatic compaction in place was left out: it gets tangled with branches and regenerate, is slow at the worst moment, and hides what the model is told.
+
+### Side questions
+Select text, then "Ask side question": a movable popup with a chat of its own. It is a temporary chat with `Chat.side` set, so everything in it is the same code as the main chat (`Thread.tsx`, one store per chat). The model gets the main chat up to the selected message, then the side chat with the passage; the main chat never changes. One per chat. It lasts until its popup is closed, the chat is deleted or the page reloads, and doesn't expire when idle.
+
+## 7. Tools
+
+Plain OpenAI function definitions in a registry (`tools/registry.py`). Results are cut at 12,000 characters (setting). Tools are switched app-wide in Settings and per chat in the composer.
+
+**Approval.** A tool that asks pauses its call (`needs_approval`) until Run or Skip; other calls keep going, and its time limit starts after the answer. "Always allow in this chat" is stored per chat and can be revoked in the chat's settings. Search and page reading run by themselves; `run_python` and MCP tools ask by default.
+
+### web_search
+- Each engine is asked separately, in two tiers of 7 s: `duckduckgo, yahoo, mojeek`, then `startpage, wikipedia` if there are too few results, with Yahoo asked again if it was empty. Merged without duplicates, cached 10 minutes.
+- Engines refuse scripts at times. The app doesn't try to get around that. When nothing comes back, the model is told to say search isn't working, not to answer as if it had searched.
+- Brave is left out: ddgs returns its results as cloaked links.
+- Results are numbered **across the conversation**, so `[n]` always means one source and follow-ups can cite earlier searches.
+
+### fetch_page
+- HTML as Markdown through trafilatura, with a plain-text fallback; text, JSON and XML as they are; no PDFs. 15 s, 5 MB and 5 redirects at most, in pages of up to 12,000 characters, cached 10 minutes.
+- **SSRF guard** in the connection layer: every connection, redirects included, resolves the host, refuses any non-public address and connects to the address it checked. A prompt-injected page can't make the model probe the LAN, and DNS rebinding can't slip through.
+- It sends a browser's headers but doesn't fake a TLS fingerprint. A site that refuses gives a clear "use another source" result.
+
+### run_python
+- **Not a sandbox:** it runs with the user's rights, so it is off by default and asks before every run.
+- Its own venv (`<data dir>/python-env`, made on first use), a fresh temp folder, none of the app's environment, 30 s (setting) and 20,000 characters per output stream. The last expression is printed, as in the REPL. Stop kills the process tree.
+- Standard library only; Settings installs extras.
+- The packaged app is not a Python, so it needs Python 3 or uv on the computer.
+
+### MCP
+- stdio and streamable HTTP servers, each connected once and kept running. Config can be pasted as `{"mcpServers": {…}}`. One switch for all (off by default), one per server.
+- Tools are `server__tool`, each with a policy: ask (default), auto or off. Text goes to the model, images to the card.
+- Saved env and header values are shown as `********`.
+- Only tools: no resources, prompts or sampling.
+
+## 8. Interface
+
+Three screens: conversation, new chat, settings (Endpoints, Models, Tools, Chat defaults, Appearance & data). The original design is in [`mockup/`](mockup/README.md).
+
+- **Sidebar:** pinned chats, then by date; search in titles and text; `⋯` menu and select mode. A dot marks chats that are writing, waiting for approval or have an unseen reply.
+- **Messages:** reasoning, text and tool cards in order; copy as Markdown or plain text (tables tab-separated), regenerate (also with another model), versions, stats. `[n]` links to its search result.
+- **Composer:** attachments (button, drop, paste), Web search, Tools, Think, Send / Stop. 10 files per message; images to 20 MB, scaled to 2048 px in the browser; UTF-8 text to 2 MB.
+- **Background replies:** when the window isn't in front, the tab title says so, a system notification is shown if turned on, and the desktop window flashes its taskbar button.
+- **Shortcuts** are in `app/shortcuts.ts`; Ctrl+/ lists them.
+- **Streaming:** `fetch` with an SSE parser (`EventSource` can't POST), applied once per animation frame. The view follows the reply only while the user is at the bottom.
+
+### Look
+Warm dark by default; light is the same roles on ivory. Tokens for both are in `frontend/src/styles/index.css`:
+
+| Token | Dark | Light | Use |
+|---|---|---|---|
+| `bg` | `#262624` | `#FAF9F5` | Main background |
+| `sidebar` | `#1F1E1D` | `#F3F1EA` | Sidebar, code blocks |
+| `surface` | `#30302E` | `#FFFFFF` | User bubble, composer, menus |
+| `surface-2` | `#3A3936` | `#EBE8DF` | Hover, selected |
+| `card` | `#2B2A28` | `#F6F4EE` | Tool cards |
+| `border` | `#45433F` | `#DAD7CD` | Inputs, menus |
+| `text` | `#F3F1EA` | `#141413` | Primary text |
+| `text-muted` | `#A8A69C` | `#5E5D58` | Secondary |
+| `text-faint` | `#8C8A80` | `#83827C` | Labels, meta |
+| `accent` | `#D97757` | `#C96442` | Send, toggles |
+| `link` | `#E8A386` | `#B4532F` | Links, citations |
+
+Source Serif 4 for replies (or sans, a setting), Inter for the interface, JetBrains Mono for code. They are free fonts in the roles claude.ai gives its own. They are bundled, so nothing is fetched at runtime.
+
+## 9. Desktop window
+
+`--app` runs the backend in a thread of the same process and loads it over HTTP, like a tab.
+
+- If an app already has the data folder, the window uses its server. When that app closes, `BackendKeeper` starts a server here, on the same port if possible, because localStorage belongs to the address.
+- The JS bridge (`lib/desktop.ts`) is for save dialogs and the taskbar flash. Backups are streamed to the chosen file by the backend.
+- Links to other sites open in the system browser.
+- Size, position and maximized are kept in `<data dir>/window.json`; a position off every screen is dropped.
+- On Linux the scripts use browser mode: the window needs GTK or Qt bindings, which uv doesn't install.
+- Builds are a PyInstaller folder with two programs, window and browser mode. No installer: it runs from where it is, with the data elsewhere.
+
+## 10. Security
+
+- **Other websites** (`guard.py`, in front of everything): a request from another `Origin` gets 403. Without a token, `Host` must be a loopback name (else 421), which stops DNS rebinding; otherwise any web page could reach MCP commands and `run_python`.
+- **LAN:** a host beyond loopback needs `--token`. The `/?token=…` link sets an HttpOnly, SameSite=Strict cookie; scripts send `Authorization: Bearer`. With a token every request needs it, loopback included.
+- API keys are in SQLite in the user data folder, and so also in its copies. They never go back to the frontend.
+- Replies are rendered without raw HTML. Links get `rel="noopener noreferrer"`. Attachments are served with `nosniff` and a sandbox CSP.
+- Fetched text is marked as untrusted data, in each result and in the system prompt.
+- Logs have warnings and a few status lines, never conversations. The windowed build writes them to `yudus-chat.log`.
+
+## 11. Testing
+
+- **pytest:** a fake OpenAI server (`respx`) for streaming and the tool loop, a fake DDGS for search, a stdio MCP server in `tests/mcp_echo_server.py`.
+- **Vitest:** stream parser, stores, text helpers.
+- **Opt-in:** `-m e2e` (the built frontend in Edge) and `-m live` (real search engines).
+- **By hand before a release:** llama.cpp, LM Studio and Ollama, each with a tool-capable and a vision model.
+
+Commands are in the [README](../README.md#checks).

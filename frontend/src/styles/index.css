@@ -8,7 +8,7 @@
 /* streamdown's code blocks pick their Shiki colours with `dark:`. */
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
-/* Theme tokens from docs/IMPLEMENTATION_PLAN.md §8. Dark is the default. */
+/* Theme tokens, also listed in docs/BRIEF.md §8. Dark is the default. */
 @theme {
   --color-bg: #262624;
   --color-sidebar: #1f1e1d;
