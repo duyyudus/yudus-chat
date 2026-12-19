@@ -112,7 +112,14 @@ export function ModelList({
                     i === active ? "bg-surface-2" : ""
                   }`}
                 >
-                  <span className="flex-1 truncate">{m.id}</span>
+                  <span
+                    className={`flex-1 truncate ${m.state === "not-loaded" ? "text-text-muted" : ""}`}
+                  >
+                    {m.id}
+                  </span>
+                  {m.state === "not-loaded" && (
+                    <span className="shrink-0 text-[11.5px] text-text-faint">not loaded</span>
+                  )}
                   {m.context_len && (
                     <span className="text-[11.5px] text-text-muted">
                       {formatTokens(m.context_len)}

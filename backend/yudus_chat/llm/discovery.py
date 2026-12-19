@@ -80,7 +80,7 @@ class ModelInfo:
     tools: bool | None = None
     reasoning: bool | None = None
     hidden: bool = False
-    # LM Studio: "loaded" / "not-loaded". None when the server doesn't say.
+    # LM Studio, TabbyAPI: "loaded" / "not-loaded". None when the server doesn't say.
     state: str | None = None
 
 
@@ -285,6 +285,14 @@ async def probe_ollama(client: httpx.AsyncClient, ep: Endpoint, models: list[Mod
     return True
 
 
+def apply_tabbyapi_state(entries: list[dict[str, Any]], models: list[ModelInfo]) -> None:
+    """/models lists every model on disk: `meta.n_ctx` is null for those not loaded."""
+    for e, m in zip(entries, models, strict=True):
+        meta = e.get("meta")
+        if isinstance(meta, dict) and "n_ctx" in meta:
+            m.state = "loaded" if _int(meta["n_ctx"]) else "not-loaded"
+
+
 async def probe_vllm(client: httpx.AsyncClient, ep: Endpoint, models: list[ModelInfo]) -> bool:
     return False  # /v1/models already has everything vLLM reports
 
@@ -311,6 +319,8 @@ async def detect(
     if ep.kind == "generic":
         return None
     owner = _kind_from_owner(entries)
+    if "tabbyapi" in (ep.kind, owner):
+        apply_tabbyapi_state(entries, models)
     if ep.kind in PROBES:
         await PROBES[ep.kind](client, ep, models)
         return ep.kind

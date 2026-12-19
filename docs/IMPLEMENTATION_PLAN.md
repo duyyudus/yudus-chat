@@ -241,7 +241,7 @@ The frontend renders a reply as a sequence of blocks: reasoning â†’ tool calls â
    - **LM Studio**: `GET {root}/api/v0/models` for `type` (llm / vlm / embeddings), `max_context_length` and load state.
    - **Ollama**: `POST {root}/api/show` per model for context length and `capabilities` (tools, vision, thinking).
    - **vLLM**: `/v1/models` already includes `max_model_len`.
-   - **TabbyAPI**: recognised by `owned_by: "tabbyAPI"`, then asked for `/props` like llama.cpp.
+   - **TabbyAPI**: recognised by `owned_by: "tabbyAPI"`, then asked for `/props` like llama.cpp. Models with a null `meta.n_ctx` are shown as not loaded.
 3. Hide embedding/rerank models automatically (by type when reported, else name heuristics like `embed`, `rerank`).
 4. Anything not reported can be set by the user under Overrides. Unknown capabilities default to "tools on", since most current local models handle tools.
 5. The model picker groups by endpoint, has a filter box and "Refresh models", and shows a status dot per endpoint.

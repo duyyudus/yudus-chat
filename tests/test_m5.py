@@ -97,6 +97,7 @@ async def test_tabbyapi_is_not_taken_for_llamacpp() -> None:
         True,
     )
     assert (other.context_len, other.vision, other.tools, other.reasoning) == (None,) * 4
+    assert (loaded.state, other.state) == ("loaded", "not-loaded")
     assert respx.calls.call_count == 3  # the other servers' APIs aren't tried
 
 

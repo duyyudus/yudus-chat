@@ -45,12 +45,11 @@ export function findModel(
   return entry && model && entry.status === "online" ? { entry, model } : null;
 }
 
-/** First visible model on the first online endpoint. */
+/** First visible model of the online endpoints, one that is loaded if possible. */
 export function firstModel(data: EndpointModels[] | undefined) {
-  for (const entry of data ?? []) {
-    if (entry.status !== "online") continue;
-    const model = visibleModels(entry)[0];
-    if (model) return { entry, model };
-  }
-  return null;
+  const all = (data ?? [])
+    .filter((entry) => entry.status === "online")
+    .flatMap((entry) => visibleModels(entry).map((model) => ({ entry, model })));
+  // One the server would have to load first is the last resort.
+  return all.find((o) => o.model.state !== "not-loaded") ?? all[0] ?? null;
 }

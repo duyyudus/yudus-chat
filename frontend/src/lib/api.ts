@@ -106,7 +106,7 @@ export interface ModelOverride {
 /** A model as the app uses it: detected values with the override on top. */
 export interface ModelInfo extends DetectedModel {
   id: string;
-  /** LM Studio: "loaded" / "not-loaded". */
+  /** LM Studio, TabbyAPI: "loaded" / "not-loaded". */
   state?: string | null;
   detected?: DetectedModel;
   override?: ModelOverride | null;

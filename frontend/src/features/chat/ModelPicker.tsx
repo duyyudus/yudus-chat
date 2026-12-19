@@ -39,12 +39,17 @@ export function ModelPicker() {
         aria-expanded={open}
         className="flex h-[38px] items-center gap-2 rounded-[10px] px-3 text-[15px] font-medium hover:bg-surface"
       >
-        <StatusDot status={current ? "online" : "unknown"} />
+        <StatusDot
+          status={current && current.model.state !== "not-loaded" ? "online" : "unknown"}
+        />
         <span className="max-w-[40vw] truncate">
           {current ? current.model.id : "Choose a model"}
         </span>
         {current && (
-          <span className="text-xs font-normal text-text-faint">{current.entry.endpoint.name}</span>
+          <span className="text-xs font-normal text-text-faint">
+            {current.entry.endpoint.name}
+            {current.model.state === "not-loaded" && " · not loaded"}
+          </span>
         )}
         <ChevronDownIcon size={14} className="text-text-muted" />
       </button>
