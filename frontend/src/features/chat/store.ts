@@ -546,6 +546,8 @@ export const useChat = create<ChatState>()((set, get) => {
         set({ streaming: false });
       }
       void refreshChatList();
+      // Left right after sending: the backend may not have had the reply running yet.
+      if (ctrl.signal.aborted && !isOpen(chatId)) setTimeout(() => void refreshChatList(), 1500);
     }
   }
 

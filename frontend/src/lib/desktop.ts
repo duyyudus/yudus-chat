@@ -1,11 +1,13 @@
 /**
- * The desktop window (pywebview) adds `window.pywebview.api`, used only for save dialogs.
+ * The desktop window (pywebview) adds `window.pywebview.api`, used for save dialogs
+ * and the taskbar button.
  * Everything else goes over HTTP, so a browser tab runs the same code without it.
  */
 
 interface DesktopApi {
   save_text(filename: string, text: string): Promise<string | null>;
   save_url(filename: string, urlPath: string): Promise<string | null>;
+  attention?(): Promise<void>;
 }
 
 declare global {
@@ -20,6 +22,13 @@ function desktopApi(): DesktopApi | null {
 }
 
 export const isDesktop = () => desktopApi() !== null;
+
+/** Flash the window's taskbar button until it is brought to the front (desktop window only). */
+export function flashTaskbar() {
+  void desktopApi()
+    ?.attention?.()
+    .catch(() => {});
+}
 
 function downloadBlob(filename: string, blob: Blob) {
   const url = URL.createObjectURL(blob);

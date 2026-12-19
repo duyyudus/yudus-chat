@@ -1,5 +1,6 @@
 """Small features around a reply and the chat list, and what depends on the model server."""
 
+import asyncio
 import json
 from collections.abc import Iterator
 
@@ -8,7 +9,7 @@ import pytest
 import respx
 from fastapi.testclient import TestClient
 
-from yudus_chat.generation import build_body
+from yudus_chat.generation import Generation, build_body
 from yudus_chat.llm.client import prompt_progress
 from yudus_chat.main import create_app
 from yudus_chat.settings_store import DEFAULTS
@@ -158,3 +159,34 @@ def test_pinned_chats_come_first_and_survive_a_backup(client: TestClient) -> Non
     assert order() == [a, c, b]
     client.patch(f"/api/chats/{a}", json={"pinned": False})
     assert order() == [c, b, a]
+
+
+def test_list_says_which_chats_are_writing(client: TestClient) -> None:
+    chat_id = client.post("/api/chats", json={"title": "t"}).json()["id"]
+
+    def state() -> tuple[bool, bool]:
+        row = client.get("/api/chats").json()[0]
+        return row["generating"], row["needs_approval"]
+
+    async def waits(gen: Generation) -> None:
+        await gen.approvals.wait("call", "run_python")
+        gen.replied = True
+        await asyncio.Event().wait()  # writing the title
+
+    assert state() == (False, False)
+    gen = Generation(chat_id, "m")
+    gens = client.app.state.generations
+
+    async def begin() -> None:
+        gens.start(gen, waits)
+        await asyncio.sleep(0)
+
+    async def answer() -> None:
+        gen.approvals.answer("call", True)
+        await asyncio.sleep(0.01)
+
+    client.portal.call(begin)
+    assert state() == (True, True)
+    client.portal.call(answer)
+    assert state() == (False, False)  # the reply is ready, even if its title isn't
+    client.portal.call(gens.stop, chat_id)

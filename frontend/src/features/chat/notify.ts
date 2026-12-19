@@ -1,0 +1,148 @@
+/**
+ * Telling the user that a reply finished, or waits for Run / Skip, while they look elsewhere:
+ * a dot in the sidebar for other chats; the tab title (or the taskbar button, in the desktop
+ * window) and, if turned on, a system notification when the window isn't in front.
+ */
+
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
+import { create } from "zustand";
+import { persist } from "zustand/middleware";
+import { listChats, type ChatSummary } from "@/lib/api";
+import { flashTaskbar } from "@/lib/desktop";
+import { chatsKey, refreshChatList } from "@/lib/queryClient";
+import { goToChat } from "./actions";
+import { useChat } from "./store";
+
+/** Off until turned on, per browser: it needs the browser's permission. */
+export const useNotify = create<{ enabled: boolean; set: (enabled: boolean) => void }>()(
+  persist((set) => ({ enabled: false, set: (enabled) => set({ enabled }) }), {
+    name: "yudus.notify",
+  }),
+);
+
+/** Other chats whose reply finished since they were last open. */
+export const useUnseen = create<{ ids: string[] }>()(() => ({ ids: [] }));
+
+export type NewsKind = "finished" | "failed" | "approval";
+interface News {
+  kind: NewsKind;
+  chatId: string;
+  title: string;
+}
+
+const TEXT: Record<NewsKind, string> = {
+  finished: "Reply ready",
+  failed: "The reply failed",
+  approval: "Waiting for you to allow a tool",
+};
+
+const away = () => document.hidden || !document.hasFocus();
+
+let pageTitle: string | null = null;
+
+function announce({ kind, chatId, title }: News) {
+  if (!away()) return;
+  pageTitle ??= document.title;
+  document.title = `● ${TEXT[kind]} – ${pageTitle}`;
+  flashTaskbar();
+  if (!useNotify.getState().enabled || !("Notification" in window)) return;
+  if (Notification.permission !== "granted") return;
+  try {
+    // The tag keeps two open tabs from showing the same notification twice.
+    const n = new Notification(TEXT[kind], { body: title || "Untitled", tag: `yudus-${chatId}` });
+    n.onclick = () => {
+      window.focus();
+      n.close();
+      if (useChat.getState().chat?.id !== chatId) goToChat(chatId);
+    };
+  } catch {
+    // Some mobile browsers only allow notifications from service workers.
+  }
+}
+
+/** Turn notifications on. Returns why not, or null when they are on. */
+export async function enableNotifications(): Promise<string | null> {
+  if (!("Notification" in window) || !window.isSecureContext) {
+    return "Notifications aren't available here. Open the app at 127.0.0.1 on this computer.";
+  }
+  if ((await Notification.requestPermission()) !== "granted") {
+    return "Notifications are blocked for this page. Allow them in the browser's site settings.";
+  }
+  useNotify.getState().set(true);
+  return null;
+}
+
+/** What changed in chats other than the open one, between two versions of the chat list. */
+export function listNews(
+  prev: ChatSummary[],
+  next: ChatSummary[],
+  openId: string | null | undefined,
+): News[] {
+  const before = new Map(prev.map((c) => [c.id, c]));
+  const news: News[] = [];
+  for (const c of next) {
+    const old = before.get(c.id);
+    if (!old || c.id === openId) continue;
+    if (old.generating && !c.generating) {
+      news.push({ kind: "finished", chatId: c.id, title: c.title });
+    } else if (c.needs_approval && !old.needs_approval) {
+      news.push({ kind: "approval", chatId: c.id, title: c.title });
+    }
+  }
+  return news;
+}
+
+/** Follow replies still being written in chats that aren't open. */
+export function useChatListNews() {
+  const openId = useChat((s) => s.chat?.id);
+  const { data } = useQuery({
+    queryKey: [...chatsKey, ""],
+    queryFn: () => listChats(""),
+    refetchInterval: (q) =>
+      q.state.data?.some((c) => c.generating && c.id !== openId) ? 2000 : false,
+    refetchIntervalInBackground: true,
+  });
+  const last = useRef<ChatSummary[]>([]);
+  useEffect(() => {
+    if (!data || data === last.current) return;
+    const news = listNews(last.current, data, openId);
+    last.current = data;
+    for (const n of news) announce(n);
+    const done = news.filter((n) => n.kind === "finished").map((n) => n.chatId);
+    if (done.length) {
+      useUnseen.setState((s) => ({ ids: [...new Set([...s.ids, ...done])] }));
+      void refreshChatList(); // a search in the sidebar shows another list
+    }
+  }, [data, openId]);
+}
+
+/** Follow the open chat, and take the marks away once the user looks. */
+export function watchOpenChat() {
+  useChat.subscribe((s, prev) => {
+    const chat = s.chat;
+    if (!chat) return;
+    if (chat.id !== prev.chat?.id) {
+      useUnseen.setState((u) =>
+        u.ids.includes(chat.id) ? { ids: u.ids.filter((id) => id !== chat.id) } : u,
+      );
+      return;
+    }
+    const reply = s.leafId ? s.messages[s.leafId] : undefined;
+    const before = s.leafId ? prev.messages[s.leafId] : undefined;
+    if (!reply || reply === before || before?.status !== "streaming") return;
+    const asks = (m: typeof reply) =>
+      m.rounds.some((r) => r.calls.some((c) => c.status === "needs_approval"));
+    const tell = (kind: NewsKind) => announce({ kind, chatId: chat.id, title: chat.title });
+    if (reply.status === "done") tell("finished");
+    else if (reply.status === "error") tell("failed");
+    else if (reply.status === "streaming" && asks(reply) && !asks(before)) tell("approval");
+  });
+  const seen = () => {
+    if (pageTitle === null || away()) return;
+    document.title = pageTitle;
+    pageTitle = null;
+  };
+  window.addEventListener("focus", seen);
+  document.addEventListener("visibilitychange", seen);
+}

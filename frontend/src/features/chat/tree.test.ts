@@ -47,6 +47,8 @@ describe("sidebar groups", () => {
       title: "",
       model_id: null,
       pinned: false,
+      generating: false,
+      needs_approval: false,
       created_at: d.toISOString(),
       updated_at: d.toISOString(),
     });

@@ -326,6 +326,8 @@ class Generation:
         self.approvals = Approvals(allow_tools)
         self.events: list[str] = []
         self.finished = False
+        # The reply is complete and saved; only the chat's title may still follow.
+        self.replied = False
         self.task: asyncio.Task[None] | None = None
         self._cond = asyncio.Condition()
 
@@ -478,6 +480,7 @@ async def run_reply(
 
     # Saving must finish even if a second cancel arrives.
     await asyncio.shield(save())
+    gen.replied = True
     if status == "error":
         await gen.emit("error", {"message": error})
     else:

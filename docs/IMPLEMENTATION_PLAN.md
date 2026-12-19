@@ -274,6 +274,7 @@ Small conveniences (added after M6):
 
 - **Regenerate with another model**: the arrow next to Regenerate. `POST /chats/{id}/regenerate` with `once: true` uses that model for one reply; the chat keeps its own.
 - **Pinned chats**: `chats.pinned` (migration 5), a "Pinned" group at the top of the sidebar, Pin / Unpin in both chat menus; kept in exports.
+- **Replies in the background** (`notify.ts`): `GET /chats` says which chats are `generating` or `needs_approval`, and the list is polled every 2 s while another chat is writing. Those chats get a dot in the sidebar, also when a reply is ready and not seen yet. When the window isn't in front, the tab title says so, and a system notification is shown if turned on (Appearance & data, per browser). The desktop window flashes its taskbar button instead: WebView2 refused the notification permission there.
 
 **Thinking control** (composer "Think: auto/on/off"): sent only where the model supports it, e.g. `chat_template_kwargs: {enable_thinking: false}` for Qwen3-style templates on llama.cpp/vLLM, or `reasoning_effort` for gpt-oss. "auto" sends nothing.
 

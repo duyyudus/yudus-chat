@@ -156,7 +156,17 @@ async def _chat_json(request: Request, store: Store, chat: Chat) -> dict[str, An
 @router.get("/chats")
 async def list_chats(request: Request, q: str | None = None) -> list[dict[str, Any]]:
     """Saved chats: pinned first, then by last activity. `q` matches titles and message text."""
-    return [c.summary() for c in await _chats(request).saved.list(q)]
+    out = []
+    for c in await _chats(request).saved.list(q):
+        gen = _gens(request).get(c.id)
+        out.append(
+            {
+                **c.summary(),
+                "generating": gen is not None and not gen.replied,
+                "needs_approval": gen is not None and bool(gen.approvals.pending()),
+            }
+        )
+    return out
 
 
 @router.post("/chats", status_code=201)

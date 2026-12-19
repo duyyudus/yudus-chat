@@ -199,6 +199,9 @@ export interface ChatSummary {
   title: string;
   model_id: string | null;
   pinned: boolean;
+  /** A reply is being written, and whether it waits for the user to allow a tool. */
+  generating: boolean;
+  needs_approval: boolean;
   created_at: string;
   updated_at: string;
 }

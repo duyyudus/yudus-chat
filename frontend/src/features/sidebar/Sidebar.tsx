@@ -25,6 +25,7 @@ import {
   pinChat,
   renameChat,
 } from "@/features/chat/actions";
+import { useUnseen } from "@/features/chat/notify";
 import { useChat } from "@/features/chat/store";
 import { listChats, type ChatSummary } from "@/lib/api";
 import { chatsKey } from "@/lib/queryClient";
@@ -259,6 +260,26 @@ export function Sidebar() {
   );
 }
 
+/** A reply in a chat that isn't open: being written, waiting for the user, or ready. */
+function ReplyDot({ chat, unseen }: { chat: ChatSummary; unseen: boolean }) {
+  const [label, color] = chat.needs_approval
+    ? ["Waiting for you to allow a tool", "bg-warn"]
+    : chat.generating
+      ? ["Writing a reply", "bg-text-faint animate-pulse"]
+      : unseen
+        ? ["New reply", "bg-accent"]
+        : [];
+  if (!label) return null;
+  return (
+    <span
+      role="img"
+      aria-label={label}
+      title={label}
+      className={`ml-auto size-2 shrink-0 rounded-full ${color}`}
+    />
+  );
+}
+
 function ChatRow({
   chat,
   active,
@@ -272,6 +293,7 @@ function ChatRow({
   checked: boolean;
   onClick: (e: React.MouseEvent) => void;
 }) {
+  const unseen = useUnseen((s) => s.ids.includes(chat.id));
   const [menu, setMenu] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(chat.title);
@@ -341,6 +363,7 @@ function ChatRow({
           />
         )}
         <span className={`truncate ${err ? "text-danger" : ""}`}>{chat.title || "Untitled"}</span>
+        {!active && <ReplyDot chat={chat} unseen={unseen} />}
       </button>
       {!selecting && (
         <button

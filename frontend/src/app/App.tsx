@@ -2,6 +2,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { ConfirmDialog } from "@/components/Dialog";
 import { ChatView } from "@/features/chat/ChatView";
+import { useChatListNews } from "@/features/chat/notify";
 import { useSelection } from "@/features/chat/store";
 import { SettingsView } from "@/features/settings/SettingsView";
 import { Sidebar } from "@/features/sidebar/Sidebar";
@@ -30,6 +31,7 @@ function Shell() {
   const { view, sidebarOpen } = useUi();
   useAutoSelectModel();
   useShortcuts();
+  useChatListNews();
   return (
     <div className="flex h-full">
       {sidebarOpen && <Sidebar />}

@@ -26,7 +26,7 @@ import {
   type ImportReport,
   type ScanResult,
 } from "@/lib/api";
-import { saveUrl } from "@/lib/desktop";
+import { isDesktop, saveUrl } from "@/lib/desktop";
 import { chatsKey } from "@/lib/queryClient";
 import { modelsKey, useModels } from "@/lib/models";
 import { StatusDot } from "@/features/chat/ModelPicker";
@@ -35,6 +35,7 @@ import { CommitTextarea, SamplingFields } from "@/features/chat/ChatSettings";
 import { deleteAllChats, listChats, type SearchSettings } from "@/lib/api";
 import { buttonDanger, buttonSecondary, Modal } from "@/components/Dialog";
 import { btn, CommitNumber, field, fieldInput, input, SettingRow, Toggle } from "./controls";
+import { enableNotifications, useNotify } from "@/features/chat/notify";
 import { McpSection } from "./McpServers";
 import { ModelsSection } from "./ModelsSection";
 import { PythonToolOptions } from "./PythonTool";
@@ -1062,6 +1063,30 @@ function BackupRows() {
   );
 }
 
+function NotifyRow() {
+  const { enabled, set } = useNotify();
+  const [problem, setProblem] = useState<string | null>(null);
+  return (
+    <SettingRow
+      title="Notify when a reply is ready"
+      sub={
+        problem ??
+        "A system notification when a reply finishes, or a tool waits for you, while another window is in front."
+      }
+    >
+      <Toggle
+        label="Notify when a reply is ready"
+        on={enabled}
+        onChange={(v) => {
+          setProblem(null);
+          if (v) void enableNotifications().then(setProblem);
+          else set(false);
+        }}
+      />
+    </SettingRow>
+  );
+}
+
 function DataSection() {
   const { data: settings } = useSettings();
   const [deleting, setDeleting] = useState(false);
@@ -1072,6 +1097,8 @@ function DataSection() {
         sub="Appearance is kept in this browser. Chats are stored on this computer only."
       />
       <AppearanceRows />
+      {/* The desktop window flashes its taskbar button instead: it gets no permission. */}
+      {!isDesktop() && <NotifyRow />}
       <SettingRow
         title="Keyboard shortcuts"
         sub={`New chat, search, sidebar, copy the last reply… (${MOD}+/ shows them anywhere).`}
