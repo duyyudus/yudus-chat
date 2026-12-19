@@ -67,6 +67,8 @@ except BaseException as e:
 """
 
 _env_lock = asyncio.Lock()
+# Snippets running now; the venv is not reset under them.
+_active = 0
 # Windows: don't flash a console window for each process.
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -172,11 +174,39 @@ async def ensure_env(data_dir: Path | None) -> Path:
     return env_python(venv)
 
 
-async def setup_env(data_dir: Path, packages: str) -> dict[str, Any]:
-    """Create the venv if needed and install `packages` (Settings, Tools)."""
+def remove_env(venv: Path) -> None:
+    """Delete the venv, or raise OSError and leave it as it was.
+
+    It is renamed first, so a file that can't be deleted (a process a snippet left behind may
+    still use it) ends up in the old folder, not in the new venv. The next reset retries it.
+    """
+    for old in venv.parent.glob(f"{venv.name}.old-*"):  # what an earlier reset couldn't delete
+        shutil.rmtree(old, ignore_errors=True)
+    if venv.exists():
+        old = venv.with_name(f"{venv.name}.old-{time.time_ns()}")
+        venv.rename(old)
+        shutil.rmtree(old, ignore_errors=True)
+
+
+async def setup_env(data_dir: Path, packages: str, reset: bool = False) -> dict[str, Any]:
+    """Create the venv if needed and install `packages` (Settings, Tools).
+
+    With `reset`, the venv is deleted first, so only `packages` are left in it.
+    """
     venv = env_dir(data_dir)
     async with _env_lock:
         logs = []
+        if reset:
+            if _active:
+                return {
+                    "ok": False,
+                    "log": "Python code is running in a chat. Stop it or let it finish, "
+                    "then reset.",
+                }
+            try:
+                await asyncio.to_thread(remove_env, venv)
+            except OSError as exc:
+                return {"ok": False, "log": f"Couldn't delete the environment: {exc}"}
         if not env_python(venv).exists():
             ok, log = await asyncio.to_thread(create_env, venv)
             logs.append(log)
@@ -189,14 +219,20 @@ async def setup_env(data_dir: Path, packages: str) -> dict[str, Any]:
 
 async def env_status(data_dir: Path | None) -> dict[str, Any]:
     if data_dir is None:
-        return {"exists": False, "path": None, "version": None}
+        return {"exists": False, "folder_exists": False, "path": None, "version": None}
     venv = env_dir(data_dir)
     py = env_python(venv)
     version = None
     if py.exists():
         ok, out = await asyncio.to_thread(_run, [str(py), "--version"], 20)
         version = out.removeprefix("Python ").strip() if ok else None
-    return {"exists": py.exists(), "path": str(venv), "version": version}
+    return {
+        "exists": py.exists(),
+        # Can be there without a working Python, and then needs a reset.
+        "folder_exists": venv.exists(),
+        "path": str(venv),
+        "version": version,
+    }
 
 
 # --- running a snippet -----------------------------------------------------------------
@@ -360,6 +396,7 @@ def format_output(o: RunOutput, timeout: float) -> str:
 
 
 async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    global _active
     code = str(args.get("code") or "")
     if not code.strip():
         return ToolResult("Error: 'code' is empty.", summary="No code", ok=False)
@@ -367,7 +404,12 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     timeout = float(opts.get("timeout") or DEFAULT_TIMEOUT)
     python = await ensure_env(ctx.data_dir)
     t0 = time.perf_counter()
-    o = await run_code(python, code, limit=timeout)
+    # No await between ensure_env and this, so a reset can't slip in.
+    _active += 1
+    try:
+        o = await run_code(python, code, limit=timeout)
+    finally:
+        _active -= 1
     ms = round((time.perf_counter() - t0) * 1000)
     ok = not o.timed_out and not o.exit_code
     summary = (

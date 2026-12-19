@@ -265,6 +265,56 @@ def test_run_python_through_a_reply(client: TestClient, llm: FakeLLM, chat: dict
     assert tool_msg == {"role": "tool", "tool_call_id": "c1", "content": "result:\n45"}
 
 
+async def test_python_env_reset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    installed: list[list[str]] = []
+
+    def install(venv: Path, packages: list[str]) -> tuple[bool, str]:
+        installed.append(packages)
+        return True, "ok"
+
+    monkeypatch.setattr(rp, "install_packages", install)
+    status = await rp.env_status(tmp_path)
+    assert not status["exists"] and not status["folder_exists"]
+    assert status["path"] == str(tmp_path / rp.ENV_DIRNAME)
+
+    assert (await rp.setup_env(tmp_path, ""))["ok"]
+    extra = tmp_path / rp.ENV_DIRNAME / "added.txt"
+    extra.write_text("x")
+    assert (await rp.setup_env(tmp_path, "numpy"))["ok"] and extra.exists()
+    assert (await rp.setup_env(tmp_path, "numpy", reset=True))["ok"]
+    assert installed == [[], ["numpy"], ["numpy"]]
+    status = await rp.env_status(tmp_path)
+    assert status["exists"] and status["version"] and not extra.exists()
+    assert not list(tmp_path.glob("*.old-*"))  # noqa: ASYNC240
+
+
+async def test_python_env_reset_refused_leaves_it_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    venv = tmp_path / rp.ENV_DIRNAME
+    venv.mkdir()
+    (venv / "keep.txt").write_text("x")
+
+    def refuse(self: Path, target: Path) -> Path:
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(Path, "rename", refuse)
+    r = await rp.setup_env(tmp_path, "", reset=True)
+    assert not r["ok"] and "in use" in r["log"]
+    assert (venv / "keep.txt").exists()
+
+
+async def test_python_env_is_not_reset_under_a_run(tmp_path: Path) -> None:
+    ctx = ToolContext(http=None, settings={}, data_dir=tmp_path)  # type: ignore[arg-type]
+    assert (await rp.setup_env(tmp_path, ""))["ok"]
+    task = asyncio.create_task(rp.run({"code": "import time; time.sleep(1.5); 7"}, ctx))
+    await asyncio.sleep(0.5)
+    r = await rp.setup_env(tmp_path, "", reset=True)
+    assert not r["ok"] and "running" in r["log"]
+    assert (await task).meta["result"] == "7"
+    assert (await rp.setup_env(tmp_path, "", reset=True))["ok"]
+
+
 # --- MCP -------------------------------------------------------------------------------
 
 

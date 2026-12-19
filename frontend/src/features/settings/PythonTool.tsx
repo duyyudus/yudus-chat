@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { useUi } from "@/app/ui";
 import { getPythonEnv, setupPythonEnv, type Settings } from "@/lib/api";
 import { btn, CommitNumber, field, fieldInput, Toggle } from "./controls";
 
@@ -16,23 +17,35 @@ export function PythonToolOptions({
   const qc = useQueryClient();
   const { data: env } = useQuery({ queryKey: envKey, queryFn: getPythonEnv });
   const [packages, setPackages] = useState(settings.run_python.packages);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"setup" | "reset" | null>(null);
   const [log, setLog] = useState<{ ok: boolean; text: string } | null>(null);
   const asks = (settings.tool_approval.run_python ?? "ask") === "ask";
 
-  const setup = async () => {
-    setBusy(true);
+  const setup = async (reset = false) => {
+    setBusy(reset ? "reset" : "setup");
     setLog(null);
     try {
-      const res = await setupPythonEnv(packages);
+      const res = await setupPythonEnv(packages, reset);
       qc.setQueryData(envKey, res);
       setLog({ ok: res.ok ?? true, text: res.log || "Done." });
     } catch (e) {
       setLog({ ok: false, text: e instanceof Error ? e.message : String(e) });
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
+
+  const askReset = () =>
+    useUi.getState().askConfirm({
+      title: "Reset the Python environment?",
+      body: packages.trim()
+        ? `Everything installed in it is deleted, including packages added by code that ran. It is then created again with: ${packages.trim()}`
+        : "Everything installed in it is deleted, including packages added by code that ran. It is then created again, empty.",
+      confirmLabel: "Reset",
+      danger: true,
+      // Not awaited: installing can take minutes, and its progress shows in this section.
+      onConfirm: () => void setup(true),
+    });
 
   return (
     <div className="flex flex-col gap-3">
@@ -81,18 +94,40 @@ export function PythonToolOptions({
             <button
               type="button"
               onClick={() => void setup()}
-              disabled={busy}
+              disabled={busy !== null}
               className={`${btn} h-[38px] shrink-0`}
             >
-              {busy ? "Installing…" : env?.exists ? "Install" : "Set up"}
+              {busy === "setup" ? "Installing…" : env?.exists ? "Install" : "Set up"}
             </button>
           </div>
         </label>
       </div>
-      <div className="text-[12px] break-all text-text-faint">
-        {env?.exists
-          ? `Environment: Python ${env.version ?? "?"} in ${env.path}`
-          : "The environment is created on first use (or with Set up)."}
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="text-[13.5px]">Environment folder</div>
+          {env?.path && (
+            <div className="font-mono text-[12px] break-all text-text-soft select-text">
+              {env.path}
+            </div>
+          )}
+          {env && (
+            <div className="text-[12.5px] text-text-faint">
+              {env.exists
+                ? `Python ${env.version ?? "(not working, try Reset)"}. Shared by all chats.`
+                : env.folder_exists
+                  ? "Not working: its Python is missing. Reset creates it again."
+                  : "Not created yet. It is made on first use, or with Set up."}
+            </div>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={askReset}
+          disabled={busy !== null || !env?.folder_exists}
+          className={`${btn} shrink-0`}
+        >
+          {busy === "reset" ? "Resetting…" : "Reset"}
+        </button>
       </div>
       {log && (
         <pre

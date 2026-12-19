@@ -4,6 +4,14 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-19: resetting run_python's environment
+
+- Settings, Tools shows the folder of `run_python`'s venv, and Reset deletes it and makes it again with just the packages listed there. Refused while a snippet is running.
+
+**Surprise:** Windows lets the venv's folder be renamed while a Python from it is running, so the app counts running snippets itself.
+
+Tried in the browser with uv and one package (`six`), which also covers installing packages from Settings. Not tested: a computer without uv; the desktop build.
+
 ## 2026-12-19: PDFs, read from the web and attached
 
 - `fetch_page` reads the text of PDFs with `pypdf`, up to 20 MB, and marks where each PDF page starts. PDFs are recognised by content, since some servers send them as `application/octet-stream`.

@@ -116,7 +116,7 @@ JSON under `/api`; the generated reference is at `/api/docs`.
 | `POST /chats/{id}/summary` | Summary for "Continue in a new chat" |
 | `GET/PUT /settings` | App-wide defaults (`settings_store.py`) |
 | `GET/PUT /settings/search-keys` | Exa and Tavily keys. Only says which are set |
-| `GET /tools`, `GET/POST /tools/run_python/env` | Available tools; run_python's venv |
+| `GET /tools`, `GET/POST /tools/run_python/env` | Available tools; run_python's venv (`reset: true` deletes it first) |
 | `GET/POST /mcp-servers`, `PATCH/DELETE …/{id}`, `POST …/{id}/restart`, `POST …/import` | MCP servers |
 | `GET /export`, `POST /import` | JSON backup |
 
@@ -208,7 +208,7 @@ Plain OpenAI function definitions in a registry (`tools/registry.py`). Results a
 ### run_python
 - **Not a sandbox:** it runs with the user's rights, so it is off by default and asks before every run.
 - Its own venv (`<data dir>/python-env`, made on first use), a fresh temp folder, none of the app's environment, 30 s (setting) and 20,000 characters per output stream. The last expression is printed, as in the REPL. Stop kills the process tree.
-- Standard library only; Settings installs extras.
+- Standard library only; Settings installs extras. It also shows the venv's folder, and Reset deletes the venv and makes it again with just the packages listed there.
 - The packaged app is not a Python, so it needs Python 3 or uv on the computer.
 
 ### MCP

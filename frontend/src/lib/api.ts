@@ -384,6 +384,8 @@ export const SECRET_MASK = "********";
 
 export interface PythonEnv {
   exists: boolean;
+  /** The folder is there, even if its Python doesn't work. */
+  folder_exists: boolean;
   path: string | null;
   version: string | null;
   ok?: boolean;
@@ -425,8 +427,8 @@ export const answerToolCall = (chatId: string, callId: string, approve: boolean,
   });
 
 export const getPythonEnv = () => apiGet<PythonEnv>("/tools/run_python/env");
-export const setupPythonEnv = (packages: string) =>
-  apiPost<PythonEnv>("/tools/run_python/env", { packages });
+export const setupPythonEnv = (packages: string, reset = false) =>
+  apiPost<PythonEnv>("/tools/run_python/env", { packages, reset });
 
 export const listMcpServers = () => apiGet<McpServer[]>("/mcp-servers");
 export const createMcpServer = (input: McpServerInput) => apiPost<McpServer>("/mcp-servers", input);

@@ -9,7 +9,6 @@ Built and covered by tests, with no record of a try against the real thing:
 - **LM Studio, Ollama, vLLM**: detection was tested against recorded response shapes only.
 - **Think switch** on gpt-oss and Ollama.
 - **A remote HTTP MCP server**: only stdio was tried.
-- **Extra `run_python` packages**: installing them from Settings.
 - **Exa, and Tavily with a key**: written from their API docs; only their answer to a bad key was seen for real. Tavily without a key was tried.
 - **Save dialogs** in the desktop window, by hand.
 

@@ -16,6 +16,8 @@ router = APIRouter()
 class EnvSetup(BaseModel):
     # Space-separated package specs, e.g. "numpy pandas sympy". Saved as the setting too.
     packages: str = Field(default="", max_length=2000)
+    # Delete the venv first, along with anything else installed in it.
+    reset: bool = False
 
 
 @router.get("/tools")
@@ -47,5 +49,5 @@ async def setup_python_env(request: Request, body: EnvSetup) -> dict[str, Any]:
     db = request.app.state.db
     current = (await settings_store.get_all(db)).get("run_python") or {}
     await settings_store.put(db, {"run_python": {**current, "packages": body.packages.strip()}})
-    result = await run_python.setup_env(data_dir, body.packages)
+    result = await run_python.setup_env(data_dir, body.packages, body.reset)
     return {**result, **await run_python.env_status(data_dir)}
