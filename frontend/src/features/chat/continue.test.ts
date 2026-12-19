@@ -7,6 +7,9 @@ describe("continue in a new chat", () => {
     expect(continuationText("Tea history", "  Tea came from China.\n")).toBe(
       "Continuing from an earlier chat, “Tea history”. Summary:\n\nTea came from China.\n\n",
     );
+    expect(continuationText("", "Tea.")).toBe(
+      "Continuing from an earlier chat. Summary:\n\nTea.\n\n",
+    );
   });
 
   it("opens a new chat with the text and the old chat's settings", () => {

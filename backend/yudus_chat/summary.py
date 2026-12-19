@@ -28,6 +28,7 @@ SUMMARY_PROMPT = (
     "Summarise the conversation below. Keep the user's goal and context; facts, figures and "
     "names that were established; decisions and the reasons for them; code, commands or "
     "wording that was settled on (verbatim when short); and open questions or next steps. "
+    "Parts marked as left out were there in the original; don't treat them as missing. "
     "Leave out greetings, dead ends and anything superseded. Write in the language of the "
     "conversation, in Markdown, in at most 500 words.\n\n<conversation>\n{transcript}\n"
     "</conversation>"
@@ -48,6 +49,17 @@ def _attachment_names(content: Any) -> list[str]:
     ]
 
 
+def shorten(text: str, limit: int) -> str:
+    """Cut `text` to `limit` characters from the middle: with a long paste, what the user asks
+    is usually above or below it."""
+    if len(text) <= limit:
+        return text
+    note = f"\n[… {len(text) - limit} characters of this message left out …]\n"
+    room = max(limit - len(note), 0)
+    tail = room // 2
+    return text[: room - tail].rstrip() + note + text[len(text) - tail :].lstrip()
+
+
 def transcript_turns(history: list[Message]) -> list[str]:
     """The active branch as `User: …` / `Assistant: …` turns. Failed replies are left out."""
     turns: list[str] = []
@@ -66,8 +78,7 @@ def transcript_turns(history: list[Message]) -> list[str]:
             text = f"[Attached: {', '.join(names)}]\n{text}".strip()
         if not text:
             continue
-        if len(text) > TURN_LIMIT:
-            text = text[:TURN_LIMIT].rstrip() + " […]"
+        text = shorten(text, TURN_LIMIT)
         turns.append(f"{'User' if m.role == 'user' else 'Assistant'}: {text}")
     return turns
 
@@ -80,7 +91,7 @@ def fit_transcript(turns: list[str], budget: int) -> str:
     """
     joined = "\n\n".join(turns)
     if len(joined) <= budget or len(turns) <= 1:
-        return joined[:budget]
+        return shorten(joined, budget)
     first, rest = turns[0], turns[1:]
     kept: list[str] = []
     used = len(first) + 80  # room for the "left out" note
@@ -91,7 +102,7 @@ def fit_transcript(turns: list[str], budget: int) -> str:
         used += len(t) + 2
     dropped = len(rest) - len(kept)
     note = f"[… {dropped} message{'s' if dropped != 1 else ''} left out to fit …]"
-    return "\n\n".join([first[: max(budget - 80, 0)], note, *kept])
+    return "\n\n".join([shorten(first, max(budget - 80, 0)), note, *kept])
 
 
 def budget_for(context_len: int | None) -> int:

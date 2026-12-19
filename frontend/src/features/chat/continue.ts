@@ -22,15 +22,18 @@ export const useContinue = create<ContinueState>()(() => ({
 
 /** The new chat's first message, for the user to edit and send. */
 export function continuationText(title: string, summary: string): string {
-  return `Continuing from an earlier chat, “${title}”. Summary:\n\n${summary.trim()}\n\n`;
+  const name = title ? `, “${title}”` : "";
+  return `Continuing from an earlier chat${name}. Summary:\n\n${summary.trim()}\n\n`;
 }
 
 export async function continueInNewChat(chat: ChatMeta): Promise<void> {
   if (useContinue.getState().busy) return;
   useContinue.setState({ busy: chat.id, error: null, errorFor: null });
   let summary: string;
+  let title: string;
   try {
-    summary = (await summarizeChat(chat.id)).summary;
+    // The title from the backend: a new chat gets its first one there.
+    ({ summary, title } = await summarizeChat(chat.id));
   } catch (e) {
     useContinue.setState({
       busy: null,
@@ -48,7 +51,7 @@ export async function continueInNewChat(chat: ChatMeta): Promise<void> {
     }
     useChat.getState().newChat({
       temporary: chat.temporary,
-      prefill: continuationText(chat.title, summary),
+      prefill: continuationText(title, summary),
       draft: { system_prompt: chat.system_prompt, params: chat.params, tools: chat.tools },
     });
     useUi.getState().navigate({ view: "chat", chatId: null });

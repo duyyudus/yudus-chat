@@ -12,7 +12,7 @@ from test_chats import COMPLETIONS, LLM, FakeLLM
 from test_context import LLAMACPP
 from yudus_chat.chat_store import Message
 from yudus_chat.main import create_app
-from yudus_chat.summary import clean_summary, fit_transcript, transcript_turns
+from yudus_chat.summary import clean_summary, fit_transcript, shorten, transcript_turns
 
 
 def msg(role: str, content: object, **kw: object) -> Message:
@@ -42,7 +42,16 @@ def test_transcript_keeps_what_was_said() -> None:
     assert turns[0] == "User: [Attached: plot.png]\nLook at this"
     assert turns[1] == "Assistant: Let me search.\n\nIt shows growth."  # no tool result
     assert turns[2] == "User: Retry"
-    assert len(turns) == 4 and turns[3].endswith(" […]") and len(turns[3]) < 6100
+    assert len(turns) == 4 and "left out …]" in turns[3] and len(turns[3]) < 6100
+
+
+def test_a_long_message_keeps_both_ends() -> None:
+    text = "Here is the log.\n" + "x" * 50_000 + "\nWhat did entry 12 carry?"
+    short = shorten(text, 6000)
+    assert len(short) <= 6000
+    assert short.startswith("Here is the log.") and short.endswith("What did entry 12 carry?")
+    assert "characters of this message left out" in short
+    assert shorten("short", 6000) == "short"
 
 
 def test_fit_keeps_the_start_and_the_latest_turns() -> None:
