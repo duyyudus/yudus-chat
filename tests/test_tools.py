@@ -289,7 +289,11 @@ TAVILY = {
 
 async def test_search_falls_back_to_tier_two_and_dedupes(fake_ddgs: type[FakeDDGS]) -> None:
     fake_ddgs.by_engine = {
-        "duckduckgo": [hit("https://a.org/x"), hit("/go/v1/cloaked"), hit("https://www.a.org/x/")],
+        "duckduckgo_lite": [
+            hit("https://a.org/x"),
+            hit("/go/v1/cloaked"),
+            hit("https://www.a.org/x/"),
+        ],
         "yahoo": [hit("https://b.org")],
         "startpage": [hit("https://a.org/x"), hit("https://c.org")],
     }
@@ -301,8 +305,8 @@ async def test_search_falls_back_to_tier_two_and_dedupes(fake_ddgs: type[FakeDDG
         "https://c.org",
     ]
     assert [r["n"] for r in res.meta["results"]] == [1, 2, 3]
-    assert sorted(fake_ddgs.calls[:3]) == ["duckduckgo", "mojeek", "yahoo"]
-    assert fake_ddgs.calls[3:] == ["startpage"]
+    assert sorted(fake_ddgs.calls[:3]) == ["bing", "duckduckgo_lite", "yahoo"]
+    assert sorted(fake_ddgs.calls[3:]) == ["duckduckgo", "mojeek", "startpage"]
     assert "[2] T — https://b.org" in res.text
 
     # Numbers continue across searches in one reply.
@@ -316,7 +320,7 @@ async def test_search_stops_after_tier_one_and_caches(fake_ddgs: type[FakeDDGS])
     res = await ws.run({"query": "Q"}, ctx)
     await ws.run({"query": "q "}, ctx)
     assert res.ok and len(res.meta["results"]) == 5  # the refusing engines don't matter
-    assert sorted(fake_ddgs.calls) == ["duckduckgo", "mojeek", "yahoo"]
+    assert sorted(fake_ddgs.calls) == ["bing", "duckduckgo_lite", "yahoo"]
 
 
 async def test_search_asks_yahoo_again(fake_ddgs: type[FakeDDGS]) -> None:
@@ -388,7 +392,10 @@ async def test_search_does_not_wait_for_a_stuck_engine(
 ) -> None:
     stuck = threading.Event()
     monkeypatch.setattr(ws, "TIER_TIMEOUT", 0.3)
-    fake_ddgs.by_engine = {"duckduckgo": lambda: stuck.wait(5), "yahoo": [hit("https://a.org")]}
+    fake_ddgs.by_engine = {
+        "duckduckgo_lite": lambda: stuck.wait(5),
+        "yahoo": [hit("https://a.org")],
+    }
     res = await ws.run({"query": "q", "max_results": 1}, search_ctx())
     stuck.set()
     assert res.ok and len(res.meta["results"]) == 1
@@ -446,6 +453,38 @@ def test_yahoo_is_installed_in_ddgs() -> None:
 
     yahoo.install()
     assert ENGINES["text"]["yahoo"] is yahoo.Yahoo
+
+
+def test_ddgs_engines_are_installed_in_ddgs() -> None:
+    from ddgs.engines import ENGINES
+
+    from yudus_chat.tools import ddgs_engines
+
+    ddgs_engines.install()
+    assert ENGINES["text"]["duckduckgo_lite"] is ddgs_engines.DuckDuckGoLite
+    assert ENGINES["text"]["bing"] is ddgs_engines.Bing
+
+
+def test_duckduckgo_lite_reads_results() -> None:
+    from yudus_chat.tools.ddgs_engines import DuckDuckGoLite
+
+    page = """<html><body><table>
+      <tr><td>1.</td><td><a rel="nofollow" href="https://a.org/t"
+        class="result-link">One</a></td></tr>
+      <tr><td></td><td class="result-snippet">About <b>One</b>.</td></tr>
+      <tr><td>2.</td><td><a rel="nofollow" href="https://duckduckgo.com/y.js?ad=1"
+        class="result-link">Ad</a></td></tr>
+      <tr><td></td><td class="result-snippet">Ad snippet.</td></tr>
+      <tr><td>3.</td><td><a rel="nofollow" href="https://b.org"
+        class="result-link">Two</a></td></tr>
+      <tr><td></td><td class="result-snippet">About Two.</td></tr>
+    </table></body></html>"""
+    engine = DuckDuckGoLite()
+    found = engine.post_extract_results(engine.extract_results(page))
+    assert [(r.title, r.href, r.body) for r in found] == [
+        ("One", "https://a.org/t", "About One."),
+        ("Two", "https://b.org", "About Two."),
+    ]
 
 
 @pytest.mark.live
@@ -610,6 +649,113 @@ async def test_refused_page_tells_the_model_to_move_on(monkeypatch: pytest.Monke
     assert res.summary == "HTTP 403 · the site refused automated access"
     assert "Don't retry this URL; use another source." in res.text
     assert fp.refusal(404, "x.org").startswith("HTTP 404 from x.org: the page doesn't exist")
+
+
+async def test_fetch_page_tries_impersonation_after_a_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str] = []
+
+    async def impersonated(url: str) -> tuple[bytes, int, str, str, str]:
+        seen.append(url)
+        html = b"<html><body><p>Recovered page content</p></body></html>"
+        return html, len(html), url, "text/html", "utf-8"
+
+    monkeypatch.setattr(fp, "_read_impersonated", impersonated)
+    fp._cache.clear()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, headers={"content-type": "text/html"}, content=b"no")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        monkeypatch.setattr(fp, "client", lambda: http)
+        page = await fp.load("https://a.org/page")
+    assert seen == ["https://a.org/page"]
+    assert "Recovered page content" in page["text"]
+    fp._cache.clear()
+
+
+async def test_fetch_page_does_not_impersonate_other_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def impersonated(url: str) -> tuple[bytes, int, str, str, str]:
+        raise AssertionError("should not be called")
+
+    monkeypatch.setattr(fp, "_read_impersonated", impersonated)
+    fp._cache.clear()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, content=b"missing")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        monkeypatch.setattr(fp, "client", lambda: http)
+        with pytest.raises(RuntimeError, match=r"HTTP 404 from a\.org"):
+            await fp.load("https://a.org/missing")
+
+
+def fake_primp_client(monkeypatch: pytest.MonkeyPatch, response: Any) -> None:
+    import primp
+
+    class Client:
+        def __init__(self, **kw: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> Any:
+            return self
+
+        async def __aexit__(self, *exc: object) -> None:
+            pass
+
+        async def request(self, method: str, url: str, **kw: Any) -> Any:
+            return response
+
+    monkeypatch.setattr(primp, "AsyncClient", Client)
+
+
+class FakePrimpResponse:
+    def __init__(self, status: int, url: str, **headers: str) -> None:
+        self.status_code = status
+        self.url = url
+        self.headers = {k.replace("_", "-"): v for k, v in headers.items()}
+        self.encoding = "utf-8"
+
+    async def aclose(self) -> None:
+        pass
+
+    async def aiter_bytes(self) -> Any:
+        yield b""
+
+
+async def test_impersonated_fetch_refuses_a_private_redirect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_dns(monkeypatch, {"pub.test": ["93.184.216.34"], "internal.test": ["10.0.0.7"]})
+    fake_primp_client(
+        monkeypatch,
+        FakePrimpResponse(302, "http://pub.test/", location="http://internal.test/admin"),
+    )
+    with pytest.raises(RuntimeError, match=r"Blocked address: internal\.test"):
+        await fp._read_impersonated("http://pub.test/")
+
+
+async def test_impersonated_fetch_respects_a_second_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_dns(monkeypatch, {"blocked.test": ["93.184.216.34"]})
+    fake_primp_client(monkeypatch, FakePrimpResponse(403, "https://blocked.test/"))
+    with pytest.raises(RuntimeError, match=r"HTTP 403 from blocked\.test: the site refused"):
+        await fp._read_impersonated("https://blocked.test/")
+
+
+async def test_guarded_proxy_refuses_private_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_dns(monkeypatch, {"internal.test": ["10.0.0.7"]})
+    async with fp.GuardedProxy() as proxy:
+        reader, writer = await asyncio.open_connection("127.0.0.1", proxy.port)
+        writer.write(b"CONNECT internal.test:443 HTTP/1.1\r\nHost: internal.test:443\r\n\r\n")
+        await writer.drain()
+        status = await reader.readline()
+        writer.close()
+    assert b"403" in status and b"Blocked address" in status
 
 
 def test_extract_html_falls_back_to_plain_text() -> None:

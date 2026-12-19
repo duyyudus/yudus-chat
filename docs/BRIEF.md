@@ -192,11 +192,11 @@ Plain OpenAI function definitions in a registry (`tools/registry.py`). Results a
 **Approval.** A tool that asks pauses its call (`needs_approval`) until Run or Skip; other calls keep going, and its time limit starts after the answer. "Always allow in this chat" is stored per chat and can be revoked in the chat's settings. Search and page reading run by themselves; `run_python` and MCP tools ask by default.
 
 ### web_search
-- Each engine is asked separately, in two tiers of 7 s: `duckduckgo, yahoo, mojeek`, then `startpage` if there are too few results, with Yahoo asked again if it was empty. Merged without duplicates, cached 10 minutes.
+- Each engine is asked separately, in two tiers of 7 s: `duckduckgo_lite, yahoo, bing`, then `duckduckgo, mojeek, startpage` if there are too few results, with Yahoo asked again if it was empty. Merged without duplicates, cached 10 minutes.
 - With fewer than 3 results, the fallbacks follow. First Exa, only if the user has set a key, then Tavily, with the user's key or else its free keyless access, which has a tight limit per IP address. They cost credits, so one at a time (`tools/search_apis.py`). Last Wikipedia and Grokipedia, since full-text Wikipedia finds something loosely related for nearly anything. The search card says when a service fails although it has a key.
 - Wikipedia refuses clients that don't identify themselves, so the app sends its name and repository address there.
 - Engines refuse scripts at times. The app doesn't try to get around that. When nothing comes back, the model is told to say search isn't working, not to answer as if it had searched.
-- Yahoo is read by our own parser (`tools/yahoo.py`): ddgs misses one of its two page layouts, runs results together and lets ads through.
+- Yahoo, DuckDuckGo Lite and Bing are read by our own engines (`tools/yahoo.py`, `tools/ddgs_engines.py`): ddgs misses one of Yahoo's two page layouts, runs results together and lets ads through; its DuckDuckGo engine asks the HTML endpoint, which answers scripts with a bot check, while the Lite endpoint works; and ddgs disables Bing. The Lite and Bing engines pin Firefox's fingerprint: ddgs picks one at random, and Chrome and Edge get the challenge.
 - Brave is left out: ddgs returns its results as cloaked links.
 - Results are numbered **across the conversation**, so `[n]` always means one source and follow-ups can cite earlier searches.
 
@@ -204,7 +204,7 @@ Plain OpenAI function definitions in a registry (`tools/registry.py`). Results a
 - HTML as Markdown through trafilatura, with a plain-text fallback; text, JSON and XML as they are. 15 s, 5 MB and 5 redirects at most, in pages of up to 12,000 characters, cached 10 minutes.
 - PDFs through pypdf, text only, with a `[PDF page n of m]` line before each page. Over 20 MB is refused; after 15 s of reading the model gets the pages read so far and is told so. Scans (no OCR), password-protected and damaged files give a clear message.
 - **SSRF guard** in the connection layer: every connection, redirects included, resolves the host, refuses any non-public address and connects to the address it checked. A prompt-injected page can't make the model probe the LAN, and DNS rebinding can't slip through.
-- It sends a browser's headers but doesn't fake a TLS fingerprint. A site that refuses gives a clear "use another source" result.
+- It sends browser headers first. If the site answers 401, 403 or 429, it asks once more as Firefox (TLS and HTTP/2 fingerprint included) through a local proxy that keeps the SSRF guard. If that is refused too, the refusal is respected and the model gets a clear "use another source" result.
 
 ### run_python
 - **Not a sandbox:** it runs with the user's rights, so it is off by default and asks before every run.

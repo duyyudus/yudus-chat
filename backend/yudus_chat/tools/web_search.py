@@ -13,9 +13,12 @@ Each engine is its own request, so one that is slow or refuses doesn't affect th
 Results are merged, deduplicated by URL and numbered across the conversation, so the model can
 cite them as `[n]`.
 
-Engines answer scripts with captchas at times (DuckDuckGo, Mojeek and Startpage all did in
-December 2026); that shows up here as no results. When nothing has any, the model is told that
-search isn't working, so that it doesn't answer as if it had searched.
+Engines answer scripts with captchas at times (ddgs's DuckDuckGo endpoint, Mojeek and
+Startpage all did in December 2026); that shows up here as no results. Yahoo, DuckDuckGo Lite
+and Bing are read by our own engines (`tools/yahoo.py`, `tools/ddgs_engines.py`): ddgs's Yahoo
+parser misses a layout, its DuckDuckGo endpoint gets the challenge while the Lite endpoint
+answers, and it disables Bing. When nothing has any results, the model is told that search
+isn't working, so that it doesn't answer as if it had searched.
 
 Brave is left out: ddgs returns its results as cloaked `search.brave.com/go/…` links, not the
 pages' own URLs, which are useless for citations and for `fetch_page`.
@@ -39,7 +42,7 @@ from .registry import Tool, ToolContext, ToolResult
 
 log = logging.getLogger(__name__)
 
-TIERS = (("duckduckgo", "yahoo", "mojeek"), ("startpage",))
+TIERS = (("duckduckgo_lite", "yahoo", "bing"), ("duckduckgo", "mojeek", "startpage"))
 RETRY = "yahoo"  # asked again in the second tier if it was empty in the first
 ENGINE_TIMEOUT = 5  # seconds, per engine request
 TIER_TIMEOUT = 7.0  # seconds, for the engines of one tier together
@@ -71,9 +74,10 @@ def _ask_engine(
     """One engine's results with usable links. Raises what ddgs raises, also for no results."""
     from ddgs import DDGS  # imported lazily: it is slow to import
 
-    from . import yahoo
+    from . import ddgs_engines, yahoo
 
     yahoo.install()
+    ddgs_engines.install()
     batch = DDGS(timeout=ENGINE_TIMEOUT).text(
         query, max_results=n, region=region, safesearch=safesearch, backend=engine
     )

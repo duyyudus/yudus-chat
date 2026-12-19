@@ -4,6 +4,30 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-19: fetch_page tries a Firefox fingerprint
+
+- When a page answers 401, 403 or 429 to the plain httpx reader, `fetch_page` asks once more with `primp` as Firefox, TLS and HTTP/2 fingerprint included. A refusal after that is respected, and other errors are not retried.
+- The primp request goes through a local HTTP proxy (`GuardedProxy`) that resolves and pins every connection to a checked public IP, and redirects are followed by hand with the same check, so the SSRF guard stays in front of both paths.
+
+**Surprises**
+- Impersonation got past fingerprint-level refusals (IGN, Quora and Zillow went 403 to 200) but not serious bot filters (G2 403, WSJ 401, Bloomberg 403).
+- Glassdoor went 200 then 403 after repeated hits from the same address, so even an impersonated fetch can be rate-limited.
+- primp keeps pooled HTTP/2 connections open after its client exits, so the local proxy has to close its side; primp logs a harmless `h2 connection driver error` about a missing TLS close_notify when it does.
+
+Not tested: the desktop build; live sites were tried in dev only.
+
+## 2026-12-19: DuckDuckGo Lite and Bing engines
+
+- Tier 1 of `web_search` is now `duckduckgo_lite, yahoo, bing`; tier 2 keeps `duckduckgo, mojeek, startpage`.
+- `tools/ddgs_engines.py` adds DuckDuckGo Lite (its results link straight to the pages) and re-enables ddgs's disabled Bing engine, both with a pinned Firefox fingerprint instead of ddgs's random browser choice.
+
+**Surprises**
+- DuckDuckGo's HTML endpoint answered HTTP 202 to every fingerprint, but the Lite endpoint answered Firefox and Safari with real results while Chrome and Edge got the challenge.
+- Bing answered Firefox with real results too; ddgs disables the engine, and its parser worked as it was.
+- ddgs hides the status code: any non-200 becomes "No results found", so a 403, a 202 challenge and a captcha look the same.
+
+Not tested: the desktop build; the live search test was run in dev.
+
 ## 2026-12-19: long tool runs
 
 - `run_python`'s default limit is 30 min instead of 30 s, and can be set up to a day (was 10 min). MCP calls get 30 min instead of 2. Long work is normal; the limits are for code and servers that hang, and Stop ends a run at any time.

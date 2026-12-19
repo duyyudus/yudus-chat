@@ -5,17 +5,24 @@ the model probe the LAN or localhost. The guard sits in the connection layer: ev
 connection (the first request and each redirect) resolves the host itself, refuses any
 address that isn't public, and connects to the address it checked. So a DNS answer that
 changes between the check and the connection (rebinding) can't slip through.
+
+When a site answers 401, 403 or 429 to the plain reader, the page is asked for once more as
+Firefox (TLS and HTTP/2 fingerprint included), through a local proxy that keeps the same
+guard. If that is refused too, the refusal is respected and the model is told to use another
+source.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import re
 import socket
 import time
+from collections.abc import AsyncIterator
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import httpcore
 import httpx
@@ -50,6 +57,9 @@ HEADERS = {
     "Upgrade-Insecure-Requests": "1",
 }
 BLOCKED = "Blocked address"
+IMPERSONATE = "firefox"
+RETRY_STATUSES = (401, 403, 429)  # the plain reader may be refused by a fingerprint check
+REDIRECT_STATUSES = (301, 302, 303, 307, 308)
 
 
 class BlockedAddressError(Exception):
@@ -75,6 +85,151 @@ async def resolve_public(host: str, port: int) -> list[str]:
     if bad or not ips:
         raise BlockedAddressError(f"{BLOCKED}: {host} resolves to a private or local address")
     return ips
+
+
+async def _connect_public(
+    host: str, port: int
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """Connect to the checked IP, never to a second DNS answer."""
+    ips = await resolve_public(host, port)
+    last: Exception | None = None
+    for ip in ips:
+        try:
+            return await asyncio.open_connection(ip, port)
+        except OSError as exc:
+            last = exc
+    raise last or RuntimeError(f"Could not connect to {host}")
+
+
+async def _reply(writer: asyncio.StreamWriter, status: int, reason: str) -> None:
+    body = reason.encode("utf-8", errors="replace")
+    try:
+        writer.write(
+            f"HTTP/1.1 {status} {reason}\r\nContent-Length: {len(body)}\r\n"
+            f"Connection: close\r\n\r\n".encode("latin1")
+            + body
+        )
+        await writer.drain()
+    except OSError:
+        pass
+
+
+async def _relay(
+    reader: asyncio.StreamReader,
+    remote_writer: asyncio.StreamWriter,
+    remote_reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+) -> None:
+    async def pipe(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
+        try:
+            while data := await src.read(65536):
+                dst.write(data)
+                await dst.drain()
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            with contextlib.suppress(OSError):
+                dst.close()
+
+    await asyncio.gather(pipe(reader, remote_writer), pipe(remote_reader, writer))
+
+
+class GuardedProxy:
+    """A local HTTP proxy that only reaches public addresses.
+
+    primp connects through it, so its own TLS fingerprint stays intact while every connection
+    (including redirects) is resolved and pinned here, like GuardedBackend.
+    """
+
+    def __init__(self) -> None:
+        self.server: asyncio.Server | None = None
+        self.port = 0
+        self._writers: set[asyncio.StreamWriter] = set()
+
+    async def __aenter__(self) -> GuardedProxy:
+        self.server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
+        self.port = self.server.sockets[0].getsockname()[1]
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        if self.server is not None:
+            self.server.close()
+            for writer in list(self._writers):
+                with contextlib.suppress(OSError):
+                    writer.close()
+            await self.server.wait_closed()
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        remote: asyncio.StreamWriter | None = None
+        self._writers.add(writer)
+        try:
+            line = await reader.readline()
+            if not line:
+                return
+            try:
+                method, target, version = line.decode("latin1").strip().split(" ", 2)
+            except ValueError:
+                await _reply(writer, 400, "Bad Request")
+                return
+            headers: list[bytes] = []
+            while True:
+                header = await reader.readline()
+                if not header or header in (b"\r\n", b"\n"):
+                    break
+                headers.append(header)
+            if method.upper() == "CONNECT":
+                host, _, port_text = target.rpartition(":")
+                host = host.strip("[]")
+                try:
+                    port = int(port_text)
+                except ValueError:
+                    await _reply(writer, 400, "Bad Request")
+                    return
+                remote_reader, remote_writer = await _connect_public(host, port)
+                remote = remote_writer
+                writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                await writer.drain()
+                await _relay(reader, remote_writer, remote_reader, writer)
+            else:
+                parts = urlsplit(target)
+                if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+                    await _reply(writer, 400, "Bad Request")
+                    return
+                port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+                remote_reader, remote_writer = await _connect_public(parts.hostname, port)
+                remote = remote_writer
+                path = parts.path or "/"
+                if parts.query:
+                    path += "?" + parts.query
+                forwarded = [
+                    h
+                    for h in headers
+                    if h.split(b":", 1)[0].strip().lower()
+                    not in (b"connection", b"proxy-connection")
+                ]
+                forwarded.append(b"Connection: close\r\n")
+                remote_writer.write(
+                    f"{method} {path} {version}\r\n".encode("latin1")
+                    + b"".join(forwarded)
+                    + b"\r\n"
+                )
+                await remote_writer.drain()
+                await _relay(reader, remote_writer, remote_reader, writer)
+        except BlockedAddressError as exc:
+            await _reply(writer, 403, str(exc))
+        except (OSError, httpcore.ConnectError, RuntimeError):
+            await _reply(writer, 502, "Bad Gateway")
+        finally:
+            self._writers.discard(writer)
+            for w in (remote, writer):
+                if w is not None:
+                    w.close()
+                    with contextlib.suppress(OSError):
+                        await w.wait_closed()
 
 
 class GuardedBackend(httpcore.AsyncNetworkBackend):
@@ -202,8 +357,8 @@ _cache: dict[str, tuple[float, dict[str, Any]]] = {}
 def refusal(status: int, host: str) -> str:
     """Why a page couldn't be read, worded so the model moves on to another source.
 
-    Many sites refuse automated readers (403, 401, 429). That refusal is respected: the reader
-    doesn't disguise itself to get around it.
+    Many sites refuse automated readers (403, 401, 429). The reader tries once more as Firefox;
+    if that is refused too, the refusal is respected and the model moves on.
     """
     if status in (401, 403):
         why = "the site refused automated access"
@@ -225,32 +380,32 @@ def is_pdf(ctype: str, raw: bytes) -> bool:
     return b"%PDF-" in raw[:1024]
 
 
-async def load(url: str) -> dict[str, Any]:
-    """Fetch and extract a page: {url, title, text, kind}. Cached for 10 minutes."""
-    hit = _cache.get(url)
-    if hit and time.monotonic() - hit[0] < CACHE_SECONDS:
-        return hit[1]
-    async with client().stream("GET", url) as r:
-        if r.status_code >= 400:
-            raise RuntimeError(refusal(r.status_code, r.url.host or ""))
-        ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()
-        chunks: list[bytes] = []
-        size = 0
-        limit = MAX_BYTES
-        async for chunk in r.aiter_bytes():
-            chunks.append(chunk)
-            size += len(chunk)
-            if size > limit == MAX_BYTES and is_pdf(ctype, b"".join(chunks)):
-                limit = MAX_PDF_BYTES
-            if size > limit:
-                break
-        raw = b"".join(chunks)
-        pdf = is_pdf(ctype, raw)
-        if pdf and size > MAX_PDF_BYTES:  # half a PDF can't be read, unlike half a page
-            raise RuntimeError(f"This PDF is too big (over {MAX_PDF_BYTES // 1024**2} MB)")
-        raw = raw[:limit]
-        final_url = str(r.url)
-        encoding = r.encoding or "utf-8"
+class _Refused(Exception):
+    def __init__(self, status: int, host: str) -> None:
+        self.status = status
+        self.host = host
+
+
+async def _read_body(chunks: AsyncIterator[bytes], ctype: str) -> tuple[bytes, int]:
+    parts: list[bytes] = []
+    size = 0
+    limit = MAX_BYTES
+    async for chunk in chunks:
+        parts.append(chunk)
+        size += len(chunk)
+        if size > limit == MAX_BYTES and is_pdf(ctype, b"".join(parts)):
+            limit = MAX_PDF_BYTES
+        if size > limit:
+            break
+    return b"".join(parts)[:limit], size
+
+
+async def _extract_page(
+    raw: bytes, size: int, final_url: str, ctype: str, encoding: str
+) -> dict[str, Any]:
+    pdf = is_pdf(ctype, raw)
+    if pdf and size > MAX_PDF_BYTES:  # half a PDF can't be read, unlike half a page
+        raise RuntimeError(f"This PDF is too big (over {MAX_PDF_BYTES // 1024**2} MB)")
     if pdf:
         title, text = await asyncio.to_thread(extract_pdf, raw)
         kind = "pdf"
@@ -272,7 +427,93 @@ async def load(url: str) -> dict[str, Any]:
         title, text, kind = "", raw.decode(encoding, errors="replace"), "text"
     else:
         raise RuntimeError(f"Can't read this kind of content ({ctype or 'unknown type'})")
-    page = {"url": final_url, "title": title, "text": text, "kind": kind}
+    return {"url": final_url, "title": title, "text": text, "kind": kind}
+
+
+async def _read_httpx(url: str) -> tuple[bytes, int, str, str, str]:
+    async with client().stream("GET", url) as r:
+        if r.status_code >= 400:
+            raise _Refused(r.status_code, r.url.host or "")
+        ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()
+        raw, size = await _read_body(r.aiter_bytes(), ctype)
+        final_url = str(r.url)
+        encoding = r.encoding or "utf-8"
+    return raw, size, final_url, ctype, encoding
+
+
+async def _read_impersonated(url: str) -> tuple[bytes, int, str, str, str]:
+    import primp
+
+    current = url
+    try:
+        async with (
+            GuardedProxy() as proxy,
+            primp.AsyncClient(
+                impersonate=IMPERSONATE,
+                proxy=proxy.url,
+                timeout=TIMEOUT.read,
+                connect_timeout=TIMEOUT.connect,
+                follow_redirects=False,
+            ) as http,
+        ):
+            for redirect in range(MAX_REDIRECTS + 1):
+                parts = urlsplit(current)
+                if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+                    raise RuntimeError(f"Can't follow a redirect to {current}")
+                port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+                try:
+                    await resolve_public(parts.hostname, port)
+                except BlockedAddressError as exc:
+                    raise RuntimeError(str(exc)) from exc
+                resp = await http.request("GET", current, stream=True)
+                location = resp.headers.get("location")
+                if resp.status_code in REDIRECT_STATUSES and location:
+                    await resp.aclose()
+                    if redirect == MAX_REDIRECTS:
+                        raise RuntimeError("Too many redirects")
+                    current = urljoin(current, location)
+                    continue
+                if resp.status_code >= 400:
+                    host = urlsplit(resp.url).hostname or parts.hostname
+                    await resp.aclose()
+                    raise RuntimeError(refusal(resp.status_code, host))
+                ctype = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+                final_url = str(resp.url)
+                encoding = resp.encoding or "utf-8"
+                try:
+                    raw, size = await _read_body(resp.aiter_bytes(), ctype)
+                finally:
+                    await resp.aclose()
+                return raw, size, final_url, ctype, encoding
+    except primp.TimeoutError as exc:
+        raise RuntimeError("The page took too long to load") from exc
+    except primp.DNSError as exc:
+        host = urlsplit(current).hostname or current
+        raise RuntimeError(f"Could not resolve {host}") from exc
+    except primp.ConnectError as exc:
+        host = urlsplit(current).hostname or current
+        raise RuntimeError(
+            f"Could not connect to {host} (the connection was refused or reset)"
+        ) from exc
+    except primp.RedirectError as exc:
+        raise RuntimeError("Too many redirects") from exc
+    except primp.PrimpError as exc:
+        raise RuntimeError(str(exc) or type(exc).__name__) from exc
+    raise RuntimeError("Too many redirects")
+
+
+async def load(url: str) -> dict[str, Any]:
+    """Fetch and extract a page: {url, title, text, kind}. Cached for 10 minutes."""
+    hit = _cache.get(url)
+    if hit and time.monotonic() - hit[0] < CACHE_SECONDS:
+        return hit[1]
+    try:
+        raw, size, final_url, ctype, encoding = await _read_httpx(url)
+    except _Refused as exc:
+        if exc.status not in RETRY_STATUSES:
+            raise RuntimeError(refusal(exc.status, exc.host)) from None
+        raw, size, final_url, ctype, encoding = await _read_impersonated(url)
+    page = await _extract_page(raw, size, final_url, ctype, encoding)
     _cache[url] = (time.monotonic(), page)
     if len(_cache) > 64:
         _cache.pop(next(iter(_cache)))

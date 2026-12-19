@@ -14,7 +14,7 @@ Built and covered by tests, with no record of a try against the real thing:
 
 ## To fix or watch
 
-- **Search engines.** On 2026-12-19 DuckDuckGo, Mojeek and Startpage all answered with a bot check, so search leans on Yahoo, then on the fallbacks. Run `uv run pytest -m live` now and then, and update `ddgs` when engines break. The live test passes as long as one search engine works. Drop `tools/yahoo.py` once ddgs fixes its Yahoo engine (its issues 499, 503 and 506).
+- **Search engines.** On 2026-12-19 ddgs's DuckDuckGo endpoint, Mojeek and Startpage all answered with a bot check, so tier 1 uses Yahoo and our own DuckDuckGo Lite and Bing engines (`tools/ddgs_engines.py`), with Firefox fingerprints pinned; tier 2 keeps ddgs's engines as fallback. Run `uv run pytest -m live` now and then, and update `ddgs` when engines break. The live test passes as long as one search engine works. Drop `tools/yahoo.py` once ddgs fixes its Yahoo engine (its issues 499, 503 and 506).
 - **Log noise on Windows.** Sites that reset connections log harmless `ConnectionResetError`s from asyncio.
 
 ## To decide
