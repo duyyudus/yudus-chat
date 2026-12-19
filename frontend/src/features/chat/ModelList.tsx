@@ -92,9 +92,11 @@ export function ModelList({
           <div key={g.entry.endpoint.id}>
             <div className="flex justify-between gap-3 px-2.5 pt-2 pb-1 text-xs text-text-muted">
               <span>{g.entry.endpoint.name}</span>
-              <span className="truncate font-mono text-text-faint">
-                {g.entry.endpoint.base_url}
-              </span>
+              {!g.entry.endpoint.auto_name && (
+                <span className="truncate font-mono text-text-faint">
+                  {g.entry.endpoint.base_url}
+                </span>
+              )}
             </div>
             {g.models.map((m, mi) => {
               const i = g.start + mi;

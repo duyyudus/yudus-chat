@@ -54,7 +54,7 @@ export function ModelsSection() {
         <div key={e.endpoint.id} className="flex flex-col gap-2">
           <h3 className="flex items-baseline gap-2 text-[13px] text-text-muted">
             <span className="font-medium text-text-soft">{e.endpoint.name}</span>
-            {e.server && e.server !== e.endpoint.name && (
+            {e.server && !e.endpoint.auto_name && e.server !== e.endpoint.name && (
               <span className="text-text-faint">{e.server}</span>
             )}
           </h3>

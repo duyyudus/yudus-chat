@@ -64,6 +64,8 @@ export interface Health {
 export interface Endpoint {
   id: string;
   name: string;
+  /** `name` is made from the server software and address, and follows them. */
+  auto_name: boolean;
   base_url: string;
   has_api_key: boolean;
   enabled: boolean;
@@ -73,6 +75,7 @@ export interface Endpoint {
 }
 
 export interface EndpointInput {
+  /** Empty: named automatically. */
   name?: string;
   base_url?: string;
   /** Omit to keep the saved key; "" clears it. */
@@ -143,7 +146,7 @@ export const getHealth = (signal?: AbortSignal) => apiGet<Health>("/health", { s
 export const listModels = (refresh = false) =>
   apiGet<EndpointModels[]>(`/models${refresh ? "?refresh=1" : ""}`);
 
-export const createEndpoint = (input: EndpointInput & { name: string; base_url: string }) =>
+export const createEndpoint = (input: EndpointInput & { base_url: string }) =>
   apiPost<Endpoint>("/endpoints", input);
 export const updateEndpoint = (id: string, input: EndpointInput) =>
   apiPatch<Endpoint>(`/endpoints/${id}`, input);

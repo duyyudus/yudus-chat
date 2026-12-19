@@ -9,12 +9,19 @@ from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
 from .. import endpoint_store as store
 from .. import model_store
 from ..endpoint_store import Endpoint
-from ..llm.discovery import Discovery, ModelInfo, api_base, discover, scan_localhost
+from ..llm.discovery import (
+    SERVER_NAMES,
+    Discovery,
+    ModelInfo,
+    api_base,
+    discover,
+    scan_localhost,
+)
 
 router = APIRouter()
 
@@ -30,11 +37,13 @@ def _check_url(v: str) -> str:
 
 
 BaseUrl = Annotated[str, AfterValidator(_check_url)]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]
 Kind = Literal["auto", "llamacpp", "lmstudio", "ollama", "vllm", "tabbyapi", "generic"]
 
 
 class EndpointCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=100)
+    # Empty: named after the server software and address.
+    name: Name = ""
     base_url: BaseUrl
     api_key: str | None = None
     enabled: bool = True
@@ -42,7 +51,7 @@ class EndpointCreate(BaseModel):
 
 
 class EndpointPatch(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=100)
+    name: Name | None = None
     base_url: BaseUrl | None = None
     # Omit to keep the saved key; "" or null clears it.
     api_key: str | None = None
@@ -76,6 +85,10 @@ class ModelCache:
         self._entries[ep.id] = (time.monotonic(), key, result)
         return result
 
+    def kind(self, ep: Endpoint) -> str | None:
+        """The server software: as set by the user, else as last detected."""
+        return ep.kind if ep.kind != "auto" else self._kinds.get(ep.id)
+
     def drop(self, endpoint_id: str) -> None:
         self._entries.pop(endpoint_id, None)
         self._kinds.pop(endpoint_id, None)
@@ -95,6 +108,18 @@ async def model_info(request: Request, ep: Endpoint, model_id: str) -> dict[str,
     return {**model_store.merged(m, o), "kind": kind}
 
 
+def auto_name(base_url: str, kind: str | None) -> str:
+    """ "TabbyAPI · 192.168.1.5:8001", or only the address while the software isn't known."""
+    host = urlsplit(base_url).netloc.rpartition("@")[2]
+    server = SERVER_NAMES.get(kind or "")
+    return f"{server} · {host}" if server else host
+
+
+def _public(request: Request, ep: Endpoint) -> dict[str, Any]:
+    name = ep.name or auto_name(ep.base_url, request.app.state.models.kind(ep))
+    return {**ep.public(), "name": name, "auto_name": not ep.name}
+
+
 async def _get_or_404(request: Request, endpoint_id: str) -> Endpoint:
     ep = await store.get(request.app.state.db, endpoint_id)
     if ep is None:
@@ -104,13 +129,13 @@ async def _get_or_404(request: Request, endpoint_id: str) -> Endpoint:
 
 @router.get("/endpoints")
 async def list_endpoints(request: Request) -> list[dict[str, Any]]:
-    return [ep.public() for ep in await store.list_all(request.app.state.db)]
+    return [_public(request, ep) for ep in await store.list_all(request.app.state.db)]
 
 
 @router.post("/endpoints", status_code=201)
 async def create_endpoint(request: Request, body: EndpointCreate) -> dict[str, Any]:
     ep = await store.create(request.app.state.db, **body.model_dump())
-    return ep.public()
+    return _public(request, ep)
 
 
 @router.patch("/endpoints/{endpoint_id}")
@@ -125,7 +150,7 @@ async def update_endpoint(
     ep = await store.update(request.app.state.db, endpoint_id, **fields)
     request.app.state.models.drop(endpoint_id)
     assert ep is not None
-    return ep.public()
+    return _public(request, ep)
 
 
 @router.delete("/endpoints/{endpoint_id}", status_code=204)
@@ -182,11 +207,12 @@ async def list_models(
 
     async def one(ep: Endpoint) -> dict[str, Any]:
         if not ep.enabled:
-            return {"endpoint": ep.public(), "status": "disabled", "models": []}
+            return {"endpoint": _public(request, ep), "status": "disabled", "models": []}
         d = await cache.get(request.app.state.http, ep, refresh)
         data = d.to_json()
         data["models"] = [model_store.merged(m, overrides.get((ep.id, m.id))) for m in d.models]
-        return {"endpoint": ep.public(), "status": "online" if d.ok else "offline", **data}
+        status = "online" if d.ok else "offline"
+        return {"endpoint": _public(request, ep), "status": status, **data}
 
     return list(await asyncio.gather(*(one(ep) for ep in endpoints)))
 

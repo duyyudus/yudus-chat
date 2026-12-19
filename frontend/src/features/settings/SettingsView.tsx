@@ -148,7 +148,7 @@ function ScanPanel({ onClose }: { onClose: () => void }) {
     setAdding(r.base_url);
     setErr(null);
     try {
-      await createEndpoint({ name: `${r.server} :${r.port}`, base_url: r.base_url });
+      await createEndpoint({ base_url: r.base_url });
       await qc.invalidateQueries({ queryKey: modelsKey });
       setFound(
         (cur) => cur?.map((f) => (f.base_url === r.base_url ? { ...f, added: true } : f)) ?? null,
@@ -302,15 +302,8 @@ function AddEndpoint({ onDone }: { onDone: () => void }) {
     setBusy(true);
     setErr(null);
     try {
-      const host = (() => {
-        try {
-          return new URL(baseUrl).host;
-        } catch {
-          return baseUrl;
-        }
-      })();
       await createEndpoint({
-        name: name.trim() || host,
+        name: name.trim(),
         base_url: baseUrl.trim(),
         api_key: apiKey || undefined,
       });
@@ -337,7 +330,7 @@ function AddEndpoint({ onDone }: { onDone: () => void }) {
             className={input}
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="e.g. llama.cpp"
+            placeholder="Automatic (server and address)"
             autoFocus
           />
         </Field>
@@ -384,14 +377,15 @@ function statusLine(e: EndpointModels): string {
   const n = e.models.filter((m) => !m.hidden).length;
   const parts = ["Online", `${n} model${n === 1 ? "" : "s"}`];
   if (e.latency_ms != null) parts.push(`${e.latency_ms} ms`);
-  if (e.server) parts.push(e.server);
+  if (e.server && !e.endpoint.auto_name) parts.push(e.server);
   return parts.join(" · ");
 }
 
 function EndpointCard({ entry }: { entry: EndpointModels }) {
   const qc = useQueryClient();
   const ep = entry.endpoint;
-  const [name, setName] = useState(ep.name);
+  // Only while it's being edited: an automatic name changes with the URL and the server.
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
   const [baseUrl, setBaseUrl] = useState(ep.base_url);
   const [apiKey, setApiKey] = useState("");
   const [busy, setBusy] = useState<null | "test" | "save" | "delete">(null);
@@ -413,6 +407,13 @@ function EndpointCard({ entry }: { entry: EndpointModels }) {
 
   const save = (patch: EndpointInput) => void run("save", () => updateEndpoint(ep.id, patch));
 
+  const saveName = async () => {
+    if (nameDraft !== null && nameDraft.trim() !== ep.name) {
+      await run("save", () => updateEndpoint(ep.id, { name: nameDraft.trim() }));
+    }
+    setNameDraft(null);
+  };
+
   const status = entry.status;
   const visible = entry.models.filter((m) => !m.hidden);
 
@@ -422,11 +423,13 @@ function EndpointCard({ entry }: { entry: EndpointModels }) {
         <StatusDot status={status} />
         <input
           aria-label="Endpoint name"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          onBlur={() => name.trim() && name !== ep.name && save({ name: name.trim() })}
+          title="Click to rename. Leave it empty to name it after the server and address."
+          placeholder="Automatic"
+          value={nameDraft ?? ep.name}
+          onChange={(e) => setNameDraft(e.target.value)}
+          onBlur={() => void saveName()}
           onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-          className="min-w-0 rounded-md bg-transparent px-1 text-[14.5px] font-semibold outline-none [field-sizing:content] focus:bg-bg"
+          className="min-w-0 rounded-md bg-transparent px-1 text-[14.5px] font-semibold outline-none [field-sizing:content] placeholder:text-text-faint hover:bg-surface-2 focus:bg-bg"
         />
         <span className="min-w-0 truncate text-xs text-text-faint" title={entry.error ?? undefined}>
           {statusLine(entry)}

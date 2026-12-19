@@ -189,7 +189,7 @@ All JSON, under `/api`. Streaming endpoints use Server-Sent Events.
 
 | Method & path | Purpose |
 |---|---|
-| `GET/POST /endpoints`, `PATCH/DELETE /endpoints/{id}` | Manage endpoints |
+| `GET/POST /endpoints`, `PATCH/DELETE /endpoints/{id}` | Manage endpoints. An empty `name` is automatic: returned as "{server} · {host}" with `auto_name: true`, following the URL and the detected server |
 | `POST /endpoints/{id}/test` | Latency + model count |
 | `POST /endpoints/scan` | Probe localhost defaults: 8080 llama.cpp, 1234 LM Studio, 11434 Ollama, 8000 vLLM, 5000 TabbyAPI |
 | `GET /models?refresh=1` | All models from enabled endpoints, merged with overrides, cached 60 s |

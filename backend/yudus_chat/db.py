@@ -111,6 +111,25 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
     """,
+    # Endpoints with an empty name are named after their server and address. Names the app made
+    # up before ("llama.cpp :8001" from a scan, the URL's host otherwise) become automatic. The
+    # port may differ from the URL's: the URL could be changed without the name following.
+    """
+    UPDATE endpoints SET name = '' WHERE
+        (substr(name, 1, instr(name, ' :') - 1)
+            IN ('llama.cpp', 'LM Studio', 'Ollama', 'vLLM', 'TabbyAPI', 'KoboldCpp')
+         AND substr(name, instr(name, ' :') + 2) GLOB '[0-9]*'
+         AND substr(name, instr(name, ' :') + 2) NOT GLOB '*[^0-9]*')
+        OR (instr(name, ':') > 1
+         AND substr(name, instr(name, ':') + 1) GLOB '[0-9]*'
+         AND substr(name, instr(name, ':') + 1) NOT GLOB '*[^0-9]*'
+         AND instr(base_url || '/', '://' || substr(name, 1, instr(name, ':'))) > 0)
+        OR name IN (
+            substr(base_url, instr(base_url, '://') + 3),
+            substr(base_url, instr(base_url, '://') + 3,
+                   instr(substr(base_url, instr(base_url, '://') + 3), '/') - 1)
+        );
+    """,
 ]
 
 

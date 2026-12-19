@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 import test_chats
 from test_chats import LLM, FakeLLM, delta, send, sql
+from yudus_chat import db as dbmod
 from yudus_chat.chat_store import Attachment, Chat, now
 from yudus_chat.endpoint_store import Endpoint
 from yudus_chat.generation import build_body, think_fields, user_content
@@ -99,6 +100,61 @@ async def test_tabbyapi_is_not_taken_for_llamacpp() -> None:
     assert (other.context_len, other.vision, other.tools, other.reasoning) == (None,) * 4
     assert (loaded.state, other.state) == ("loaded", "not-loaded")
     assert respx.calls.call_count == 3  # the other servers' APIs aren't tried
+
+
+@respx.mock
+def test_automatic_name_follows_the_url_and_the_server(client: TestClient) -> None:
+    for host in ("a.test:1", "a.test:2"):
+        respx.get(f"http://{host}/v1/models").respond(
+            json={"data": [{"id": "m", "owned_by": "tabbyAPI"}]}
+        )
+    respx.route(path="/props").respond(404)
+
+    def shown() -> tuple[str, bool]:
+        [e] = client.get("/api/models").json()
+        return e["endpoint"]["name"], e["endpoint"]["auto_name"]
+
+    ep = client.post("/api/endpoints", json={"base_url": "http://u:pw@a.test:1/v1"}).json()
+    assert (ep["name"], ep["auto_name"]) == ("a.test:1", True)
+    assert shown() == ("TabbyAPI · a.test:1", True)
+    url = f"/api/endpoints/{ep['id']}"
+    client.patch(url, json={"base_url": "http://a.test:2/v1"})
+    assert shown() == ("TabbyAPI · a.test:2", True)
+    client.patch(url, json={"name": " Mine "})
+    assert shown() == ("Mine", False)
+    client.patch(url, json={"name": ""})
+    assert shown() == ("TabbyAPI · a.test:2", True)
+
+
+async def test_names_the_app_made_up_become_automatic(monkeypatch: pytest.MonkeyPatch) -> None:
+    url = "http://192.168.1.5:8001/v1"
+    made_up = [
+        ("llama.cpp :8001", "http://127.0.0.1:8001/v1"),
+        ("LM Studio :1234", "http://127.0.0.1:1234/v1"),
+        ("192.168.1.5:8001", url),
+        ("192.168.1.5:8080", url),  # the port in the URL was changed later
+        ("llm.test", "http://llm.test/v1"),
+        ("llm.test", "https://llm.test"),
+    ]
+    typed = ["llama.cpp", "Desktop", "llama.cpp :8001 big", "qwen:8001", "1.5:8001", "Box :1"]
+    current = dbmod.MIGRATIONS
+    monkeypatch.setattr(dbmod, "MIGRATIONS", current[:5])
+    conn = await dbmod.connect(None)
+    try:
+        for i, (name, base) in enumerate([*made_up, *((n, url) for n in typed)]):
+            await conn.execute(
+                "INSERT INTO endpoints (id, name, base_url, sort, created_at)"
+                " VALUES (?, ?, ?, ?, '')",
+                (str(i), name, base, i),
+            )
+        await conn.commit()
+        monkeypatch.setattr(dbmod, "MIGRATIONS", current)
+        await dbmod.migrate(conn)
+        async with conn.execute("SELECT name FROM endpoints ORDER BY sort") as cur:
+            names = [r[0] for r in await cur.fetchall()]
+    finally:
+        await conn.close()
+    assert names == [""] * len(made_up) + typed
 
 
 @respx.mock

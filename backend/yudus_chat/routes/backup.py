@@ -168,7 +168,7 @@ async def import_all(request: Request) -> dict[str, Any]:
             kind = e.get("kind") if e.get("kind") in endpoint_store.KINDS else "auto"
             ep = await endpoint_store.create(
                 db,
-                name=str(e.get("name") or url)[:100],
+                name=str(e.get("name") or "")[:100],
                 base_url=url,
                 enabled=bool(e.get("enabled", True)),
                 kind=kind,

@@ -14,6 +14,7 @@ KINDS = ("auto", "llamacpp", "lmstudio", "ollama", "vllm", "tabbyapi", "generic"
 @dataclass(slots=True)
 class Endpoint:
     id: str
+    # "" = automatic: shown as the server software and address (see routes/endpoints).
     name: str
     base_url: str
     api_key: str | None
