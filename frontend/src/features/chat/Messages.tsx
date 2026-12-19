@@ -16,6 +16,7 @@ import { attachmentUrl } from "@/lib/api";
 import type { Sources } from "@/lib/citations";
 import { copyText } from "@/lib/clipboard";
 import { formatBytes } from "@/lib/files";
+import { focusComposer } from "@/lib/focus";
 import { toPlainText } from "@/lib/plainText";
 import { contextNotes, replyText, waitLabel } from "./derive";
 import { continueInNewChat, useContinue } from "./continue";
@@ -189,6 +190,7 @@ export function UserBubble({ message, branch, canEdit, onEdit }: UserProps) {
               submit();
             } else if (e.key === "Escape") {
               setEditing(false);
+              focusComposer();
             }
           }}
           className="block w-full resize-none bg-transparent leading-[1.55] text-text outline-none"
@@ -233,6 +235,7 @@ export function UserBubble({ message, branch, canEdit, onEdit }: UserProps) {
           type="button"
           aria-label="Edit message"
           title="Edit"
+          data-edit-message
           disabled={!canEdit}
           onClick={() => {
             setText(message.content);

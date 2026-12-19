@@ -19,6 +19,7 @@ export const SHORTCUTS: { keys: string[]; label: string }[] = [
   { keys: ["Shift", "Esc"], label: "Focus the message box" },
   { keys: ["Enter"], label: "Send (Shift+Enter: new line)" },
   { keys: ["Esc"], label: "Stop the reply (in the message box)" },
+  { keys: [MOD, "↑"], label: "Edit your last message (message box empty)" },
   { keys: [MOD, "Shift", "C"], label: "Copy the last reply" },
   { keys: [MOD, "Shift", "Backspace"], label: "Delete this chat" },
   { keys: [MOD, "/"], label: "Keyboard shortcuts" },
@@ -29,6 +30,21 @@ function copyLastReply() {
   const last = [...path].reverse().find((m) => m.role === "assistant" && m.status !== "streaming");
   const text = last ? replyText(last) : "";
   if (text) void copyText(text).catch(() => {});
+}
+
+/** Open the last message's editor, unless the key is needed where the cursor is. */
+function editLastMessage(): boolean {
+  const el = document.activeElement;
+  if (el instanceof HTMLTextAreaElement && el.dataset.composer !== undefined) {
+    if (el.value) return false;
+  } else if (el?.matches("input, textarea, select, [contenteditable]")) {
+    return false;
+  }
+  const buttons = document.querySelectorAll<HTMLButtonElement>("button[data-edit-message]");
+  const last = buttons[buttons.length - 1];
+  if (!last || last.disabled) return false;
+  last.click();
+  return true;
 }
 
 function focusSearch() {
@@ -82,6 +98,8 @@ export function useShortcuts() {
       } else if (key === "f" && e.shiftKey) {
         e.preventDefault();
         focusSearch();
+      } else if (key === "arrowup" && !e.shiftKey) {
+        if (editLastMessage()) e.preventDefault();
       } else if (key === "c" && e.shiftKey) {
         e.preventDefault();
         copyLastReply();
