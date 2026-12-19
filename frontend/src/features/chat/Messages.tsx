@@ -8,6 +8,7 @@ import {
   CopyIcon,
   PageIcon,
   PencilIcon,
+  PlainTextIcon,
   RetryIcon,
 } from "@/components/icons";
 import { Markdown } from "@/components/Markdown";
@@ -15,6 +16,7 @@ import { attachmentUrl } from "@/lib/api";
 import type { Sources } from "@/lib/citations";
 import { copyText } from "@/lib/clipboard";
 import { formatBytes } from "@/lib/files";
+import { toPlainText } from "@/lib/plainText";
 import { contextNotes, replyText, waitLabel } from "./derive";
 import { continueInNewChat, useContinue } from "./continue";
 import { ModelList } from "./ModelList";
@@ -61,15 +63,27 @@ function BranchNav({ branch }: { branch: Branch }) {
   );
 }
 
-function CopyButton({ text, label }: { text: string; label: string }) {
+function CopyButton({
+  text,
+  label,
+  title = "Copy",
+  plain = false,
+}: {
+  text: string;
+  label: string;
+  title?: string;
+  /** Copy without the Markdown marks. */
+  plain?: boolean;
+}) {
+  const Icon = plain ? PlainTextIcon : CopyIcon;
   const [copied, setCopied] = useState(false);
   return (
     <button
       type="button"
       aria-label={label}
-      title="Copy"
+      title={title}
       onClick={() => {
-        copyText(text).then(
+        copyText(plain ? toPlainText(text) : text).then(
           () => {
             setCopied(true);
             setTimeout(() => setCopied(false), 1500);
@@ -79,7 +93,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
       }}
       className={iconBtn}
     >
-      {copied ? <CheckIcon size={15} /> : <CopyIcon size={15} />}
+      {copied ? <CheckIcon size={15} /> : <Icon size={15} />}
     </button>
   );
 }
@@ -480,7 +494,17 @@ export function AssistantReply({
       )}
       {!streaming && (
         <div className="-ml-1.5 flex items-center gap-0.5 text-xs text-text-faint">
-          {text && <CopyButton text={text} label="Copy reply" />}
+          {text && (
+            <>
+              <CopyButton text={text} label="Copy reply" title="Copy as Markdown" />
+              <CopyButton
+                text={text}
+                label="Copy reply as plain text"
+                title="Copy as plain text"
+                plain
+              />
+            </>
+          )}
           <button
             type="button"
             aria-label="Regenerate"
