@@ -211,7 +211,7 @@ Plain OpenAI function definitions in a registry (`tools/registry.py`). Results a
 - Its own venv (`<data dir>/python-env`, made on first use), none of the app's environment, 30 s (setting) and 20,000 characters per output stream. The last expression is printed, as in the REPL. Stop kills the process tree.
 - It works in the chat's folder, so files stay for later runs and attachments are in `uploads/`. One run at a time per chat. Its home and temp folders are new each time and deleted. In a temporary chat the working folder is too, with the attachments copied in.
 - **Images:** matplotlib figures, and image files the snippet writes or changes in its folder, are kept with the call (`meta.images`, at most 8 of 3 MB) and shown below its card. `plt.show()` is replaced, since there is no window to show; figures never shown are picked up at the end. The model is told their names but doesn't see them.
-- Standard library only; Settings installs extras. It also shows the venv's folder, and Reset deletes the venv and makes it again with just the packages listed there.
+- **Packages:** the standard library, plus what the model names in `packages`: installed into the venv before the code runs, under the same approval (the card lists them), and kept for all chats. The venv has no pip when uv made it, so code can't install by itself. Settings installs extras too. It also shows the venv's folder, and Reset deletes the venv and makes it again with just the packages listed there.
 - The packaged app is not a Python, so it needs Python 3 or uv on the computer.
 
 ### MCP

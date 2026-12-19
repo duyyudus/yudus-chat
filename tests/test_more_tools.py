@@ -19,7 +19,7 @@ from yudus_chat.agent_loop import Approvals
 from yudus_chat.mcp_store import MASK
 from yudus_chat.tools import run_python as rp
 from yudus_chat.tools.mcp_tools import McpManager, convert_result, tool_name
-from yudus_chat.tools.registry import Registry, Tool, ToolContext, ToolResult
+from yudus_chat.tools.registry import CallRunner, Registry, Tool, ToolContext, ToolResult
 
 ECHO_SERVER = str(Path(__file__).with_name("mcp_echo_server.py"))
 
@@ -251,9 +251,9 @@ open("empty.png", "w").close()
     assert "images" not in (await run_snippet("1")).meta
 
 
-async def test_python_missing_package_names_the_setting() -> None:
+async def test_python_missing_package_says_how_to_install() -> None:
     r = await run_snippet("import nosuchpkg.sub")
-    assert not r.ok and "nosuchpkg is not installed" in r.text and "Extra packages" in r.text
+    assert not r.ok and "nosuchpkg is not installed" in r.text and "`packages`" in r.text
 
 
 async def test_python_matplotlib_figures(tmp_path: Path) -> None:
@@ -294,6 +294,37 @@ def test_parse_packages() -> None:
         "sympy",
         "x",
     ]
+    assert rp.parse_packages("pandas >= 2, < 3, six\nrequests[socks]") == [
+        "pandas>=2,<3",
+        "six",
+        "requests[socks]",
+    ]
+
+
+async def test_python_installs_packages_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[list[str]] = []
+
+    def install(venv: Path, packages: list[str]) -> tuple[bool, str]:
+        asked.append(packages)
+        if "nope" in packages:
+            return False, "No matching package"
+        site = next(venv.rglob("site-packages"))
+        (site / "fakepkg.py").write_text("x = 7")
+        return True, "ok"
+
+    monkeypatch.setattr(rp, "install_packages", install)
+    ctx = ToolContext(http=None, settings={}, data_dir=tmp_path)  # type: ignore[arg-type]
+    runner = CallRunner([rp.TOOL], ctx)
+    code = "import fakepkg; fakepkg.x"
+    out = await runner.run("1", "run_python", {"code": code, "packages": ["fakepkg", "six"]})
+    assert out.result.meta["result"] == "7"
+    await runner.run("2", "run_python", {"code": "1", "requirements": "a, b"})
+    out = await runner.run("3", "run_python", {"code": "print('ran')", "packages": ["nope"]})
+    assert not out.result.ok and "No matching package" in out.result.text
+    assert "stdout" not in out.result.meta
+    assert asked == [["fakepkg", "six"], ["a", "b"], ["nope"]]
 
 
 def test_run_python_through_a_reply(client: TestClient, llm: FakeLLM, chat: dict) -> None:  # noqa: F811

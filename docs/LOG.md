@@ -4,6 +4,12 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-19: packages from a chat
+
+- `run_python` takes `packages`, installed before the code runs. The card lists them, and one Run covers both. With "Always allow" or asking turned off, they install without asking, like the code.
+
+**Surprise:** uv makes venvs without pip, so a model trying `pip install` from code failed and told the user the sandbox blocks it.
+
 ## 2026-12-19: a folder per chat
 
 - Attached files, tools' images and `run_python`'s files are in `<data dir>/chats/<chat id>`, not in the database. Existing ones are moved at the first start, after the usual copy of the database before an upgrade.
@@ -15,7 +21,6 @@ The database file doesn't shrink after the move; the space is used again.
 ## 2026-12-19: charts in replies
 
 - matplotlib figures and image files from `run_python` show below its card, also when the card is closed. Click to enlarge or save. Images from MCP tools show the same way.
-- When a package is missing, the model is told that the user can add it in Settings.
 
 The matplotlib tests are skipped unless it is there: `uv run --with matplotlib pytest -k matplotlib`. Not tested: a real model, and saving an image in the desktop window.
 

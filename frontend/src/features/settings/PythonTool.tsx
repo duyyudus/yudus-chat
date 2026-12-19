@@ -39,8 +39,8 @@ export function PythonToolOptions({
     useUi.getState().askConfirm({
       title: "Reset the Python environment?",
       body: packages.trim()
-        ? `Everything installed in it is deleted, including packages added by code that ran. It is then created again with: ${packages.trim()}`
-        : "Everything installed in it is deleted, including packages added by code that ran. It is then created again, empty.",
+        ? `Everything installed in it is deleted, including packages added from chats. It is then created again with: ${packages.trim()}`
+        : "Everything installed in it is deleted, including packages added from chats. It is then created again, empty.",
       confirmLabel: "Reset",
       danger: true,
       // Not awaited: installing can take minutes, and its progress shows in this section.
@@ -82,7 +82,7 @@ export function PythonToolOptions({
           />
         </label>
         <label className={field}>
-          Extra packages (standard library only if empty)
+          Extra packages (a model can ask for more in a chat)
           <div className="flex gap-2">
             <input
               value={packages}

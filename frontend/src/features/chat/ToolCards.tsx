@@ -214,11 +214,19 @@ function fenced(code: string, lang: string): string {
   return `${fence}${lang}\n${code}\n${fence}`;
 }
 
+/** The PyPI packages to install before the code runs. */
+function packagesOf(call: ToolCall): string {
+  const a = call.arguments;
+  const p = typeof a === "string" ? undefined : (a as Record<string, unknown> | null)?.packages;
+  return Array.isArray(p) ? p.join(", ") : typeof p === "string" ? p : "";
+}
+
 export function PythonCard({ call }: { call: ToolCall }) {
   const waiting = call.status === "needs_approval";
   const [opened, setOpen] = useState<boolean | null>(null);
   const open = opened ?? waiting;
   const code = arg(call, "code") || arg(call, "python");
+  const packages = packagesOf(call);
   const m = call.meta ?? {};
   const stdout = (m.stdout as string | undefined) ?? "";
   const stderr = (m.stderr as string | undefined) ?? "";
@@ -255,6 +263,11 @@ export function PythonCard({ call }: { call: ToolCall }) {
       </button>
       {open && (
         <div className="flex flex-col gap-2.5 px-3.5 pb-3">
+          {packages && (
+            <div className="text-[12.5px] text-text-soft">
+              Installs if missing: <span className="font-mono">{packages}</span>
+            </div>
+          )}
           <div className="tool-code">
             <Markdown>{fenced(code, "python")}</Markdown>
           </div>
@@ -278,7 +291,10 @@ export function PythonCard({ call }: { call: ToolCall }) {
           )}
         </div>
       )}
-      <ApprovalBar call={call} what="this code" />
+      <ApprovalBar
+        call={call}
+        what={packages ? "this code and install its packages" : "this code"}
+      />
     </div>
   );
 }

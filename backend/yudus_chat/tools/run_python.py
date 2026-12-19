@@ -3,8 +3,8 @@
 Not a sandbox. The process runs with the user's rights, so the tool is off until the user turns
 it on in Settings, and it asks before every run by default. What it does limit:
 
-- its own venv in the data dir (created on first use), so packages the user adds can't break
-  the app, and the app's own packages aren't importable;
+- its own venv in the data dir (created on first use), so packages added by the user or asked
+  for by the model (`packages`) can't break the app, and the app's own aren't importable;
 - it works in the chat's folder (chat_files.py), where its files stay for later runs, or for a
   temporary chat in a temporary one; its home and temp folders are always temporary;
 - a minimal environment: none of the app's environment variables (API keys…) are passed on;
@@ -121,6 +121,8 @@ except BaseException as e:
 """
 
 _env_lock = asyncio.Lock()
+# Installs under way: they finish (and keep the lock) even when the reply is stopped.
+_installs: set[asyncio.Task[tuple[bool, str]]] = set()
 # One run at a time in a chat's folder, so each card shows its own images.
 _folder_locks: WeakValueDictionary[Path, asyncio.Lock] = WeakValueDictionary()
 # Snippets running now; the venv is not reset under them.
@@ -214,7 +216,23 @@ def install_packages(venv: Path, packages: list[str]) -> tuple[bool, str]:
 
 
 def parse_packages(text: str) -> list[str]:
-    return [p for p in text.replace(",", " ").split() if p and not p.startswith("-")]
+    text = re.sub(r"\s*(,?)\s*([<>=!~]=?=?)\s*", r"\1\2", text)  # "pandas >= 2, < 3": one
+    parts = re.split(r"\s+|,(?![<>=!~])", text)
+    return [p for p in parts if p and not p.startswith("-")]
+
+
+async def add_packages(data_dir: Path, packages: list[str]) -> tuple[bool, str]:
+    """Install packages the model asked for. Quick when they are already there."""
+    await ensure_env(data_dir)
+
+    async def install() -> tuple[bool, str]:
+        async with _env_lock:
+            return await asyncio.to_thread(install_packages, env_dir(data_dir), packages)
+
+    task = asyncio.create_task(install())
+    _installs.add(task)
+    task.add_done_callback(_installs.discard)
+    return await asyncio.shield(task)
 
 
 async def ensure_env(data_dir: Path | None) -> Path:
@@ -531,8 +549,8 @@ def format_output(o: RunOutput, timeout: float) -> str:
         )
     if m := re.search(r"^ModuleNotFoundError: No module named '([^'.]+)", o.stderr, re.M):
         parts.append(
-            f"{m[1]} is not installed. Code can't install it; the user can, under Settings > "
-            "Tools > Run Python > Extra packages."
+            f"{m[1]} is not installed. To install it, call run_python again with its PyPI name "
+            "in `packages`."
         )
     if o.timed_out:
         parts.append(f"The run was stopped after {timeout:g} seconds (time limit).")
@@ -550,8 +568,24 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         return ToolResult("Error: 'code' is empty.", summary="No code", ok=False)
     opts = settings_of(ctx.settings)
     timeout = float(opts.get("timeout") or DEFAULT_TIMEOUT)
+    wanted = args.get("packages") or []
+    if isinstance(wanted, list):
+        wanted = "\n".join(str(p) for p in wanted)
+    packages = parse_packages(str(wanted))
     lock = _folder_locks.setdefault(ctx.folder, asyncio.Lock()) if ctx.folder else asyncio.Lock()
     async with lock:
+        if packages:
+            if ctx.data_dir is None:
+                return ToolResult("Error: no environment to install into.", ok=False)
+            ok, log = await add_packages(ctx.data_dir, packages)
+            if not ok:
+                return ToolResult(
+                    f"Error: couldn't install {', '.join(packages)}, so the code didn't run.\n"
+                    + log[-2000:],
+                    summary="Couldn't install packages",
+                    meta={"stderr": log[-4000:]},
+                    ok=False,
+                )
         python = await ensure_env(ctx.data_dir)
         t0 = time.perf_counter()
         # No await between ensure_env and this, so a reset can't slip in.
@@ -588,11 +622,20 @@ TOOL = Tool(
     description=(
         "Run a Python snippet and return stdout, stderr and the value of the last expression. "
         "Use for maths, data wrangling, charts and checking code. Each run is a fresh process. "
-        "matplotlib figures and image files saved in the working directory are shown to the user."
+        "matplotlib figures and image files saved in the working directory are shown to the user. "
+        "Only the standard library is sure to be there: list anything else in `packages`."
     ),
     parameters={
         "type": "object",
-        "properties": {"code": {"type": "string", "description": "The Python code to run"}},
+        "properties": {
+            "code": {"type": "string", "description": "The Python code to run"},
+            "packages": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": 'PyPI packages the code needs, e.g. ["pandas", "matplotlib"]. '
+                "Installed before it runs if missing, and kept for later runs.",
+            },
+        },
         "required": ["code"],
     },
     run=run,
@@ -605,6 +648,11 @@ TOOL = Tool(
         "input": "code",
         "cmd": "code",
         "command": "code",
+        "package": "packages",
+        "requirements": "packages",
+        "dependencies": "packages",
+        "pip": "packages",
+        "install": "packages",
     },
     # The run has its own time limit; this also covers creating the venv on first use.
     timeout=600,
