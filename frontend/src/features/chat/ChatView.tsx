@@ -595,7 +595,7 @@ export function ChatView() {
 
   return (
     <main className="relative flex min-w-0 flex-1 flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-surface px-4">
+      <header className="flex h-14 shrink-0 items-center gap-2 px-4 shadow-[inset_0_-1px_0_var(--color-surface)]">
         {!sidebarOpen && (
           <button
             type="button"

@@ -139,9 +139,10 @@ export function ChatSettingsPanel({ onClose }: { onClose: () => void }) {
   };
 
   return (
+    // Same top-right corner as the "Chat options" menu (ChatView).
     <aside
       aria-label="Chat settings"
-      className="absolute top-14 right-3 z-20 flex max-h-[calc(100%-72px)] w-[360px] max-w-[calc(100%-24px)] flex-col overflow-y-auto rounded-2xl border border-border bg-surface p-4 shadow-[0_16px_48px_rgba(0,0,0,0.5)]"
+      className="absolute top-12.5 right-4 z-20 flex max-h-[calc(100%-72px)] w-[360px] max-w-[calc(100%-32px)] flex-col overflow-y-auto rounded-xl border border-border bg-surface p-4 shadow-[0_16px_48px_rgba(0,0,0,0.5)]"
     >
       <div className="flex items-center justify-between">
         <h2 className="text-[15px] font-semibold">Chat settings</h2>
