@@ -12,6 +12,7 @@ import logging
 import socket
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ import httpx
 import uvicorn
 
 from . import __version__
+from .data_lock import DataLock
 
 log = logging.getLogger("yudus_chat.desktop")
 
@@ -241,6 +243,47 @@ def start_server(app: Any, host: str, port: int) -> tuple[uvicorn.Server, thread
     return server, thread, f"http://{_browser_host(host)}:{actual}"
 
 
+@dataclass
+class Backend:
+    """What the window talks to: our own server, or (server None) an app already running."""
+
+    base_url: str
+    lock: DataLock | None = None
+    server: uvicorn.Server | None = None
+    thread: threading.Thread | None = None
+
+    def stop(self) -> None:
+        if self.server is not None and self.thread is not None:
+            self.server.should_exit = True
+            self.thread.join(timeout=15)  # lets the lifespan close the DB and stop MCP servers
+        if self.lock is not None:
+            self.lock.release()
+
+
+def open_backend(
+    app_factory: Any, host: str, port: int, data_dir: Path, token: str | None = None
+) -> Backend:
+    """Start the server, or use the app that already has this data folder (on any port)."""
+    lock = DataLock(data_dir)
+    if not lock.acquire():
+        url = lock.running_url()
+        if url and _is_yudus(url, token):
+            log.info("Using the Yudus Chat already running at %s", url)
+            return Backend(url)
+        raise SystemExit(
+            f"Yudus Chat is already running on {data_dir}"
+            + (f" at {url}, but didn't let this window in" if url else "")
+            + ". Close it first."
+        )
+    try:
+        server, thread, base_url = start_server(app_factory(), host, port)
+    except BaseException:
+        lock.release()
+        raise
+    lock.set_url(base_url)
+    return Backend(base_url, lock, server, thread)
+
+
 # --- entry point -------------------------------------------------------------------------------
 
 
@@ -252,20 +295,15 @@ def run(
     debug: bool = False,
     token: str | None = None,
 ) -> None:
-    """Open the window. If this port already serves Yudus Chat (another copy, or browser mode),
-    the window uses that server instead of starting a second one on the same data."""
+    """Open the window. If another copy (a window or browser mode) already has this data
+    folder, the window uses its server instead of starting a second one."""
     try:
         import webview
     except ImportError as exc:  # e.g. Linux without GTK/Qt bindings
         raise SystemExit(f"The desktop window needs pywebview: {exc}") from exc
 
-    existing = f"http://{_browser_host(host)}:{port}"
-    server = thread = None
-    if _is_yudus(existing, token):
-        log.info("Using the Yudus Chat already running at %s", existing)
-        base_url = existing
-    else:
-        server, thread, base_url = start_server(app_factory(), host, port)
+    backend = open_backend(app_factory, host, port, data_dir, token)
+    base_url = backend.base_url
 
     try:
         screens = list(webview.screens)
@@ -311,9 +349,7 @@ def run(
             icon=str(icon) if icon else None,
         )
     finally:
-        if server is not None and thread is not None:
-            server.should_exit = True
-            thread.join(timeout=15)  # lets the lifespan close the DB and stop MCP servers
+        backend.stop()
 
 
 def _icon_path() -> Path | None:

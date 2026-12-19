@@ -23,6 +23,7 @@ from platformdirs import user_data_dir
 
 from . import __version__, db, mcp_store, settings_store
 from .chat_store import Chats
+from .data_lock import DataLock
 from .db_backups import Backups
 from .generation import Generations
 from .guard import AccessGuard, is_loopback
@@ -204,19 +205,37 @@ def cli(argv: list[str] | None = None, *, default_app: bool = False) -> None:
         )
         return
 
-    app = create_app(data_dir=args.data_dir, token=token)
     host = "127.0.0.1" if args.host in ("", "0.0.0.0", "::") else args.host
     sign_in = f"/?token={token}" if token else ""
     if ":" in host:
         host = f"[{host}]"
-    print(f"Yudus Chat running at http://{host}:{args.port}{sign_in}", flush=True)
-    if token and args.host in ("", "0.0.0.0", "::"):
-        print("From another device, use this machine's address in place of 127.0.0.1.")
-    if args.open:
-        import webbrowser
+    url = f"http://{host}:{args.port}"
 
-        threading.Timer(1.0, webbrowser.open, [f"http://{host}:{args.port}{sign_in}"]).start()
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    lock = DataLock(args.data_dir)
+    if not lock.acquire():
+        running = lock.running_url()
+        print(f"Yudus Chat is already running on {args.data_dir}", file=sys.stderr)
+        if running and args.open:
+            import webbrowser
+
+            print(f"Opening {running}", file=sys.stderr)
+            webbrowser.open(running)
+            return
+        where = f"Open {running}, close it" if running else "Close it"
+        raise SystemExit(f"{where}, or use another --data-dir.")
+    try:
+        lock.set_url(url)
+        app = create_app(data_dir=args.data_dir, token=token)
+        print(f"Yudus Chat running at {url}{sign_in}", flush=True)
+        if token and args.host in ("", "0.0.0.0", "::"):
+            print("From another device, use this machine's address in place of 127.0.0.1.")
+        if args.open:
+            import webbrowser
+
+            threading.Timer(1.0, webbrowser.open, [f"{url}{sign_in}"]).start()
+        uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    finally:
+        lock.release()
 
 
 TOKEN_RE = re.compile(r"[A-Za-z0-9._~-]{16,}")

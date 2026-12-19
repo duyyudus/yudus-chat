@@ -32,6 +32,8 @@ uv run yudus-chat --host 0.0.0.0 --token new
 
 `--token new` makes a random token (or pass your own, at least 16 characters, or set `YUDUS_CHAT_TOKEN`). Open the printed `…/?token=…` link once in each browser: it signs that browser in with a cookie. Scripts can send `Authorization: Bearer <token>`.
 
+One app runs per data folder. Starting a second one opens the running app (`--app`, `--open`) or says where it is.
+
 ## Database backups
 
 The data folder (`%LOCALAPPDATA%\yudus-chat` on Windows, or `--data-dir`) has a `backups` folder with copies of the database: the last 3 days the app was used, and the last 2 from before a schema upgrade. Chats you delete are deleted from the copies too, so a backup can't bring those back. Like the database itself, the copies hold your saved API keys.
