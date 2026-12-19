@@ -56,5 +56,9 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "ASYNC", "RUF"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not live'"
+markers = [
+    "live: asks real search engines (uv run pytest -m live)",
+]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

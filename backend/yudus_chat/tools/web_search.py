@@ -1,8 +1,14 @@
 """`web_search`: keyless metasearch through `ddgs`.
 
-Engines are tried in tiers: if the first tier returns fewer than the wanted number of
-(non-Wikipedia) results, the second tier fills in. Results are merged, deduplicated by URL and
-numbered across the conversation, so the model can cite them as `[n]`.
+Engines are tried in tiers: if the first tier returns fewer results than wanted, the second
+fills in, and an engine that came back empty without an answer elsewhere is asked once more
+(Yahoo does that now and then). Each engine is its own request, so one that is slow or refuses
+doesn't affect the others. Results are merged, deduplicated by URL and numbered across the
+conversation, so the model can cite them as `[n]`.
+
+Engines answer scripts with captchas at times (DuckDuckGo, Mojeek and Startpage all did in
+December 2026); that shows up here as no results. When no engine has any, the model is told
+that search isn't working, so that it doesn't answer as if it had searched.
 
 Brave is left out: ddgs returns its results as cloaked `search.brave.com/go/…` links, not the
 pages' own URLs, which are useless for citations and for `fetch_page`.
@@ -22,9 +28,10 @@ from .registry import Tool, ToolContext, ToolResult
 
 log = logging.getLogger(__name__)
 
-TIERS = ("duckduckgo, mojeek, wikipedia", "google, yahoo, startpage")
+TIERS = (("duckduckgo", "yahoo", "mojeek"), ("startpage", "wikipedia"))
+RETRY = "yahoo"  # asked again in the second tier if it was empty in the first
 ENGINE_TIMEOUT = 5  # seconds, per engine request
-BUDGET = 15.0  # seconds, for the whole search
+TIER_TIMEOUT = 7.0  # seconds, for the engines of one tier together
 CACHE_SECONDS = 600
 MAX_RESULTS = 10
 
@@ -39,41 +46,21 @@ def _url_key(url: str) -> str:
     return urlunsplit(("", host, p.path.rstrip("/"), p.query, ""))
 
 
-def _engines(tier: str, region: str) -> str:
-    names = [e.strip() for e in tier.split(",")]
-    if region == "wt-wt":
-        # ddgs builds the Wikipedia host from the region's language: "wt.wikipedia.org".
-        names = [e for e in names if e != "wikipedia"]
-    return ", ".join(names)
-
-
-def _search_sync(query: str, n: int, region: str, safesearch: str) -> list[dict[str, str]]:
+def _ask_engine(
+    engine: str, query: str, n: int, region: str, safesearch: str
+) -> list[dict[str, str]]:
+    """One engine's results with usable links. Raises what ddgs raises, also for no results."""
     from ddgs import DDGS  # imported lazily: it is slow to import
-    from ddgs.exceptions import DDGSException
 
-    results: list[dict[str, str]] = []
-    seen: set[str] = set()
-    errors: list[str] = []
-    for tier in TIERS:
-        try:
-            batch = DDGS(timeout=ENGINE_TIMEOUT).text(
-                query,
-                max_results=n,
-                region=region,
-                safesearch=safesearch,
-                backend=_engines(tier, region),
-            )
-        except DDGSException as exc:
-            errors.append(str(exc))
-            batch = []
-        for r in batch:
-            url = str(r.get("href") or r.get("url") or "")
-            if not url.startswith(("http://", "https://")):
-                continue
-            key = _url_key(url)
-            if key in seen:
-                continue
-            seen.add(key)
+    if engine == "wikipedia" and region == "wt-wt":
+        region = "us-en"  # ddgs builds the host from the language: "wt.wikipedia.org"
+    batch = DDGS(timeout=ENGINE_TIMEOUT).text(
+        query, max_results=n, region=region, safesearch=safesearch, backend=engine
+    )
+    results = []
+    for r in batch:
+        url = str(r.get("href") or r.get("url") or "")
+        if url.startswith(("http://", "https://")):
             results.append(
                 {
                     "title": " ".join(str(r.get("title") or url).split()),
@@ -81,11 +68,7 @@ def _search_sync(query: str, n: int, region: str, safesearch: str) -> list[dict[
                     "snippet": " ".join(str(r.get("body") or "").split()),
                 }
             )
-        if sum("wikipedia.org" not in r["url"] for r in results) >= n:
-            break
-    if not results and errors:
-        log.info("web search failed: %s", "; ".join(errors))
-    return results[:n]
+    return results
 
 
 def _in_daemon_thread[T](fn: Callable[..., T], *args: Any) -> asyncio.Future[T]:
@@ -128,9 +111,32 @@ async def search(query: str, settings: dict[str, Any]) -> list[dict[str, str]]:
     hit = _cache.get(key)
     if hit and time.monotonic() - hit[0] < CACHE_SECONDS:
         return hit[1]
-    results = await asyncio.wait_for(
-        _in_daemon_thread(_search_sync, query, n, region, safesearch), BUDGET
-    )
+    results: list[dict[str, str]] = []
+    seen: set[str] = set()
+    empty: dict[str, str] = {}
+    for tier, names in enumerate(TIERS):
+        engines = [RETRY, *names] if tier and RETRY in empty else list(names)
+        asked = {
+            e: _in_daemon_thread(_ask_engine, e, query, n, region, safesearch) for e in engines
+        }
+        await asyncio.wait(asked.values(), timeout=TIER_TIMEOUT)
+        for engine, fut in asked.items():  # in our order, not by who answered first
+            if not fut.done():
+                fut.cancel()
+                empty[engine] = "timed out"
+                continue
+            if exc := fut.exception():
+                empty[engine] = str(exc) or type(exc).__name__
+                continue
+            for r in fut.result():
+                if (url_key := _url_key(r["url"])) not in seen:
+                    seen.add(url_key)
+                    results.append(r)
+        if len(results) >= n:
+            break
+    if not results:
+        log.warning("web search: nothing from any engine (%s)", empty)
+    results = results[:n]
     if results:
         _cache[key] = (time.monotonic(), results)
         if len(_cache) > 256:
@@ -159,20 +165,19 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         settings["search"]["max_results"] = args["max_results"]
     try:
         found = await search(query, settings)
-    except TimeoutError:
-        found, failed = [], "timed out"
     except Exception as exc:
-        log.info("web search error: %r", exc)
-        found, failed = [], "failed"
-    else:
-        failed = ""
+        log.warning("web search error: %r", exc)
+        found = []
     if not found:
-        why = f"Search {failed}" if failed else "No results"
         return ToolResult(
-            f'{why} for "{query}". Try again, or rephrase the query.',
-            summary=why,
+            f'Web search returned nothing for "{query}" from any engine. They may be refusing '
+            "automated searches right now, or there are no matches. You can try once more with "
+            "a shorter, simpler query. If that returns nothing either, tell the user that web "
+            "search isn't working at the moment. Anything you then answer is from memory: say "
+            "so, and don't cite sources.",
+            summary="No results from any engine",
             meta={"query": query, "results": []},
-            ok=not failed,
+            ok=False,
         )
     numbered = []
     for r in found:
@@ -223,5 +228,5 @@ TOOL = Tool(
         "top_k": "max_results",
         "num": "max_results",
     },
-    timeout=BUDGET + 5,
+    timeout=len(TIERS) * TIER_TIMEOUT + 5,
 )

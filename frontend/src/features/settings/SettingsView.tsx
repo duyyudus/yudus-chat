@@ -708,8 +708,9 @@ function ToolsSection() {
                   </div>
                   <div className="text-[12.5px] text-text-muted">
                     Engines, tried in order:{" "}
-                    <span className="text-text-soft">DuckDuckGo, Mojeek</span> and Wikipedia (when a
-                    region is set), then Google, Yahoo and Startpage as fallback. No API key.
+                    <span className="text-text-soft">DuckDuckGo, Yahoo and Mojeek</span>, then
+                    Startpage and Wikipedia as fallback. No API key. Engines sometimes refuse
+                    automated searches.
                   </div>
                 </>
               )}

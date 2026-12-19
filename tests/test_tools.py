@@ -3,6 +3,7 @@
 import asyncio
 import json
 import socket
+import threading
 from collections.abc import Iterator
 from typing import Any, ClassVar
 
@@ -203,17 +204,27 @@ def test_parse_text_tool_calls_skips_junk() -> None:
 
 
 class FakeDDGS:
+    """Answers per engine: a list of results, an exception, or a list of those to take in turn."""
+
     calls: ClassVar[list[str]] = []
-    by_backend: ClassVar[dict[str, list[dict] | Exception]] = {}
+    regions: ClassVar[dict[str, str]] = {}
+    by_engine: ClassVar[dict[str, Any]] = {}
 
     def __init__(self, timeout: int = 5) -> None:
         pass
 
-    def text(self, query: str, *, backend: str, **kw: Any) -> list[dict]:
+    def text(self, query: str, *, backend: str, region: str, **kw: Any) -> list[dict]:
+        from ddgs.exceptions import DDGSException
+
         FakeDDGS.calls.append(backend)
-        result = FakeDDGS.by_backend.get(backend.split(",")[0].strip(), [])
+        FakeDDGS.regions[backend] = region
+        result = FakeDDGS.by_engine.get(backend)
+        if callable(result):
+            result = result()
         if isinstance(result, Exception):
             raise result
+        if not result:
+            raise DDGSException("No results found.")  # what ddgs does
         return result
 
 
@@ -223,7 +234,8 @@ def fake_ddgs(monkeypatch: pytest.MonkeyPatch) -> Iterator[type[FakeDDGS]]:
 
     monkeypatch.setattr(ddgs, "DDGS", FakeDDGS)
     FakeDDGS.calls = []
-    FakeDDGS.by_backend = {}
+    FakeDDGS.regions = {}
+    FakeDDGS.by_engine = {}
     ws._cache.clear()
     yield FakeDDGS
     ws._cache.clear()
@@ -233,14 +245,17 @@ def hit(url: str, title: str = "T", body: str = "snippet") -> dict:
     return {"href": url, "title": title, "body": body}
 
 
-async def test_search_falls_back_to_tier_two_and_dedupes(fake_ddgs: type[FakeDDGS]) -> None:
-    from ddgs.exceptions import DDGSException
+def search_ctx(**search: Any) -> ToolContext:
+    return ToolContext(http=None, settings={"search": search})  # type: ignore[arg-type]
 
-    fake_ddgs.by_backend = {
+
+async def test_search_falls_back_to_tier_two_and_dedupes(fake_ddgs: type[FakeDDGS]) -> None:
+    fake_ddgs.by_engine = {
         "duckduckgo": [hit("https://a.org/x"), hit("/go/v1/cloaked"), hit("https://www.a.org/x/")],
-        "google": [hit("https://a.org/x"), hit("https://b.org"), hit("https://c.org")],
+        "yahoo": [hit("https://b.org")],
+        "wikipedia": [hit("https://a.org/x"), hit("https://c.org")],
     }
-    ctx = ToolContext(http=None, settings={"search": {"max_results": 3}})  # type: ignore[arg-type]
+    ctx = search_ctx(max_results=3)
     res = await ws.run({"query": "q"}, ctx)
     assert [r["url"] for r in res.meta["results"]] == [
         "https://a.org/x",
@@ -248,31 +263,59 @@ async def test_search_falls_back_to_tier_two_and_dedupes(fake_ddgs: type[FakeDDG
         "https://c.org",
     ]
     assert [r["n"] for r in res.meta["results"]] == [1, 2, 3]
-    # wt-wt drops Wikipedia (ddgs would ask "wt.wikipedia.org").
-    assert fake_ddgs.calls == ["duckduckgo, mojeek", "google, yahoo, startpage"]
+    assert sorted(fake_ddgs.calls[:3]) == ["duckduckgo", "mojeek", "yahoo"]
+    assert sorted(fake_ddgs.calls[3:]) == ["startpage", "wikipedia"]
+    # ddgs would ask "wt.wikipedia.org" for wt-wt.
+    assert fake_ddgs.regions["wikipedia"] == "us-en" and fake_ddgs.regions["yahoo"] == "wt-wt"
     assert "[2] T — https://b.org" in res.text
 
     # Numbers continue across searches in one reply.
-    fake_ddgs.by_backend = {"duckduckgo": [hit("https://d.org")] * 1, "google": DDGSException("x")}
     res2 = await ws.run({"query": "other", "max_results": 1}, ctx)
     assert [r["n"] for r in res2.meta["results"]] == [4]
 
 
 async def test_search_stops_after_tier_one_and_caches(fake_ddgs: type[FakeDDGS]) -> None:
-    fake_ddgs.by_backend = {"duckduckgo": [hit(f"https://{i}.org") for i in range(5)]}
-    ctx = ToolContext(http=None, settings={"search": {"region": "us-en"}})  # type: ignore[arg-type]
-    await ws.run({"query": "Q"}, ctx)
+    fake_ddgs.by_engine = {"yahoo": [hit(f"https://{i}.org") for i in range(5)]}
+    ctx = search_ctx(region="us-en")
+    res = await ws.run({"query": "Q"}, ctx)
     await ws.run({"query": "q "}, ctx)
-    assert fake_ddgs.calls == ["duckduckgo, mojeek, wikipedia"]
+    assert res.ok and len(res.meta["results"]) == 5  # the refusing engines don't matter
+    assert sorted(fake_ddgs.calls) == ["duckduckgo", "mojeek", "yahoo"]
 
 
-async def test_search_failure_is_a_normal_result(fake_ddgs: type[FakeDDGS]) -> None:
-    from ddgs.exceptions import DDGSException
+async def test_search_asks_yahoo_again(fake_ddgs: type[FakeDDGS]) -> None:
+    answers = iter([[], [hit("https://a.org")]])
+    fake_ddgs.by_engine = {"yahoo": lambda: next(answers)}
+    res = await ws.run({"query": "q"}, search_ctx())
+    assert res.ok and [r["url"] for r in res.meta["results"]] == ["https://a.org"]
 
-    fake_ddgs.by_backend = {"duckduckgo": DDGSException("blocked"), "google": DDGSException("no")}
-    ctx = ToolContext(http=None, settings={})  # type: ignore[arg-type]
-    res = await ws.run({"query": "q"}, ctx)
-    assert res.ok and res.summary == "No results" and "Try again" in res.text
+
+async def test_search_does_not_wait_for_a_stuck_engine(
+    fake_ddgs: type[FakeDDGS], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stuck = threading.Event()
+    monkeypatch.setattr(ws, "TIER_TIMEOUT", 0.3)
+    fake_ddgs.by_engine = {"duckduckgo": lambda: stuck.wait(5), "yahoo": [hit("https://a.org")]}
+    res = await ws.run({"query": "q", "max_results": 1}, search_ctx())
+    stuck.set()
+    assert res.ok and len(res.meta["results"]) == 1
+
+
+async def test_search_with_nothing_tells_the_model(fake_ddgs: type[FakeDDGS]) -> None:
+    fake_ddgs.by_engine = {"duckduckgo": RuntimeError("blocked")}
+    res = await ws.run({"query": "q"}, search_ctx())
+    assert not res.ok and res.summary == "No results from any engine"
+    assert "tell the user that web search isn't working" in res.text
+    assert "don't cite sources" in res.text
+    assert not ws._cache  # so the next try really searches
+
+
+@pytest.mark.live
+async def test_live_search() -> None:
+    """Real engines: `uv run pytest -m live`. Fails when web search is broken for users."""
+    ws._cache.clear()
+    res = await ws.run({"query": "history of tea"}, search_ctx())
+    assert res.ok and len(res.meta["results"]) >= 3, res.text
 
 
 # --- fetch_page and the SSRF guard -----------------------------------------------------

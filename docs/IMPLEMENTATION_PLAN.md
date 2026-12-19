@@ -288,9 +288,9 @@ Tools are plain OpenAI function definitions in a small registry. Each has `name`
 ```
 
 Implementation, following Unsloth Studio's approach:
-- `DDGS().text(query, max_results=N, region=..., safesearch=..., backend="duckduckgo, mojeek, wikipedia")` in a daemon thread with a 15 s budget. (Brave was planned for tier 1 but ddgs returns cloaked Brave links; see M3 notes in §9.)
-- **Tiered engines**: if tier 1 returns fewer than N non-Wikipedia results, try tier 2 `"google, yahoo, startpage"`. Merge and dedupe by URL.
-- Short connect timeout per engine, so one blocked engine doesn't eat the whole budget.
+- One `DDGS().text(…, backend=<engine>)` per engine, each in its own daemon thread, 7 s per tier, so a slow or refusing engine doesn't affect the others. (Brave was planned for tier 1 but ddgs returns cloaked Brave links; see M3 notes in §9.)
+- **Tiered engines** (reworked after M6): `duckduckgo, yahoo, mojeek` together, then `startpage, wikipedia` if there are fewer than N results, with Yahoo asked once more if it was empty. Merge and dedupe by URL. On 2026-12-19 DuckDuckGo (HTTP 202) and Mojeek (captcha) refused automated searches and Startpage had no results; Yahoo worked but was empty now and then. The app doesn't try to get around refusals.
+- Nothing from any engine is a failed result that tells the model to say search isn't working, and not to cite sources or answer as if it had searched.
 - Format results compactly for the model: `[1] Title — url\nsnippet`. The UI gets the structured list for the expandable "Searched the web" card and citation chips.
 - Cache identical queries for 10 minutes.
 - Settings: results per search, region (`wt-wt` default), safe search.

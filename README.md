@@ -68,3 +68,9 @@ cd frontend && npm run dev   # Vite on :5173, proxies /api to :8765
 uv run ruff check . && uv run ruff format --check . && uv run pytest
 cd frontend && npm run lint && npm run format:check && npm run typecheck && npm test
 ```
+
+One more, left out of the normal run. Worth doing before a release:
+
+```sh
+uv run pytest -m live              # web search against the real engines
+```
