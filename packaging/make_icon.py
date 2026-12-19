@@ -1,22 +1,31 @@
-"""Render the app icon (frontend/public/favicon.svg) into backend/yudus_chat/icon.ico.
+"""Render the app icon into backend/yudus_chat/icon.ico.
 
-Pure Python, no imaging library: the icon is two rounded rectangles and a triangle, drawn
-with 4x4 supersampling. Run it again only if the favicon changes:
+The icon is the YS logo in a speech bubble. Sizes up to 32 px use the same simplified mark as
+frontend/public/favicon.svg; larger ones have thinner strokes and the logo's two fine lines.
+
+Pure Python, no imaging library: plain shapes drawn with 4x4 supersampling. Run it again only
+if the icon changes, and keep the favicon in step:
 
     uv run python packaging/make_icon.py
 """
 
 from __future__ import annotations
 
+import math
 import struct
 import zlib
 from pathlib import Path
 
 OUT = Path(__file__).resolve().parent.parent / "backend" / "yudus_chat" / "icon.ico"
 SIZES = (16, 24, 32, 48, 64, 128, 256)
+SIMPLE_UP_TO = 32  # px; the fine lines blur below this
 ACCENT = (0xD9, 0x77, 0x57)
 BUBBLE = (0xF3, 0xF1, 0xEA)
+INK = (0x4D, 0x4E, 0x50)
 SS = 4  # samples per axis
+UNITS = 512  # the favicon's viewBox
+
+Point = tuple[float, float]
 
 
 def in_round_rect(x: float, y: float, x0: float, y0: float, x1: float, y1: float, r: float):
@@ -28,28 +37,70 @@ def in_round_rect(x: float, y: float, x0: float, y0: float, x1: float, y1: float
 
 
 def in_tail(x: float, y: float) -> bool:
-    # Triangle (10,21) (15,21) (10,25) in the 32-unit favicon space.
-    return x >= 10 and 21 <= y <= 25 and (x - 10) / 5 + (y - 21) / 4 <= 1
+    # Triangle (140,384) (236,384) (140,464).
+    return x >= 140 and y >= 384 and (x - 140) / 96 + (y - 384) / 80 <= 1
 
 
-def pixel(u: float, v: float) -> tuple[int, int, int, int] | None:
-    if in_round_rect(u, v, 7, 11, 25, 21, 2) or in_tail(u, v):
-        return (*BUBBLE, 255)
-    if in_round_rect(u, v, 0, 0, 32, 32, 8):
-        return (*ACCENT, 255)
+def in_line(x: float, y: float, a: Point, b: Point, width: float) -> bool:
+    """A straight stroke with round caps."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    t = ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy)
+    t = min(max(t, 0), 1)
+    return math.hypot(x - a[0] - t * dx, y - a[1] - t * dy) <= width / 2
+
+
+def in_ess(x: float, y: float, width: float) -> bool:
+    """The S: (132,345) (195,345) (292,123) (352,123), round caps and mitred corners."""
+    h = width / 2
+    if in_line(x, y, (132, 345), (195, 345), width) and x <= 195 - h:
+        return True
+    if in_line(x, y, (292, 123), (352, 123), width) and x >= 292 + h:
+        return True
+    if not 123 - h <= y <= 345 + h:
+        return False
+    # Signed distance from the diagonal, positive to its right.
+    d = ((x - 195) * 222 + (y - 345) * 97) / math.hypot(97, 222)
+    if abs(d) <= h:
+        return True
+    # What is left of the two bars between their straight part and the diagonal.
+    lower = d < 0 and x >= 132 and y >= 345 - h
+    upper = d > 0 and x <= 352 and y <= 123 + h
+    return lower or upper
+
+
+def pixel(u: float, v: float, simple: bool) -> tuple[int, int, int] | None:
+    # Into the logo's own coordinates, where its centre is (242, 234).
+    scale, width = (1.06, 38) if simple else (0.98, 29)
+    x, y = (u - 256) / scale + 242, (v - 230) / scale + 234
+    if in_ess(x, y, width):
+        return INK
+    if in_line(x, y, (132, 123), (222, 267), width):
+        return ACCENT
+    if not simple:
+        if in_line(x, y, (317, 163), (235, 353), 11):
+            return INK
+        if in_line(x, y, (177, 120), (230, 206), 11):
+            return ACCENT
+    if in_round_rect(u, v, 60, 76, 452, 384, 52) or in_tail(u, v):
+        return BUBBLE
+    if in_round_rect(u, v, 0, 0, UNITS, UNITS, 128):
+        return ACCENT
     return None
 
 
 def render(size: int) -> bytes:
     rows = []
-    scale = 32 / size
+    scale = UNITS / size
+    simple = size <= SIMPLE_UP_TO
     for py in range(size):
         row = bytearray(b"\x00")  # PNG filter: none
         for px in range(size):
             acc = [0, 0, 0, 0]
             for sy in range(SS):
                 for sx in range(SS):
-                    c = pixel((px + (sx + 0.5) / SS) * scale, (py + (sy + 0.5) / SS) * scale)
+                    u = (px + (sx + 0.5) / SS) * scale
+                    v = (py + (sy + 0.5) / SS) * scale
+                    c = pixel(u, v, simple)
                     if c:
                         for i in range(3):
                             acc[i] += c[i]
