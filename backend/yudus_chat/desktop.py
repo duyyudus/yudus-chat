@@ -13,9 +13,11 @@ import socket
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import uvicorn
@@ -313,6 +315,70 @@ def open_backend(
     return Backend(base_url, lock, server, thread)
 
 
+WATCH_INTERVAL = 1.0
+
+
+class BackendKeeper:
+    """Keeps a window that uses another app's server going after that app is closed.
+
+    Then this process takes the data folder over with a server of its own (or, if yet another
+    window was faster, uses that one), on the same port if possible: the page's localStorage
+    belongs to its address. `on_change` is called with the address to load again.
+    """
+
+    def __init__(
+        self,
+        backend: Backend,
+        reopen: Callable[[int], Backend],
+        on_change: Callable[[str], None],
+        data_dir: Path,
+        token: str | None = None,
+    ) -> None:
+        self.backend = backend
+        self._reopen = reopen
+        self._on_change = on_change
+        self._token = token
+        self._lock = DataLock(data_dir)  # only read
+        self._stamp = self._lock.stamp()
+        self._stopping = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self.backend.server is None:
+            self._thread = threading.Thread(target=self._watch, name="yudus-keeper", daemon=True)
+            self._thread.start()
+
+    def _watch(self) -> None:
+        while self.backend.server is None and not self._stopping.wait(WATCH_INTERVAL):
+            url = self.backend.base_url
+            if self._lock.stamp() == self._stamp and _is_yudus(url, self._token):
+                continue
+            try:
+                self.backend = self._reopen(urlsplit(url).port or 0)
+            except SystemExit as exc:  # e.g. the other app is still shutting down
+                log.info("No backend yet: %s", exc)
+                continue
+            except Exception:
+                log.exception("Couldn't start the backend again")
+                continue
+            stamp = self._lock.stamp()
+            if stamp == self._stamp:
+                continue  # it was only slow to answer
+            self._stamp = stamp
+            log.info("The other app was closed; now using %s", self.backend.base_url)
+            if not self._stopping.is_set():
+                try:
+                    self._on_change(self.backend.base_url)
+                except Exception:
+                    log.exception("Couldn't load the page again")
+
+    def stop(self) -> None:
+        self._stopping.set()
+        if self._thread is not None:
+            self._thread.join(timeout=40)  # it may be starting a server, which has to be stopped
+        self.backend.stop()
+
+
 # --- entry point -------------------------------------------------------------------------------
 
 
@@ -325,7 +391,7 @@ def run(
     token: str | None = None,
 ) -> None:
     """Open the window. If another copy (a window or browser mode) already has this data
-    folder, the window uses its server instead of starting a second one."""
+    folder, the window uses its server instead of starting a second one, until that closes."""
     try:
         import webview
     except ImportError as exc:  # e.g. Linux without GTK/Qt bindings
@@ -369,6 +435,22 @@ def run(
 
     window.events.closing += on_closing
 
+    def reload(url: str) -> None:
+        if url == api._base_url:
+            window.evaluate_js("location.reload()")  # stays on the open chat
+        else:
+            api._base_url = url
+            window.load_url(url + (f"/?token={token}" if token else ""))
+
+    keeper = BackendKeeper(
+        backend,
+        lambda port: open_backend(app_factory, host, port, data_dir, token),
+        reload,
+        data_dir,
+        token,
+    )
+    keeper.start()
+
     icon = _icon_path()
     try:
         webview.start(
@@ -378,7 +460,7 @@ def run(
             icon=str(icon) if icon else None,
         )
     finally:
-        backend.stop()
+        keeper.stop()
 
 
 def _icon_path() -> Path | None:

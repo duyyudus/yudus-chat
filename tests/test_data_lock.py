@@ -2,6 +2,8 @@
 
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -85,4 +87,46 @@ def test_window_uses_the_running_app_on_any_port(tmp_path: Path) -> None:
         third.stop()
     finally:
         first.stop()
+    assert DataLock(tmp_path).acquire()
+
+
+def test_window_takes_over_when_the_app_it_used_is_closed(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(desktop, "WATCH_INTERVAL", 0.05)
+
+    def open_one(port: int) -> desktop.Backend:
+        return desktop.open_backend(
+            lambda: main.create_app(static_dir=None, data_dir=tmp_path), "127.0.0.1", port, tmp_path
+        )
+
+    first = open_one(0)
+    changes: list[tuple[int, str]] = []
+    changed = threading.Event()
+    keepers = []
+    try:
+        for i in range(2):  # two more windows on the first one's server
+            keeper = desktop.BackendKeeper(
+                open_one(0),
+                open_one,
+                lambda url, i=i: (changes.append((i, url)), len(changes) == 2 and changed.set()),
+                tmp_path,
+            )
+            assert keeper.backend.server is None
+            keeper.start()
+            keepers.append(keeper)
+        time.sleep(0.3)
+        assert changes == []  # nothing to do while it runs
+
+        first.stop()
+        assert changed.wait(30)
+        # One of them has a server now, the other uses it; both load the page again, once.
+        assert sorted(i for i, _ in changes) == [0, 1]
+        assert len({k.backend.base_url for k in keepers}) == 1
+        assert sorted(k.backend.server is None for k in keepers) == [False, True]
+        assert desktop._is_yudus(keepers[0].backend.base_url)
+        time.sleep(0.3)
+        assert len(changes) == 2
+    finally:
+        first.stop()
+        for k in sorted(keepers, key=lambda k: k.backend.server is not None):
+            k.stop()
     assert DataLock(tmp_path).acquire()

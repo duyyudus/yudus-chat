@@ -58,6 +58,13 @@ class DataLock:
             os.lseek(self._fd, 0, os.SEEK_SET)
             os.write(self._fd, url.encode())
 
+    def stamp(self) -> int | None:
+        """Changes when another app takes the folder over (it writes its address)."""
+        try:
+            return self.path.stat().st_mtime_ns
+        except OSError:
+            return None
+
     def running_url(self, wait: float = 5.0) -> str | None:
         """Where the app holding the lock is served. It may still be starting, so wait a bit."""
         deadline = time.monotonic() + wait
