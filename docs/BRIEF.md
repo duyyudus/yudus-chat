@@ -255,7 +255,7 @@ Source Serif 4 for replies (or sans, a setting), Inter for the interface, JetBra
 `--app` runs the backend in a thread of the same process and loads it over HTTP, like a tab.
 
 - If an app already has the data folder, the window uses its server. When that app closes, `BackendKeeper` starts a server here, on the same port if possible, because localStorage belongs to the address.
-- The JS bridge (`lib/desktop.ts`) is for save dialogs and the taskbar flash. Backups are streamed to the chosen file by the backend.
+- The JS bridge (`lib/desktop.ts`) is for save dialogs, the taskbar flash and the zoom level (shown in the header when it isn't 100%; click to reset; Windows only). Backups are streamed to the chosen file by the backend.
 - Links to other sites open in the system browser.
 - Size, position and maximized are kept in `<data dir>/window.json`; a position off every screen is dropped.
 - On Linux the scripts use browser mode: the window needs GTK or Qt bindings, which uv doesn't install.

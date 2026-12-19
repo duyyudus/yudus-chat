@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useUi } from "@/app/ui";
+import { ZoomButton } from "@/app/ZoomButton";
 import {
   ChevronLeftIcon,
   CodeIcon,
@@ -74,6 +75,9 @@ export function SettingsView() {
           <ChevronLeftIcon size={14} /> Back to chat
         </button>
         <h1 className="text-[15px] font-semibold">Settings</h1>
+        <div className="ml-auto">
+          <ZoomButton />
+        </div>
       </header>
       <div className="flex-1 overflow-y-auto px-6 pb-16">
         <div className="mx-auto flex max-w-[900px] gap-6 pt-6">

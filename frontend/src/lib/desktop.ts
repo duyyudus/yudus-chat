@@ -1,6 +1,6 @@
 /**
- * The desktop window (pywebview) adds `window.pywebview.api`, used for save dialogs
- * and the taskbar button.
+ * The desktop window (pywebview) adds `window.pywebview.api`, used for save dialogs,
+ * the taskbar button and the zoom level.
  * Everything else goes over HTTP, so a browser tab runs the same code without it.
  */
 
@@ -8,6 +8,8 @@ interface DesktopApi {
   save_text(filename: string, text: string): Promise<string | null>;
   save_url(filename: string, urlPath: string): Promise<string | null>;
   attention?(): Promise<void>;
+  zoom?(): Promise<number | null>;
+  reset_zoom?(): Promise<number | null>;
 }
 
 declare global {
@@ -28,6 +30,15 @@ export function flashTaskbar() {
   void desktopApi()
     ?.attention?.()
     .catch(() => {});
+}
+
+/** The window's zoom factor (1 is 100%); null in a browser tab, which shows its own. */
+export async function getZoom(): Promise<number | null> {
+  return (await desktopApi()?.zoom?.()) ?? null;
+}
+
+export async function resetZoom(): Promise<number | null> {
+  return (await desktopApi()?.reset_zoom?.()) ?? null;
 }
 
 function downloadBlob(filename: string, blob: Blob) {

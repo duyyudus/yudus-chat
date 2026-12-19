@@ -1,7 +1,7 @@
 """Desktop shell: the same app in a native window (pywebview, Edge WebView2 on Windows).
 
 The backend runs in a thread of this process and the window loads it over HTTP, exactly like
-a browser tab would. The only thing the window adds is `DesktopApi`, used for save dialogs.
+a browser tab would. The only thing the window adds is `DesktopApi`: save dialogs and the like.
 """
 
 from __future__ import annotations
@@ -137,8 +137,9 @@ class WindowTracker:
 
 
 class DesktopApi:
-    """Exposed to the page as `window.pywebview.api`. Only save dialogs and
-    the taskbar go through here: everything else stays on HTTP so browser mode is the same app."""
+    """Exposed to the page as `window.pywebview.api`. Only save dialogs, the
+    taskbar and the zoom go through here: everything else stays on HTTP so browser mode is the
+    same app."""
 
     def __init__(self, base_url: str, token: str | None = None) -> None:
         self._base_url = base_url
@@ -206,6 +207,28 @@ class DesktopApi:
         tray_until_foreground = 0x2 | 0xC
         info = FlashInfo(ctypes.sizeof(FlashInfo), hwnd, tray_until_foreground, 3, 0)
         user32.FlashWindowEx(ctypes.byref(info))
+
+    def zoom(self) -> float | None:
+        """The page's zoom factor (1.0 is 100%), or None where it can't be read."""
+        return self._on_webview(lambda view: float(view.ZoomFactor))
+
+    def reset_zoom(self) -> float | None:
+        """Back to 100%, like Ctrl+0. Returns the zoom factor now."""
+
+        def reset(view: Any) -> float:
+            view.ZoomFactor = 1.0
+            return float(view.ZoomFactor)
+
+        return self._on_webview(reset)
+
+    def _on_webview(self, fn: Callable[[Any], float]) -> float | None:
+        """Run `fn` with the WebView2 control, on the window's own thread (Windows only)."""
+        if sys.platform != "win32" or self._window is None:
+            return None
+        from System import Func, Object  # pythonnet, loaded by pywebview
+
+        form = self._window.native
+        return form.Invoke(Func[Object](lambda: fn(form.webview)))
 
     def _ask_path(self, filename: str) -> str | None:
         import webview

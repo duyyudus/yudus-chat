@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useUi } from "@/app/ui";
+import { ZoomButton } from "@/app/ZoomButton";
 import { Menu, MenuItem, Modal, buttonPrimary, buttonSecondary } from "@/components/Dialog";
 import {
   ArrowDownIcon,
@@ -222,6 +223,7 @@ function HeaderActions({
 
   return (
     <div className="ml-auto flex items-center gap-1.5">
+      <ZoomButton />
       {!chat && !hasMessages && (
         <button
           type="button"

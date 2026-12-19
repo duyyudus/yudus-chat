@@ -106,6 +106,30 @@ def test_attention_flashes_unless_in_front(monkeypatch) -> None:
     assert len(flashed) == 1
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the zoom is read on Windows only")
+def test_zoom_is_read_and_reset_on_the_window_thread(monkeypatch) -> None:
+    class Func:
+        def __class_getitem__(cls, _):
+            return lambda fn: fn
+
+    monkeypatch.setitem(sys.modules, "System", SimpleNamespace(Func=Func, Object=object))
+    invoked = []
+    view = SimpleNamespace(ZoomFactor=1.25)
+
+    def invoke(fn):
+        invoked.append(fn)
+        return fn()
+
+    api = desktop.DesktopApi("http://127.0.0.1:1")
+    assert api.zoom() is None  # no window yet
+    api._window = FakeWindow(None)
+    api._window.native = SimpleNamespace(webview=view, Invoke=invoke)
+    assert api.zoom() == 1.25
+    assert api.reset_zoom() == 1.0
+    assert view.ZoomFactor == 1.0
+    assert len(invoked) == 2
+
+
 def test_save_url_only_takes_api_paths() -> None:
     api = desktop.DesktopApi("http://127.0.0.1:1")
     api._window = FakeWindow("unused")
