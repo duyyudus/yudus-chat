@@ -194,7 +194,7 @@ All JSON, under `/api`. Streaming endpoints use Server-Sent Events.
 | `POST /endpoints/scan` | Probe localhost defaults: 8080 llama.cpp, 1234 LM Studio, 11434 Ollama, 8000 vLLM, 5000 TabbyAPI |
 | `GET /models?refresh=1` | All models from enabled endpoints, merged with overrides, cached 60 s |
 | `PUT /models/{endpoint_id}/{model_id}` | Save override (hidden, context, caps, params) |
-| `GET /chats?q=` / `POST /chats` `{temporary?: bool}` | List/search (saved chats only), create |
+| `GET /chats?q=` / `POST /chats` `{temporary?: bool, side?: {chat_id, message_id, quote}}` | List/search (saved chats only), create (`side`: a side chat about a passage) |
 | `GET/PATCH/DELETE /chats/{id}` | Read (with message tree), rename/update settings, delete (chat, messages, attachments) |
 | `POST /chats/{id}/keep` | Turn a temporary chat into a saved one |
 | `POST /chats/delete` `{ids: [...]}` | Delete several chats in one transaction; returns the ids deleted |
@@ -279,6 +279,7 @@ Small conveniences (added after M6):
 - **Replies in the background** (`notify.ts`): `GET /chats` says which chats are `generating` or `needs_approval`, and the list is polled every 2 s while another chat is writing. Those chats get a dot in the sidebar, also when a reply is ready and not seen yet. When the window isn't in front, the tab title says so, and a system notification is shown if turned on (Appearance & data, per browser). The desktop window flashes its taskbar button instead, if Windows says it isn't in front (`document.hasFocus()` isn't reliable in WebView2): WebView2 refused the notification permission there.
 - **Copy as plain text** (`plainText.ts`, from the Markdown syntax tree; tables become tab-separated) next to Copy, which copies Markdown.
 - **Ctrl+↑** in an empty message box edits the last message.
+- **Side questions** (`side.py`, `side.ts`, `SideQuestion.tsx`): select text in a chat, then "Ask side question" opens a popup to discuss it (movable, resizable; the chat stays usable). A side chat is a temporary chat with `Chat.side` set, so tools, approvals, files, edit, branches and regenerate are the same code (`Thread.tsx`, and one store per chat from `store.ts`, picked by `ChatContext`). For each request the model gets the main chat up to the selected message, then the side chat with the passage in its first message; citations number on from the main chat's. It starts with the main chat's settings and allowed tools. One per chat: it stays, and goes on answering, while other chats are open (side chats don't expire when idle); closing the popup, deleting the chat, leaving a temporary chat or reloading deletes it.
 
 **Thinking control** (composer "Think: auto/on/off"): sent only where the model supports it, e.g. `chat_template_kwargs: {enable_thinking: false}` for Qwen3-style templates on llama.cpp/vLLM, or `reasoning_effort` for gpt-oss. "auto" sends nothing.
 

@@ -92,14 +92,22 @@ function ToolsMenu({
   }, [open]);
 
   return (
-    <div ref={ref} className="relative">
+    // In a side chat's popup the menu is placed by the whole composer, to fit the popup.
+    <div
+      ref={ref}
+      className="relative in-data-side:static"
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && open) e.preventDefault(); // closes just the menu
+      }}
+    >
       <button
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => {
           const top = ref.current?.getBoundingClientRect().top ?? 436;
-          setRoom(Math.max(160, Math.min(420, top - 16)));
+          const edge = ref.current?.closest("[data-side]")?.getBoundingClientRect().top ?? 0;
+          setRoom(Math.max(160, Math.min(420, top - edge - 64)));
           setOpen(!open);
         }}
         className={`${pill} ${count > 0 ? pillOn : pillOff}`}
@@ -111,7 +119,7 @@ function ToolsMenu({
         <div
           role="menu"
           style={{ maxHeight: room }}
-          className="absolute bottom-[calc(100%+8px)] left-0 z-20 w-[320px] overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.4)]"
+          className="absolute bottom-[calc(100%+8px)] left-0 z-20 w-[320px] in-data-side:max-w-full overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.4)]"
         >
           {servers.map((server) => {
             const group = tools.filter((t) => (t.server ?? null) === server);

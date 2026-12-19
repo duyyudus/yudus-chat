@@ -15,6 +15,7 @@ import {
 import { saveText } from "@/lib/desktop";
 import { chatsKey, queryClient, refreshChatList } from "@/lib/queryClient";
 import { pathTo } from "./tree";
+import { useSide } from "./side";
 import { fromServer, useChat, type Msg } from "./store";
 
 export const settingsKey = ["settings"] as const;
@@ -77,6 +78,7 @@ export function forgetChats(ids: string[]) {
   queryClient.setQueriesData<ChatSummary[]>({ queryKey: chatsKey }, (list) =>
     list?.filter((c) => !gone.has(c.id)),
   );
+  for (const id of ids) useSide.getState().close(id);
   const open = useChat.getState().chat;
   if (open && gone.has(open.id)) {
     useChat.getState().dropIfOpen(ids);

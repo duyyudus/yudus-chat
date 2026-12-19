@@ -408,16 +408,19 @@ async def run_reply(
     tools: list[Tool] | None = None,
     data_dir: Path | None = None,
     model_info: dict[str, Any] | None = None,
+    files: dict[str, Attachment] | None = None,
 ) -> None:
     """Stream one reply into `reply` (already stored, empty) and save it when it ends.
 
     `title_from` is the first user message when this reply should also name the chat.
     `tools` are the tools the model may call; the reply loops through them (agent_loop).
     `model_info` is the model as detected, with the user's override (capabilities, params).
+    `files` are attachments in `history` that belong to another chat (side chats).
     """
     tools = tools or []
     ids = [i for m in history for i in attachment_ids(m.content)]
-    files = {a.id: a for a in await store.attachments(chat.id, ids)} if ids else {}
+    own = await store.attachments(chat.id, ids) if ids else []
+    files = {**(files or {}), **{a.id: a for a in own}}
     body = build_body(
         chat, settings, model, history, tools, model_info=model_info, attachments=files
     )

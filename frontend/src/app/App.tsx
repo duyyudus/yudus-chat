@@ -2,6 +2,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { ConfirmDialog } from "@/components/Dialog";
 import { ChatView } from "@/features/chat/ChatView";
+import { SidePopups } from "@/features/chat/SideQuestion";
 import { useChatListNews } from "@/features/chat/notify";
 import { useSelection } from "@/features/chat/store";
 import { SettingsView } from "@/features/settings/SettingsView";
@@ -36,6 +37,7 @@ function Shell() {
     <div className="flex h-full">
       {sidebarOpen && <Sidebar />}
       {view === "settings" ? <SettingsView /> : <ChatView />}
+      <SidePopups />
       <ConfirmDialog />
       <ShortcutsDialog />
     </div>

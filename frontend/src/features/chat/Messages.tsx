@@ -21,7 +21,15 @@ import { toPlainText } from "@/lib/plainText";
 import { contextNotes, replyText, waitLabel } from "./derive";
 import { continueInNewChat, useContinue } from "./continue";
 import { ModelList } from "./ModelList";
-import { useChat, type Attached, type Msg, type Round, type Selection } from "./store";
+import {
+  useChat,
+  useChatStore,
+  useThisChat,
+  type Attached,
+  type Msg,
+  type Round,
+  type Selection,
+} from "./store";
 import { ToolCard } from "./ToolCards";
 
 const iconBtn =
@@ -107,7 +115,7 @@ export function Attachments({
   items: Attached[];
   align?: "end" | "start";
 }) {
-  const chatId = useChat((s) => s.chat?.id);
+  const chatId = useThisChat((s) => s.chat?.id);
   if (items.length === 0) return null;
   const url = (a: Attached) =>
     a.previewUrl ?? (chatId && !a.id.includes("-") ? attachmentUrl(chatId, a.id) : undefined);
@@ -189,8 +197,9 @@ export function UserBubble({ message, branch, canEdit, onEdit }: UserProps) {
               e.preventDefault();
               submit();
             } else if (e.key === "Escape") {
+              e.preventDefault();
               setEditing(false);
-              focusComposer();
+              focusComposer(e.currentTarget);
             }
           }}
           className="block w-full resize-none bg-transparent leading-[1.55] text-text outline-none"
@@ -322,9 +331,10 @@ function RoundView({ round, sources }: { round: Round; sources?: Sources }) {
 
 /** Under a context-full error: carry the chat on from a summary. */
 function ContinueLink() {
-  const chat = useChat((s) => s.chat);
+  const chat = useThisChat((s) => s.chat);
+  const main = useChatStore() === useChat;
   const busy = useContinue((s) => s.busy);
-  if (!chat) return null;
+  if (!chat || !main) return null;
   return (
     <button
       type="button"
@@ -390,7 +400,16 @@ function RegenerateWith({
     return () => document.removeEventListener("mousedown", onDown);
   }, [open]);
   return (
-    <div className="relative" ref={ref}>
+    // In a side chat's popup the list is as wide as the popup: placed by the row of buttons.
+    <div
+      className="relative in-data-side:static"
+      ref={ref}
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" || !open) return;
+        e.preventDefault();
+        setOpen(null);
+      }}
+    >
       <button
         type="button"
         aria-label="Regenerate with another model"
@@ -400,7 +419,9 @@ function RegenerateWith({
         disabled={disabled}
         onClick={(e) => {
           const { top } = e.currentTarget.getBoundingClientRect();
-          setOpen(open ? null : top > window.innerHeight / 2 ? "up" : "down");
+          const box = e.currentTarget.closest("[data-side]")?.getBoundingClientRect();
+          const middle = box ? box.top + box.height / 2 : window.innerHeight / 2;
+          setOpen(open ? null : top > middle ? "up" : "down");
         }}
         className="-ml-1.5 flex h-8 w-5 items-center justify-center rounded-lg text-text-faint hover:bg-surface hover:text-text disabled:pointer-events-none disabled:opacity-40"
       >
@@ -408,7 +429,7 @@ function RegenerateWith({
       </button>
       {open && !disabled && (
         <div
-          className={`absolute left-0 z-20 w-[340px] max-w-[calc(100vw-32px)] rounded-xl border border-border bg-surface p-1.5 text-text shadow-[0_12px_32px_rgba(0,0,0,0.45)] ${
+          className={`absolute left-0 z-20 w-[340px] max-w-[calc(100vw-32px)] in-data-side:max-w-full rounded-xl border border-border bg-surface p-1.5 text-text shadow-[0_12px_32px_rgba(0,0,0,0.45)] ${
             open === "up" ? "bottom-9" : "top-9"
           }`}
         >
@@ -496,7 +517,7 @@ export function AssistantReply({
         </div>
       )}
       {!streaming && (
-        <div className="-ml-1.5 flex items-center gap-0.5 text-xs text-text-faint">
+        <div className="relative -ml-1.5 flex items-center gap-0.5 text-xs text-text-faint">
           {text && (
             <>
               <CopyButton text={text} label="Copy reply" title="Copy as Markdown" />

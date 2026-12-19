@@ -389,6 +389,8 @@ export const listChats = (q = "") =>
 export const createChat = (
   input: {
     temporary?: boolean;
+    /** Makes a side chat about a passage of another chat. */
+    side?: { chat_id: string; message_id: string; quote: string };
     endpoint_id?: string;
     model_id?: string;
   } & Pick<ChatPatch, "system_prompt" | "params" | "tools">,

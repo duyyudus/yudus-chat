@@ -2,7 +2,7 @@ import { useState } from "react";
 import { XIcon } from "@/components/icons";
 import type { Params } from "@/lib/api";
 import { useSettings } from "./actions";
-import { useChat } from "./store";
+import { useThisChat } from "./store";
 
 type SamplingKey = Exclude<keyof Params, "think">;
 
@@ -114,9 +114,9 @@ function CommitTextareaInner({
 
 /** Per-chat system prompt and sampling. Before the chat exists, edits the draft. */
 export function ChatSettingsPanel({ onClose }: { onClose: () => void }) {
-  const chat = useChat((s) => s.chat);
-  const draft = useChat((s) => s.draft);
-  const update = useChat((s) => s.update);
+  const chat = useThisChat((s) => s.chat);
+  const draft = useThisChat((s) => s.draft);
+  const update = useThisChat((s) => s.update);
   const { data: settings } = useSettings();
   const system = chat ? chat.system_prompt : draft.system_prompt;
   const params = chat ? chat.params : draft.params;

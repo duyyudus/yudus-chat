@@ -54,8 +54,14 @@ class FakeModel(BaseHTTPRequestHandler):
             self._slow()
             return
         delta: dict[str, Any]
+        side = "<passage>" in str(req["messages"])
         if req["messages"][-1]["role"] == "tool":
-            delta, reason = {"content": "Tea comes from **China** [1]."}, "stop"
+            text = "It means **Yunnan** [2]." if side else "Tea comes from **China** [1]."
+            delta, reason = {"content": text}, "stop"
+        elif "python" in str(req["messages"][-1]["content"]):
+            fn = {"name": "run_python", "arguments": '{"code": "print(1)"}'}
+            delta = {"tool_calls": [{"index": 0, "id": "c2", "type": "function", "function": fn}]}
+            reason = "tool_calls"
         else:
             fn = {"name": "web_search", "arguments": '{"query": "origin of tea"}'}
             delta = {"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": fn}]}
@@ -219,3 +225,108 @@ def test_conveniences(base_url: str) -> None:
         if path := os.environ.get("E2E_SCREENSHOT"):
             reply.get_by_role("button", name="Regenerate with another model").click()
             page.screenshot(path=path)
+
+
+def test_side_question(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    body = {"tools_enabled": {"run_python": True}}
+    httpx.put(f"{base_url}/api/settings", json=body).raise_for_status()
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        box = page.get_by_role("textbox", name="Message")
+        box.fill("Where does tea come from?")
+        box.press("Enter")
+        reply = page.get_by_role("article")
+        expect(reply).to_contain_text("Tea comes from China")
+
+        button = page.get_by_role("button", name="Ask side question")
+        expect(button).to_have_count(0)
+        reply.get_by_text("China", exact=True).dblclick()
+        button.click()
+        popup = page.get_by_role("dialog", name="Side question")
+        expect(popup.get_by_label("Selected text")).to_have_text("China")
+        expect(button).to_have_count(0)
+
+        # A chat of its own, tools included.
+        ask = popup.get_by_role("textbox", name="Message")
+        expect(ask).to_be_focused()
+        ask.fill("Which part?")
+        ask.press("Enter")
+        answer = popup.get_by_role("article")
+        expect(answer).to_contain_text("It means Yunnan")
+        expect(answer).to_contain_text("origin of tea")  # the search card
+        expect(answer.locator("a.citation")).to_have_text("2")  # numbered on from the chat's
+
+        # Tools that ask first do so in the popup. The menus fit in it, and Esc closes just them.
+        tools = popup.get_by_role("button", name=re.compile("^Tools"))
+        tools.click()
+        menu = popup.get_by_role("menu")
+        inside(popup, menu)
+        python = menu.get_by_role("menuitemcheckbox", name=re.compile("run_python"))
+        expect(python).to_be_checked()
+        tools.press("Escape")
+        expect(menu).to_have_count(0)
+        ask.fill("Check it with python")
+        ask.press("Enter")
+        popup.get_by_role("button", name="Skip").click()
+        expect(answer).to_have_count(2)
+        expect(answer.last).to_contain_text("Skipped")
+        expect(answer.last).to_contain_text("It means Yunnan")
+        expect(page.locator("main").get_by_role("article")).to_have_count(1)
+        if path := os.environ.get("E2E_SIDE_SCREENSHOT"):
+            page.screenshot(path=path)
+
+        # Regenerate with another model; edit the question: Esc leaves the popup open.
+        answer.last.get_by_role("button", name="Regenerate with another model").click()
+        inside(popup, popup.get_by_role("listbox"))
+        popup.get_by_role("option", name="other-model").click()
+        popup.get_by_role("button", name="Skip").click()
+        expect(answer.last).to_contain_text("2 / 2")
+        ask.press("Control+ArrowUp")
+        editor = popup.get_by_role("textbox", name="Edit message")
+        expect(editor).to_have_value("Check it with python")
+        editor.press("Escape")
+        expect(ask).to_be_focused()
+        popup.get_by_role("button", name="Side question settings").click()
+        inside(popup, popup.get_by_role("complementary", name="Chat settings"))
+        popup.get_by_role("button", name="Close chat settings").click()
+
+        # Moved by its title bar.
+        before = popup.bounding_box()
+        page.mouse.move(before["x"] + 60, before["y"] + 20)
+        page.mouse.down()
+        page.mouse.move(before["x"] - 20, before["y"] + 70)
+        page.mouse.up()
+        after = popup.bounding_box()
+        assert (round(before["x"] - after["x"]), round(after["y"] - before["y"])) == (80, 50)
+
+        # Another chat doesn't show it; back in this one it's as it was left.
+        nav = page.get_by_role("navigation")
+        ask.fill("And then")
+        nav.get_by_role("button", name="New chat").click()
+        expect(popup).to_have_count(0)
+        nav.get_by_role("button", name=re.compile("^Tea origins")).click()
+        expect(answer).to_have_count(2)
+        expect(ask).to_have_value("And then")
+        assert popup.bounding_box() == after
+
+        # Other text asks before replacing it.
+        reply = page.locator("main").get_by_role("article")
+        reply.get_by_text("China", exact=True).dblclick()
+        button.click()
+        page.get_by_role("button", name="Cancel").click()
+        expect(answer).to_have_count(2)
+
+        ask.press("Escape")
+        expect(popup).to_have_count(0)
+        expect(box).to_be_focused()
+        page.reload()
+        expect(reply).to_contain_text("Tea comes from China")
+        expect(page.get_by_text("Yunnan")).to_have_count(0)
+
+
+def inside(outer: Any, inner: Any) -> None:
+    a, b = outer.bounding_box(), inner.bounding_box()
+    assert a["x"] <= b["x"] and b["x"] + b["width"] <= a["x"] + a["width"]
+    assert a["y"] <= b["y"]

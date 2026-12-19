@@ -1,0 +1,160 @@
+/** A chat's messages and its message box, as the main view and the side popup both show them. */
+
+import { useMemo } from "react";
+import { Composer } from "@/features/composer/Composer";
+import type { ThinkMode } from "@/lib/api";
+import { collectSources } from "@/lib/citations";
+import { findModel, useModels } from "@/lib/models";
+import { useTools } from "./actions";
+import { AssistantReply, UserBubble, type Branch } from "./Messages";
+import { useChatStore, useThisChat, type Msg, type Selection } from "./store";
+import { childrenIndex } from "./tree";
+
+const NONE: Msg[] = [];
+
+export function Thread({
+  path,
+  before = NONE,
+  selection,
+  onAct,
+}: {
+  path: Msg[];
+  /** Messages the model reads first (a side chat's main chat): `[n]` may cite their searches. */
+  before?: Msg[];
+  /** The model that answers; null when none is usable. */
+  selection: Selection | null;
+  /** Called when a new reply is asked for. */
+  onAct: () => void;
+}) {
+  const messages = useThisChat((s) => s.messages);
+  const streaming = useThisChat((s) => s.streaming);
+  const { edit, regenerate, switchBranch } = useChatStore().getState();
+  const { data } = useModels();
+  const model = findModel(data, selection?.endpointId, selection?.modelId)?.model;
+  const kids = useMemo(() => childrenIndex(messages), [messages]);
+  const sources = useMemo(
+    () =>
+      collectSources([...before, ...path].flatMap((m) => (m.role === "assistant" ? m.rounds : []))),
+    [before, path],
+  );
+
+  const branchFor = (id: string, parentId: string | null): Branch => {
+    const list = kids.get(parentId ?? "") ?? [];
+    return {
+      index: list.findIndex((m) => m.id === id),
+      count: list.length,
+      onPrev: () => switchBranch(id, -1),
+      onNext: () => switchBranch(id, 1),
+      disabled: streaming,
+    };
+  };
+
+  return path.map((m) => (
+    <div key={m.id} data-message-id={m.id}>
+      {m.role === "user" ? (
+        <UserBubble
+          message={m}
+          branch={branchFor(m.id, m.parentId)}
+          canEdit={!!selection && !streaming}
+          onEdit={(text) => {
+            if (!selection) return;
+            onAct();
+            void edit(m.id, text, selection);
+          }}
+        />
+      ) : (
+        <AssistantReply
+          message={m}
+          sources={sources}
+          contextSize={model?.context_len ?? null}
+          branch={branchFor(m.id, m.parentId)}
+          canRegenerate={!!selection && !streaming && !m.id.startsWith("tmp-")}
+          onRegenerate={() => {
+            if (!selection) return;
+            onAct();
+            void regenerate(m.id, selection);
+          }}
+          canRegenerateWith={!streaming && !m.id.startsWith("tmp-")}
+          onRegenerateWith={(other) => {
+            onAct();
+            void regenerate(m.id, other, true);
+          }}
+        />
+      )}
+    </div>
+  ));
+}
+
+export function ChatComposer({
+  selection,
+  loadingModels,
+  onAct,
+  allowed,
+  ...rest
+}: {
+  selection: Selection | null;
+  loadingModels: boolean;
+  onAct: () => void;
+  /** Tools that won't ask, before the chat exists. */
+  allowed?: string[];
+  placeholder: string;
+  temporary?: boolean;
+  autoFocus?: boolean;
+  initialText?: string | null;
+}) {
+  const chat = useThisChat((s) => s.chat);
+  const draft = useThisChat((s) => s.draft);
+  const streaming = useThisChat((s) => s.streaming);
+  const { send, stop, update } = useChatStore().getState();
+  const { data: toolList } = useTools();
+  const { data } = useModels();
+  const model = findModel(data, selection?.endpointId, selection?.modelId)?.model;
+
+  // Tools for this chat: available app-wide, then this chat's switches over each default.
+  const switches = (chat ? chat.tools : draft.tools) ?? {};
+  const allow = chat?.allow_tools ?? allowed ?? [];
+  const tools = (toolList ?? [])
+    .filter((t) => t.available)
+    .map((t) => ({
+      name: t.name,
+      title: t.title,
+      description: t.description,
+      on: switches[t.name] ?? t.default_on,
+      asks: t.needs_approval && !allow.includes(t.name),
+      server: t.server,
+    }));
+  const params = (chat ? chat.params : draft.params) ?? {};
+  const setThink = (mode: ThinkMode) => {
+    const next = { ...params };
+    if (mode === "auto") delete next.think;
+    else next.think = mode;
+    void update({ params: next }).catch(() => {});
+  };
+
+  return (
+    <Composer
+      {...rest}
+      streaming={streaming}
+      disabled={!model}
+      disabledReason={!loadingModels && !model ? "Choose a model first" : undefined}
+      onSend={(text, files) => {
+        if (!selection || !model) return;
+        onAct();
+        void send(text, selection, files);
+      }}
+      onStop={stop}
+      tools={tools}
+      onToggleTools={(changes) =>
+        void update({ tools: { ...switches, ...changes } }).catch(() => {})
+      }
+      toolsOffReason={
+        model?.tools === false
+          ? "This model is marked as not handling tools (Settings › Models)"
+          : undefined
+      }
+      vision={model?.vision ?? null}
+      think={params.think ?? "auto"}
+      onThink={model && model.reasoning !== false ? setThink : undefined}
+    />
+  );
+}

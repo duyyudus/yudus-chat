@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useUi } from "@/app/ui";
 import { Menu, MenuItem, Modal, buttonPrimary, buttonSecondary } from "@/components/Dialog";
 import {
@@ -13,11 +13,7 @@ import {
   SlidersIcon,
   TrashIcon,
 } from "@/components/icons";
-import type { ThinkMode } from "@/lib/api";
-import type { PendingFile } from "@/lib/files";
 import { findModel, formatTokens, useModels, visibleModels } from "@/lib/models";
-import { Composer } from "@/features/composer/Composer";
-import { collectSources } from "@/lib/citations";
 import {
   confirmDelete,
   exportMarkdown,
@@ -25,17 +21,16 @@ import {
   pinChat,
   renameChat,
   useSettings,
-  useTools,
 } from "./actions";
 import { ChatSettingsPanel } from "./ChatSettings";
-import { AssistantReply, UserBubble, type Branch } from "./Messages";
 import { ModelPicker } from "./ModelPicker";
+import { AskAboutSelection } from "./SideQuestion";
 import { useChat, useSelection } from "./store";
-import { childrenIndex, pathTo } from "./tree";
+import { ChatComposer, Thread } from "./Thread";
+import { pathTo } from "./tree";
+import { useFollowScroll } from "./useFollowScroll";
 import { CONTEXT_WARN, contextUsed } from "./derive";
 import { continueInNewChat, useContinue } from "./continue";
-
-const BOTTOM_SLACK = 80;
 
 /** Keep the open chat in step with the URL (sidebar clicks, back/forward, reloads). */
 function useRouteSync() {
@@ -344,14 +339,9 @@ export function ChatView() {
   const prefill = useChat((s) => s.prefill);
   const messages = useChat((s) => s.messages);
   const leafId = useChat((s) => s.leafId);
-  const streaming = useChat((s) => s.streaming);
   const loading = useChat((s) => s.loading);
   const loadError = useChat((s) => s.loadError);
   const temporary = useChat((s) => s.temporary);
-  const draftTools = useChat((s) => s.draft.tools);
-  const draftParams = useChat((s) => s.draft.params);
-  const { send, edit, regenerate, switchBranch, stop, update } = useChat.getState();
-  const { data: toolList } = useTools();
   const selection = useSelection((s) => s.selection);
   const { data, isLoading } = useModels();
   useSettings(); // loaded early: leaving a temporary chat reads it
@@ -360,102 +350,24 @@ export function ChatView() {
 
   const current = findModel(data, selection?.endpointId, selection?.modelId);
   const path = useMemo(() => pathTo(messages, leafId), [messages, leafId]);
-  const kids = useMemo(() => childrenIndex(messages), [messages]);
-  const sources = useMemo(
-    () => collectSources(path.flatMap((m) => (m.role === "assistant" ? m.rounds : []))),
-    [path],
-  );
-
-  // Tools for this chat: available app-wide, then this chat's switches over each default.
-  const switches = (chat ? chat.tools : draftTools) ?? {};
-  const composerTools = (toolList ?? [])
-    .filter((t) => t.available)
-    .map((t) => ({
-      name: t.name,
-      title: t.title,
-      description: t.description,
-      on: switches[t.name] ?? t.default_on,
-      asks: t.needs_approval && !(chat?.allow_tools ?? []).includes(t.name),
-      server: t.server,
-    }));
-  const toggleTools = (changes: Record<string, boolean>) =>
-    void update({ tools: { ...switches, ...changes } }).catch(() => {});
   const isTemp = chat ? chat.temporary : temporary;
 
-  // Follow the reply while the user is at the bottom; stop following once they scroll up.
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const [atBottom, setAtBottom] = useState(true);
-  const atBottomRef = useRef(true);
-  const onScroll = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const v = el.scrollHeight - el.scrollTop - el.clientHeight < BOTTOM_SLACK;
-    atBottomRef.current = v;
-    setAtBottom(v);
-  };
-  const jump = useCallback((smooth: boolean) => {
-    const el = scrollRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
-  }, []);
-  useLayoutEffect(() => {
-    if (atBottomRef.current) jump(false);
-  }, [path, jump]);
-  // Content also grows on its own (code highlighting, tool cards opening): keep following.
   const empty = path.length === 0;
-  useEffect(() => {
-    const inner = scrollRef.current?.firstElementChild;
-    if (!inner || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => {
-      if (atBottomRef.current) jump(false);
-    });
-    ro.observe(inner);
-    return () => ro.disconnect();
-  }, [empty, chat?.id, jump]);
-  // A newly opened chat starts at the bottom.
-  const chatId = chat?.id ?? null;
-  const [shownChat, setShownChat] = useState(chatId);
-  if (shownChat !== chatId) {
-    setShownChat(chatId);
-    setAtBottom(true);
-  }
-  useLayoutEffect(() => {
-    atBottomRef.current = true;
-    jump(false);
-  }, [chatId, jump]);
+  const { scrollRef, onScroll, atBottom, jump, stick } = useFollowScroll(path, chat?.id ?? null);
 
   const ready = !!(selection && current);
-  const onSend = (text: string, files: PendingFile[]) => {
-    if (!selection || !current) return;
-    atBottomRef.current = true;
-    void send(text, selection, files);
-  };
-
-  const params = (chat ? chat.params : draftParams) ?? {};
-  const think: ThinkMode = params.think ?? "auto";
-  const setThink = (mode: ThinkMode) => {
-    const next = { ...params };
-    if (mode === "auto") delete next.think;
-    else next.think = mode;
-    void update({ params: next }).catch(() => {});
-  };
   const model = current?.model;
   const used = contextUsed(path);
 
-  const branchFor = (id: string, parentId: string | null): Branch => {
-    const list = kids.get(parentId ?? "") ?? [];
-    return {
-      index: list.findIndex((m) => m.id === id),
-      count: list.length,
-      onPrev: () => switchBranch(id, -1),
-      onNext: () => switchBranch(id, 1),
-      disabled: streaming,
-    };
-  };
-
-  const disabledReason = isLoading ? undefined : !current ? "Choose a model first" : undefined;
   const composer = (
-    <Composer
+    <ChatComposer
       key={chat?.id ?? (isTemp ? "temp" : "new")}
+      selection={selection}
+      loadingModels={isLoading}
+      onAct={stick}
+      temporary={isTemp}
+      autoFocus
+      initialText={prefill}
       placeholder={
         empty
           ? isTemp
@@ -465,24 +377,6 @@ export function ChatView() {
             ? `Reply to ${current.model.id}…`
             : "Reply…"
       }
-      streaming={streaming}
-      temporary={isTemp}
-      disabled={!ready}
-      disabledReason={disabledReason}
-      onSend={onSend}
-      onStop={stop}
-      autoFocus
-      initialText={prefill}
-      tools={composerTools}
-      onToggleTools={toggleTools}
-      toolsOffReason={
-        model?.tools === false
-          ? "This model is marked as not handling tools (Settings › Models)"
-          : undefined
-      }
-      vision={model?.vision ?? null}
-      think={think}
-      onThink={model && model.reasoning !== false ? setThink : undefined}
     />
   );
 
@@ -540,42 +434,10 @@ export function ChatView() {
       <>
         <div ref={scrollRef} onScroll={onScroll} className="flex-1 overflow-y-auto px-6 pt-8 pb-48">
           <div className="mx-auto flex max-w-[760px] flex-col gap-7">
-            {path.map((m) =>
-              m.role === "user" ? (
-                <UserBubble
-                  key={m.id}
-                  message={m}
-                  branch={branchFor(m.id, m.parentId)}
-                  canEdit={ready && !streaming}
-                  onEdit={(text) => {
-                    if (!selection) return;
-                    atBottomRef.current = true;
-                    void edit(m.id, text, selection);
-                  }}
-                />
-              ) : (
-                <AssistantReply
-                  key={m.id}
-                  message={m}
-                  sources={sources}
-                  contextSize={model?.context_len ?? null}
-                  branch={branchFor(m.id, m.parentId)}
-                  canRegenerate={ready && !streaming && !m.id.startsWith("tmp-")}
-                  onRegenerate={() => {
-                    if (!selection) return;
-                    atBottomRef.current = true;
-                    void regenerate(m.id, selection);
-                  }}
-                  canRegenerateWith={!streaming && !m.id.startsWith("tmp-")}
-                  onRegenerateWith={(other) => {
-                    atBottomRef.current = true;
-                    void regenerate(m.id, other, true);
-                  }}
-                />
-              ),
-            )}
+            <Thread path={path} selection={ready ? selection : null} onAct={stick} />
           </div>
         </div>
+        <AskAboutSelection scrollRef={scrollRef} />
         <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-bg from-60% to-transparent px-6 pt-10 pb-4">
           {!atBottom && (
             <button

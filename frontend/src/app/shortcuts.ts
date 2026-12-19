@@ -40,7 +40,11 @@ function editLastMessage(): boolean {
   } else if (el?.matches("input, textarea, select, [contenteditable]")) {
     return false;
   }
-  const buttons = document.querySelectorAll<HTMLButtonElement>("button[data-edit-message]");
+  // The chat's, or the side chat's when the cursor is in its popup.
+  const side = el?.closest("[data-side]") ?? null;
+  const buttons = [
+    ...document.querySelectorAll<HTMLButtonElement>("button[data-edit-message]"),
+  ].filter((b) => b.closest("[data-side]") === side);
   const last = buttons[buttons.length - 1];
   if (!last || last.disabled) return false;
   last.click();

@@ -10,8 +10,8 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from .. import endpoint_store, model_store, settings_store, summary
-from ..chat_store import Attachment, Chat, Chats, Message, new_id, now
+from .. import endpoint_store, model_store, settings_store, side, summary
+from ..chat_store import Attachment, Chat, Chats, Message, SideOf, new_id, now
 from ..generation import (
     THINK_MODES,
     Generation,
@@ -30,8 +30,16 @@ router = APIRouter()
 SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 
 
+class SideIn(BaseModel):
+    chat_id: str
+    message_id: str
+    quote: str = Field(min_length=1)
+
+
 class ChatCreate(BaseModel):
     temporary: bool = False
+    # Makes a side chat about a passage of another chat. Always temporary.
+    side: SideIn | None = None
     title: str | None = Field(default=None, max_length=200)
     endpoint_id: str | None = None
     model_id: str | None = None
@@ -171,9 +179,17 @@ async def list_chats(request: Request, q: str | None = None) -> list[dict[str, A
 
 @router.post("/chats", status_code=201)
 async def create_chat(request: Request, body: ChatCreate) -> dict[str, Any]:
-    fields = body.model_dump(exclude={"temporary"}, exclude_none=True)
+    fields = body.model_dump(exclude={"temporary", "side"}, exclude_none=True)
     if "params" in fields:
         fields["params"] = _check_params(fields["params"])
+    if body.side:
+        store, main = await _find(request, body.side.chat_id)
+        if main.side:
+            raise HTTPException(422, "A side chat can't have its own side chat")
+        if await store.message(main.id, body.side.message_id) is None:
+            raise HTTPException(404, "Message not found")
+        # What the user allowed in the chat holds next to it too.
+        fields.update(side=SideOf(**body.side.model_dump()), allow_tools=list(main.allow_tools))
     chat = await _chats(request).create(temporary=body.temporary, **fields)
     return {**chat.to_json(), "messages": [], "generating": False}
 
@@ -213,10 +229,16 @@ async def update_chat(request: Request, chat_id: str, body: ChatPatch) -> dict[s
     return chat.to_json()
 
 
+async def _stop_all(request: Request, ids: list[str]) -> None:
+    """Stop the replies being written in these chats and in their side chats."""
+    for chat_id in [*ids, *_chats(request).temp.sides_of(ids)]:
+        await _gens(request).stop(chat_id)
+
+
 @router.delete("/chats/{chat_id}", status_code=204)
 async def delete_chat(request: Request, chat_id: str) -> Response:
     await _find(request, chat_id)
-    await _gens(request).stop(chat_id)
+    await _stop_all(request, [chat_id])
     await _chats(request).delete([chat_id])
     return Response(status_code=204)
 
@@ -224,16 +246,16 @@ async def delete_chat(request: Request, chat_id: str) -> Response:
 @router.post("/chats/delete")
 async def delete_chats(request: Request, body: DeleteMany) -> dict[str, Any]:
     ids = list(dict.fromkeys(body.ids))
-    for chat_id in ids:
-        await _gens(request).stop(chat_id)
+    await _stop_all(request, ids)
     return {"deleted": await _chats(request).delete(ids)}
 
 
 @router.delete("/chats")
 async def delete_all_chats(request: Request, body: DeleteAll) -> dict[str, Any]:
     chats = _chats(request)
-    for c in await chats.saved.list():
-        await _gens(request).stop(c.id)
+    ids = [c.id for c in await chats.saved.list()]
+    await _stop_all(request, ids)
+    await chats.temp.delete(chats.temp.sides_of(ids))
     return {"deleted": await chats.saved.delete_all()}
 
 
@@ -243,6 +265,8 @@ async def keep_chat(request: Request, chat_id: str) -> dict[str, Any]:
     _, chat = await _find(request, chat_id)
     if not chat.temporary:
         return chat.to_json()
+    if chat.side:
+        raise HTTPException(422, "A side chat can't be kept")
     if _gens(request).get(chat_id):
         raise HTTPException(409, "Wait for the reply to finish first")
     kept = await _chats(request).keep(chat_id)
@@ -344,9 +368,15 @@ async def _start_reply(
     user_message: Message | None = None,
     title_from: str | None = None,
 ) -> StreamingResponse:
+    history = await history_for(store, chat.id, parent.id)
+    files: dict[str, Attachment] = {}
+    if chat.side:
+        found = await side.context(_chats(request), chat.side, history)
+        if found is None:
+            raise HTTPException(404, "The chat this is about no longer exists")
+        history, files = found
     reply = new_reply(chat.id, parent.id, model)
     await store.add_message(reply)
-    history = await history_for(store, chat.id, parent.id)
     gen = Generation(chat.id, reply.id, chat.allow_tools)
     if user_message is not None:
         await gen.emit("user_message", user_message.to_json())
@@ -382,6 +412,7 @@ async def _start_reply(
             tools=tools,
             data_dir=request.app.state.data_dir,
             model_info=info,
+            files=files,
         )
 
     return _stream(_gens(request).start(gen, run))

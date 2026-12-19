@@ -12,7 +12,8 @@ import { listChats, type ChatSummary } from "@/lib/api";
 import { flashTaskbar } from "@/lib/desktop";
 import { chatsKey, refreshChatList } from "@/lib/queryClient";
 import { goToChat } from "./actions";
-import { useChat } from "./store";
+import { useSide } from "./side";
+import { useChat, type ChatState } from "./store";
 
 /** Off until turned on, per browser: it needs the browser's permission. */
 export const useNotify = create<{ enabled: boolean; set: (enabled: boolean) => void }>()(
@@ -117,7 +118,20 @@ export function useChatListNews() {
   }, [data, openId]);
 }
 
-/** Follow the open chat, and take the marks away once the user looks. */
+/** Say when a chat's reply finishes or waits for the user. `chatId`, `title`: what to open. */
+function announceReply(s: ChatState, prev: ChatState, chatId: string, title: string) {
+  const reply = s.leafId ? s.messages[s.leafId] : undefined;
+  const before = s.leafId ? prev.messages[s.leafId] : undefined;
+  if (!reply || reply === before || before?.status !== "streaming") return;
+  const asks = (m: typeof reply) =>
+    m.rounds.some((r) => r.calls.some((c) => c.status === "needs_approval"));
+  const tell = (kind: NewsKind) => announce({ kind, chatId, title });
+  if (reply.status === "done") tell("finished");
+  else if (reply.status === "error") tell("failed");
+  else if (reply.status === "streaming" && asks(reply) && !asks(before)) tell("approval");
+}
+
+/** Follow the open chat and the side chats, and take the marks away once the user looks. */
 export function watchOpenChat() {
   useChat.subscribe((s, prev) => {
     const chat = s.chat;
@@ -128,15 +142,15 @@ export function watchOpenChat() {
       );
       return;
     }
-    const reply = s.leafId ? s.messages[s.leafId] : undefined;
-    const before = s.leafId ? prev.messages[s.leafId] : undefined;
-    if (!reply || reply === before || before?.status !== "streaming") return;
-    const asks = (m: typeof reply) =>
-      m.rounds.some((r) => r.calls.some((c) => c.status === "needs_approval"));
-    const tell = (kind: NewsKind) => announce({ kind, chatId: chat.id, title: chat.title });
-    if (reply.status === "done") tell("finished");
-    else if (reply.status === "error") tell("failed");
-    else if (reply.status === "streaming" && asks(reply) && !asks(before)) tell("approval");
+    announceReply(s, prev, chat.id, chat.title);
+  });
+  useSide.subscribe(({ sides }, prev) => {
+    for (const side of Object.values(sides)) {
+      if (prev.sides[side.passage.chatId]?.store === side.store) continue;
+      side.store.subscribe((s, before) =>
+        announceReply(s, before, side.passage.chatId, "Side question"),
+      );
+    }
   });
   const seen = () => {
     if (pageTitle === null || away()) return;

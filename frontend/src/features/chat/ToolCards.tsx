@@ -8,7 +8,7 @@ import {
   WrenchIcon,
 } from "@/components/icons";
 import { Markdown } from "@/components/Markdown";
-import { useChat, type ToolCall } from "./store";
+import { useThisChat, type ToolCall } from "./store";
 
 export interface SearchResult {
   n: number;
@@ -170,7 +170,7 @@ const smallLabel = "mb-1 text-[11.5px] tracking-wide text-text-faint uppercase";
 
 /** Run / Skip buttons for a call that waits for the user. */
 function ApprovalBar({ call, what }: { call: ToolCall; what: string }) {
-  const answer = useChat((s) => s.answerTool);
+  const answer = useThisChat((s) => s.answerTool);
   if (call.status !== "needs_approval") return null;
   const btn = "h-8 rounded-lg px-3 text-[13px]";
   return (

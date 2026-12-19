@@ -13,6 +13,7 @@ import json
 import re
 import time
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -66,6 +67,15 @@ class Message:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class SideOf:
+    """What a side chat is about: a passage of another chat's message."""
+
+    chat_id: str
+    message_id: str
+    quote: str
+
+
 @dataclass(slots=True)
 class Chat:
     id: str
@@ -82,6 +92,8 @@ class Chat:
     active_leaf_id: str | None = None
     pinned: bool = False
     temporary: bool = False
+    # Set for a side chat (always temporary): see side.py.
+    side: SideOf | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -500,7 +512,10 @@ class _TempChat:
 
 
 class MemoryChats:
-    """Temporary chats. Dropped after TEMP_IDLE_SECONDS without use (checked on every call)."""
+    """Temporary chats. Dropped after TEMP_IDLE_SECONDS without use (checked on every call).
+
+    Side chats don't expire: they stay until their popup is closed or their chat goes.
+    """
 
     def __init__(self, idle_seconds: float = TEMP_IDLE_SECONDS) -> None:
         self.idle_seconds = idle_seconds
@@ -508,8 +523,14 @@ class MemoryChats:
 
     def _sweep(self) -> None:
         cutoff = time.monotonic() - self.idle_seconds
-        for cid in [cid for cid, t in self._chats.items() if t.last_used < cutoff]:
+        idle = [cid for cid, t in self._chats.items() if t.last_used < cutoff and not t.chat.side]
+        for cid in [*idle, *self.sides_of(idle)]:
             del self._chats[cid]
+
+    def sides_of(self, chat_ids: Iterable[str]) -> list[str]:
+        """The side chats about these chats."""
+        ids = set(chat_ids)
+        return [cid for cid, t in self._chats.items() if t.chat.side and t.chat.side.chat_id in ids]
 
     def _entry(self, chat_id: str) -> _TempChat | None:
         self._sweep()
@@ -609,9 +630,13 @@ class Chats:
         chat = await self.saved.get(chat_id)
         return (self.saved, chat) if chat else None
 
-    async def create(self, *, temporary: bool = False, **fields: Any) -> Chat:
+    async def create(
+        self, *, temporary: bool = False, side: SideOf | None = None, **fields: Any
+    ) -> Chat:
         ts = now()
         chat = Chat(id=new_id(), title=fields.pop("title", "") or "", created_at=ts, updated_at=ts)
+        if side:
+            chat.side, temporary = side, True
         for k, v in fields.items():
             if k in CHAT_FIELDS and v is not None:
                 setattr(chat, k, v)
@@ -630,6 +655,8 @@ class Chats:
         return await self.saved.get(chat_id)
 
     async def delete(self, ids: list[str]) -> list[str]:
+        """Delete chats, and the side chats about them. Returns those of `ids` that existed."""
+        await self.temp.delete(self.temp.sides_of(ids))
         gone = await self.temp.delete(ids)
         rest = [i for i in ids if i not in gone]
         return gone + await self.saved.delete(rest)
