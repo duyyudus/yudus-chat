@@ -90,7 +90,9 @@ async def model_info(request: Request, ep: Endpoint, model_id: str) -> dict[str,
         if o is None:
             return None
         m = ModelInfo(id=model_id)
-    return model_store.merged(m, o)
+    # The server software decides which optional request fields are sent.
+    kind = d.kind or (ep.kind if ep.kind != "auto" else None)
+    return {**model_store.merged(m, o), "kind": kind}
 
 
 async def _get_or_404(request: Request, endpoint_id: str) -> Endpoint:

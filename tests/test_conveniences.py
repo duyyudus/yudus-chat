@@ -1,0 +1,80 @@
+"""Small features around a reply and the chat list, and what depends on the model server."""
+
+import json
+from collections.abc import Iterator
+
+import httpx
+import pytest
+import respx
+from fastapi.testclient import TestClient
+
+from yudus_chat.main import create_app
+
+LLM = "http://llm.test"
+
+
+class Server:
+    """A model server of some kind. Keeps the requests it got."""
+
+    def __init__(self, owner: str) -> None:
+        self.owner = owner
+        self.requests: list[dict] = []
+        self.refuse: str | None = None
+
+    def models(self, request: httpx.Request) -> httpx.Response:
+        models = [{"id": i, "owned_by": self.owner} for i in ("m", "other")]
+        return httpx.Response(200, json={"data": models})
+
+    def chat(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if not body.get("stream"):
+            return httpx.Response(200, json={"choices": [{"message": {"content": "Title"}}]})
+        self.requests.append(body)
+        if self.refuse and self.refuse in body:
+            return httpx.Response(400, json={"error": {"message": f"unknown {self.refuse}"}})
+        progress = {"total": 1000, "cache": 200, "processed": 600, "time_ms": 5}
+        chunks = [
+            {"choices": [{"delta": {"role": "assistant"}}], "prompt_progress": progress},
+            {"choices": [{"delta": {"content": "Hi"}}]},
+        ]
+        text = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=text)
+
+
+@pytest.fixture
+def client() -> Iterator[TestClient]:
+    with TestClient(create_app(static_dir=None)) as c:
+        yield c
+
+
+def start(client: TestClient, server: Server, **chat: object) -> dict:
+    respx.get(f"{LLM}/v1/models").mock(side_effect=server.models)
+    respx.post(f"{LLM}/v1/chat/completions").mock(side_effect=server.chat)
+    if server.owner == "ollama":
+        respx.post(f"{LLM}/api/show").respond(json={"capabilities": ["thinking"]})
+        respx.get(f"{LLM}/api/tags").respond(json={"models": []})
+        respx.get(f"{LLM}/api/version").respond(json={"version": "1"})
+        respx.get(f"{LLM}/api/ps").respond(json={"models": []})
+    respx.route(host="llm.test").respond(404)
+    kind = server.owner if server.owner in ("ollama", "vllm", "llamacpp") else "auto"
+    ep = client.post("/api/endpoints", json={"name": "L", "base_url": LLM, "kind": kind}).json()
+    body = {"endpoint_id": ep["id"], "model_id": "m", **chat}
+    return client.post("/api/chats", json=body).json()
+
+
+def events(text: str) -> list[tuple[str, dict]]:
+    out = []
+    for block in text.strip().split("\n\n"):
+        lines = dict(line.split(": ", 1) for line in block.splitlines())
+        out.append((lines["event"], json.loads(lines["data"])))
+    return out
+
+
+@respx.mock
+def test_other_servers_get_their_own_fields(client: TestClient) -> None:
+    # The thinking switch depends on the server software, so a request has to know it.
+    server = Server("ollama")
+    chat = start(client, server, params={"think": "off"})
+    client.post(f"/api/chats/{chat['id']}/messages", json={"content": "x"})
+    assert server.requests[0]["reasoning_effort"] == "none"
+    assert "return_progress" not in server.requests[0]
