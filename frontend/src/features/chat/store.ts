@@ -57,6 +57,8 @@ export interface ToolCall {
   ok?: boolean;
   summary?: string;
   meta?: Record<string, unknown>;
+  /** When it started running (ms since 1970), while it runs. */
+  startedAt?: number;
   durationMs?: number;
   cached?: boolean;
 }
@@ -199,6 +201,7 @@ function roundFromServer(r: ServerRound): Round {
       ok: c.ok,
       summary: c.summary,
       meta: c.meta,
+      startedAt: c.started_at,
       durationMs: c.duration_ms,
       cached: c.cached,
     })),
@@ -484,6 +487,7 @@ const chatState =
               if (replyId) {
                 patchCall(chatId, replyId, ev.call_id, () => ({
                   status: ev.status,
+                  startedAt: ev.started_at,
                   ...(ev.arguments !== undefined ? { arguments: ev.arguments } : {}),
                 }));
               }
@@ -790,7 +794,9 @@ const chatState =
         const leaf = get().leafId;
         // Shown at once; the stream confirms with tool_status / tool_result.
         if (leaf) {
-          patchCall(chat.id, leaf, callId, () => ({ status: approve ? "running" : "skipped" }));
+          patchCall(chat.id, leaf, callId, () =>
+            approve ? { status: "running", startedAt: Date.now() } : { status: "skipped" },
+          );
         }
         try {
           const { tool } = await answerToolCall(chat.id, callId, approve, always);

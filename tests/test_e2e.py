@@ -70,6 +70,11 @@ class FakeModel(BaseHTTPRequestHandler):
             fn = {"name": "run_python", "arguments": json.dumps({"code": CHART})}
             delta = {"tool_calls": [{"index": 0, "id": "c3", "type": "function", "function": fn}]}
             reason = "tool_calls"
+        elif "timer" in str(req["messages"][-1]["content"]):
+            code = "import time; time.sleep(8)"
+            fn = {"name": "run_python", "arguments": json.dumps({"code": code})}
+            delta = {"tool_calls": [{"index": 0, "id": "c4", "type": "function", "function": fn}]}
+            reason = "tool_calls"
         elif "python" in str(req["messages"][-1]["content"]):
             fn = {"name": "run_python", "arguments": '{"code": "print(1)"}'}
             delta = {"tool_calls": [{"index": 0, "id": "c2", "type": "function", "function": fn}]}
@@ -399,6 +404,33 @@ def test_chart_from_python(base_url: str) -> None:
         expect(viewer).to_have_count(0)
         if path := os.environ.get("E2E_CHART_SCREENSHOT"):
             page.screenshot(path=path)
+
+
+def test_running_tool_shows_its_time(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    httpx.put(
+        f"{base_url}/api/settings", json={"tools_enabled": {"run_python": True}}
+    ).raise_for_status()
+    httpx.post(
+        f"{base_url}/api/tools/run_python/env", json={"packages": ""}, timeout=60
+    ).raise_for_status()
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        box = page.get_by_role("textbox", name="Message")
+        box.fill("Start the timer")
+        box.press("Enter")
+        run = page.get_by_role("button", name="Run", exact=True)
+        expect(run).to_be_visible()
+        page.wait_for_timeout(2500)  # not counted
+        run.click()
+        expect(page.get_by_text(re.compile(r"Running… 1s"))).to_be_visible()
+        expect(page.get_by_text(re.compile(r"Running… 3s"))).to_be_visible()
+        if path := os.environ.get("E2E_TIMER_SCREENSHOT"):
+            page.screenshot(path=path)
+        page.reload()  # goes on counting, not from 0
+        expect(page.get_by_text(re.compile(r"Running… [4-7]s"))).to_be_visible(timeout=3000)
+        expect(page.get_by_text(re.compile(r"^Done · [89]\.\ds$"))).to_be_visible(timeout=15000)
 
 
 def inside(outer: Any, inner: Any) -> None:

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ChevronDownIcon,
   CodeIcon,
@@ -31,7 +31,31 @@ function hostOf(url: string): string {
 
 function seconds(ms: number | undefined): string {
   if (ms == null) return "";
-  return `${(ms / 1000).toFixed(1)}s`;
+  return ms < 60_000 ? `${(ms / 1000).toFixed(1)}s` : elapsed(ms);
+}
+
+/** 5s, 1m 24s, 1h 2m */
+function elapsed(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  const m = Math.floor(s / 60);
+  if (m === 0) return `${s}s`;
+  return m < 60 ? `${m}m ${s % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+/** "Running…" with the time since `startedAt`, from the first second on. */
+function Running({ startedAt }: { startedAt?: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const ms = startedAt === undefined ? 0 : now - startedAt;
+  return (
+    <span className="ml-auto flex shrink-0 items-center gap-2 pl-2 text-xs text-text-faint tabular-nums">
+      <Spinner />
+      Running…{ms >= 1000 && ` ${elapsed(ms)}`}
+    </span>
+  );
 }
 
 function arg(call: ToolCall, key: string): string {
@@ -61,12 +85,7 @@ function Status({ call, extra }: { call: ToolCall; extra?: string }) {
     return <span className="ml-auto shrink-0 pl-2 text-xs text-text-faint">Skipped</span>;
   }
   if (call.status === "running") {
-    return (
-      <span className="ml-auto flex items-center gap-2 text-xs text-text-faint">
-        <Spinner />
-        Running…
-      </span>
-    );
+    return <Running startedAt={call.startedAt} />;
   }
   if (call.status === "cancelled") {
     return <span className="ml-auto text-xs text-text-faint">Cancelled</span>;

@@ -8,7 +8,7 @@ message per call, as the OpenAI API expects.
 
 Events, beyond the plain streaming ones:
     tool_call    {round, call_id, name, arguments, think_ms}  # first call of a round closes it
-    tool_status  {call_id, status: "running" | "needs_approval"}
+    tool_status  {call_id, status: "running" | "needs_approval", started_at?}  # ms, when running
     tool_result  {call_id, ok, status, summary, meta, duration_ms, cached}
 
 Tools that ask first (run_python, MCP tools by default) pause their call with
@@ -117,6 +117,7 @@ class ReplyState:
             for c in r.calls:
                 if c.get("status") in ("running", "needs_approval"):
                     c.update(status="cancelled", ok=False, summary="Cancelled")
+                    c.pop("started_at", None)
 
 
 class Approvals:
@@ -280,6 +281,15 @@ async def run_loop(
     approvals = approvals or Approvals()
     entries: dict[str, dict[str, Any]] = {}
 
+    async def running(call_id: str) -> None:
+        """The call starts now (again, after an approval): the card counts from here."""
+        started_at = round(time.time() * 1000)
+        if entry := entries.get(call_id):
+            entry.update(status="running", started_at=started_at)
+        await emit(
+            "tool_status", {"call_id": call_id, "status": "running", "started_at": started_at}
+        )
+
     async def approve(call_id: str, tool: Tool, args: dict[str, Any]) -> bool:
         if approvals.is_allowed(tool.name):
             return True
@@ -292,9 +302,7 @@ async def run_loop(
         )
         ok = await approvals.wait(call_id, tool.name)
         if ok:
-            if entry is not None:
-                entry["status"] = "running"
-            await emit("tool_status", {"call_id": call_id, "status": "running"})
+            await running(call_id)
         return ok
 
     runner = CallRunner(tools, ctx, approve)
@@ -381,11 +389,12 @@ async def run_loop(
                 },
             )
         for c in calls:
-            await emit("tool_status", {"call_id": c["id"], "status": "running"})
+            await running(c["id"])
 
         async def one(entry: dict[str, Any], raw: Any) -> None:
             outcome = await runner.run(entry["id"], entry["name"], raw)
             res = outcome.result
+            entry.pop("started_at", None)
             entry.update(
                 arguments=outcome.arguments,
                 status=outcome.status,

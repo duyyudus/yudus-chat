@@ -35,6 +35,7 @@ export type ChatEvent =
       status: "running" | "needs_approval";
       /** With needs_approval: the arguments as the tool will get them. */
       arguments?: unknown;
+      started_at?: number;
     }
   | {
       type: "tool_result";

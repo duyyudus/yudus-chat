@@ -130,7 +130,7 @@ prompt_progress  {processed, total}                                 # llama.cpp,
 reasoning_delta  {text}
 content_delta    {text}
 tool_call        {round, call_id, name, arguments, think_ms}        # complete arguments
-tool_status      {call_id, status: running | needs_approval, arguments?}
+tool_status      {call_id, status: running | needs_approval, arguments?, started_at?}
 tool_result      {call_id, ok, status, summary, meta, duration_ms, cached}
 usage            {prompt_tokens, completion_tokens, tok_per_s, context_tokens}
 context_trimmed  {count}

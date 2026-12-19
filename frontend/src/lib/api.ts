@@ -237,6 +237,7 @@ export interface ServerToolCall {
   ok?: boolean;
   summary?: string;
   meta?: Record<string, unknown>;
+  started_at?: number;
   duration_ms?: number;
   cached?: boolean;
 }

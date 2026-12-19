@@ -7,6 +7,7 @@ M0 to M6 were the milestones of the original implementation plan, and `§` numbe
 ## 2026-12-19: long tool runs
 
 - `run_python`'s default limit is 30 min instead of 30 s, and can be set up to a day (was 10 min). MCP calls get 30 min instead of 2. Long work is normal; the limits are for code and servers that hang, and Stop ends a run at any time.
+- The card of a running tool shows how long it has run, not counting the wait for Run.
 - What a snippet printed before it was stopped at the limit now reaches the model; it was lost in Python's buffer.
 
 ## 2026-12-19: packages from a chat
