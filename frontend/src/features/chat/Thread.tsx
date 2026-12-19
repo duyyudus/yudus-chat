@@ -6,9 +6,10 @@ import type { ThinkMode } from "@/lib/api";
 import { collectSources } from "@/lib/citations";
 import { findModel, useModels } from "@/lib/models";
 import { useTools } from "./actions";
+import { contextUsed } from "./derive";
 import { AssistantReply, UserBubble, type Branch } from "./Messages";
 import { useChatStore, useThisChat, type Msg, type Selection } from "./store";
-import { childrenIndex } from "./tree";
+import { childrenIndex, pathTo } from "./tree";
 
 const NONE: Msg[] = [];
 
@@ -105,6 +106,7 @@ export function ChatComposer({
   const chat = useThisChat((s) => s.chat);
   const draft = useThisChat((s) => s.draft);
   const streaming = useThisChat((s) => s.streaming);
+  const used = useThisChat((s) => contextUsed(pathTo(s.messages, s.leafId)));
   const { send, stop, update } = useChatStore().getState();
   const { data: toolList } = useTools();
   const { data } = useModels();
@@ -153,6 +155,7 @@ export function ChatComposer({
           : undefined
       }
       vision={model?.vision ?? null}
+      contextFree={model?.context_len ? Math.max(0, model.context_len - (used ?? 0)) : null}
       think={params.think ?? "auto"}
       onThink={model && model.reasoning !== false ? setThink : undefined}
     />

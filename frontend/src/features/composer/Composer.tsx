@@ -11,7 +11,16 @@ import {
   XIcon,
 } from "@/components/icons";
 import type { ThinkMode } from "@/lib/api";
-import { FileError, formatBytes, MAX_FILES, prepareFile, type PendingFile } from "@/lib/files";
+import {
+  FileError,
+  fileTokens,
+  formatBytes,
+  MAX_FILES,
+  prepareFile,
+  TEXT_FILE_LIMIT,
+  type PendingFile,
+} from "@/lib/files";
+import { formatTokens } from "@/lib/models";
 
 export interface ComposerTool {
   name: string;
@@ -41,6 +50,8 @@ interface Props {
   toolsOffReason?: string;
   /** Whether the model takes images; null when unknown (images are allowed). */
   vision?: boolean | null;
+  /** Tokens left in the model's context; null when unknown. */
+  contextFree?: number | null;
   /** The Think control; leave `onThink` out to hide it (models known not to reason). */
   think?: ThinkMode;
   onThink?: (mode: ThinkMode) => void;
@@ -198,6 +209,7 @@ export function Composer({
   onToggleTools,
   toolsOffReason,
   vision = null,
+  contextFree = null,
   think = "auto",
   onThink,
   initialText,
@@ -205,6 +217,8 @@ export function Composer({
   const [text, setText] = useState(initialText ?? "");
   const [files, setFiles] = useState<PendingFile[]>([]);
   const [fileErr, setFileErr] = useState<string | null>(null);
+  /** Files still being read: a PDF takes a moment. */
+  const [reading, setReading] = useState(0);
   const [dragging, setDragging] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   const pickRef = useRef<HTMLInputElement>(null);
@@ -212,11 +226,12 @@ export function Composer({
   const addFiles = async (list: FileList | File[]) => {
     setFileErr(null);
     const incoming = [...list];
-    if (files.length + incoming.length > MAX_FILES) {
+    if (files.length + reading + incoming.length > MAX_FILES) {
       setFileErr(`Up to ${MAX_FILES} files per message`);
       return;
     }
     const ready: PendingFile[] = [];
+    setReading((n) => n + incoming.length);
     for (const f of incoming) {
       if (vision === false && f.type.startsWith("image/")) {
         setFileErr("This model doesn't take images (Settings › Models can change that)");
@@ -228,6 +243,7 @@ export function Composer({
         setFileErr(e instanceof FileError ? e.message : `${f.name}: couldn't read the file`);
       }
     }
+    setReading((n) => n - incoming.length);
     if (ready.length) setFiles((cur) => [...cur, ...ready]);
   };
   const removeFile = (key: string) =>
@@ -255,7 +271,10 @@ export function Composer({
     el.scrollTop = el.scrollHeight;
   }, [autoFocus]);
 
-  const canSend = !disabled && !streaming && (text.trim().length > 0 || files.length > 0);
+  const canSend =
+    !disabled && !streaming && !reading && (text.trim().length > 0 || files.length > 0);
+  const tokens = files.reduce((n, f) => n + fileTokens(f), 0);
+  const cut = files.filter((f) => (f.chars ?? 0) > TEXT_FILE_LIMIT).map((f) => f.name);
   const webTools = tools.filter((t) => WEB_TOOLS.includes(t.name));
   const webOn = webTools.some((t) => t.name === "web_search" && t.on);
 
@@ -313,7 +332,9 @@ export function Composer({
               )}
               <span className="max-w-[160px] min-w-0">
                 <span className="block truncate text-text">{f.name}</span>
-                <span className="block text-[11px] text-text-faint">{formatBytes(f.size)}</span>
+                <span className="block text-[11px] text-text-faint">
+                  {f.chars ? `~${formatTokens(fileTokens(f))} tokens` : formatBytes(f.size)}
+                </span>
               </span>
               <button
                 type="button"
@@ -352,6 +373,23 @@ export function Composer({
         aria-label="Message"
         className="block w-full resize-none bg-transparent text-[15px] leading-normal text-text outline-none placeholder:text-text-faint"
       />
+      {reading > 0 && (
+        <p role="status" className="mb-1 text-[12.5px] text-text-faint">
+          Reading {reading === 1 ? "the file" : "files"}…
+        </p>
+      )}
+      {cut.length > 0 && (
+        <p className="mb-1 text-[12.5px] text-text-muted">
+          Only the first {TEXT_FILE_LIMIT.toLocaleString()} characters of {cut.join(", ")} will be
+          sent.
+        </p>
+      )}
+      {contextFree !== null && tokens > contextFree && (
+        <p role="status" className="mb-1 text-[12.5px] text-danger">
+          The attached text (~{formatTokens(tokens)} tokens) probably won't fit: this model has ~
+          {formatTokens(contextFree)} tokens of context left.
+        </p>
+      )}
       {fileErr && (
         <p role="alert" className="mb-1 text-[12.5px] text-danger">
           {fileErr}
@@ -375,8 +413,8 @@ export function Composer({
           aria-label="Attach files"
           title={
             vision === false
-              ? "Attach text files (this model doesn't take images)"
-              : "Attach images or text files (or drop / paste them)"
+              ? "Attach PDFs or text files (this model doesn't take images)"
+              : "Attach images, PDFs or text files (or drop / paste them)"
           }
           onClick={() => pickRef.current?.click()}
           className="flex size-[34px] items-center justify-center rounded-[10px] border border-border text-text-muted hover:bg-surface-2 hover:text-text"

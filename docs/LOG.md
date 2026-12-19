@@ -4,6 +4,15 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-19: PDFs, read from the web and attached
+
+- `fetch_page` reads the text of PDFs with `pypdf`, up to 20 MB, and marks where each PDF page starts. PDFs are recognised by content, since some servers send them as `application/octet-stream`.
+- Scans, password-protected and damaged files are refused with the reason.
+- PDFs can be attached to a message. Only their text is kept, as a text attachment under the PDF's name, so storage, backups and the model's side needed no change; figures and the original file are lost.
+- The composer shows a rough token count for text files and PDFs, and warns when they won't fit the context.
+
+Tried on two arXiv papers (15 and 75 pages, about a second each). Not tested: the desktop build, and a real model with either.
+
 ## 2026-12-19: web search fallbacks
 
 - When the search engines find almost nothing: Exa (with a key), Tavily (with or without one), then Wikipedia's full-text search and Grokipedia.

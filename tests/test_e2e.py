@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 import pytest
 
+from test_tools import make_pdf
 from yudus_chat import desktop, main
 from yudus_chat.tools import web_search as ws
 
@@ -94,8 +95,10 @@ def base_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     if not (main.STATIC_DIR / "index.html").is_file():
         pytest.skip("build the frontend first: npm run build in frontend/")
 
-    async def search(query: str, settings: dict) -> list[dict]:
-        return [{"title": "Tea history", "url": "https://tea.example/origin", "snippet": "China"}]
+    async def search(query: str, settings: dict, http: httpx.AsyncClient) -> ws.Found:
+        return ws.Found(
+            [{"title": "Tea history", "url": "https://tea.example/origin", "snippet": "China"}]
+        )
 
     monkeypatch.setattr(ws, "search", search)
     model = ThreadingHTTPServer(("127.0.0.1", 0), FakeModel)
@@ -225,6 +228,34 @@ def test_conveniences(base_url: str) -> None:
         if path := os.environ.get("E2E_SCREENSHOT"):
             reply.get_by_role("button", name="Regenerate with another model").click()
             page.screenshot(path=path)
+
+
+def test_attach_pdf(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    def pick(name: str, data: bytes) -> None:
+        file = {"name": name, "mimeType": "application/pdf", "buffer": data}
+        page.locator("input[type=file]").set_input_files(file)
+
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        pick("scan.pdf", make_pdf(""))
+        expect(page.get_by_role("alert")).to_contain_text("scan.pdf: This PDF has no text")
+
+        pick("tea.pdf", make_pdf("Tea comes from Yunnan"))
+        files = page.get_by_role("list", name="Attached files")
+        expect(files).to_contain_text("tea.pdf")
+        expect(files).to_contain_text("tokens")
+        expect(page.get_by_role("alert")).to_have_count(0)
+        if path := os.environ.get("E2E_PDF_SCREENSHOT"):
+            page.screenshot(path=path)
+        box = page.get_by_role("textbox", name="Message")
+        box.fill("Where is it from?")
+        box.press("Enter")
+        expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+        chip = page.get_by_role("link", name=re.compile("tea.pdf"))
+        stored = httpx.get(base_url + chip.get_attribute("href"))
+        assert stored.text == "[PDF page 1 of 1]\nTea comes from Yunnan"
 
 
 def test_side_question(base_url: str) -> None:

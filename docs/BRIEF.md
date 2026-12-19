@@ -11,7 +11,7 @@ A minimal, chat-only UI for local LLMs served over OpenAI-compatible APIs (llama
 - Streaming chat with Markdown, code highlighting, math and collapsible reasoning.
 - Tool calling: web search without an API key (Exa and Tavily as optional fallbacks), a page reader, and (off by default) a Python tool and MCP servers.
 - Local chat history: search, rename, pin, branches, temporary chats, deletion that really deletes.
-- System prompt and sampling per app, model and chat; image and text-file attachments.
+- System prompt and sampling per app, model and chat; image, PDF and text-file attachments.
 - A desktop window or a browser tab, from the same code.
 
 **Non-goals** (these keep it small)
@@ -37,7 +37,7 @@ Browser or window (React SPA) ──HTTP/SSE──▶ Python backend (FastAPI) �
 |---|---|---|
 | Backend | Python 3.12+, FastAPI, uvicorn | Small, async, good for SSE |
 | LLM client | httpx, plain REST | No SDK needed, and it tolerates server quirks |
-| Search / pages | `ddgs` / `trafilatura` | Keyless metasearch / clean article text |
+| Search / pages / PDFs | `ddgs` / `trafilatura` / `pypdf` | Keyless metasearch / clean article text / pure Python |
 | Storage | SQLite through `aiosqlite` | Nothing to set up |
 | Frontend | React 19, Vite, TypeScript, Tailwind v4 | Streaming Markdown and a lot of UI state; Node only at build time |
 | Markdown | `streamdown` (Shiki, KaTeX) | Copes with half-finished code fences while streaming |
@@ -112,6 +112,7 @@ JSON under `/api`; the generated reference is at `/api/docs`.
 | `GET /chats/{id}/stream`, `POST /chats/{id}/stop` | **SSE**: re-attach to a running reply, from its start (204 if none); cancel it |
 | `POST /chats/{id}/tool-approval` | `{call_id, approve, always?}` |
 | `POST /chats/{id}/attachments`, `GET …/{attachment_id}` | Upload (base64 JSON), then send by id; serve a file |
+| `POST /pdf-text` | A PDF's text (base64 JSON), which the composer then uploads as the attachment |
 | `POST /chats/{id}/summary` | Summary for "Continue in a new chat" |
 | `GET/PUT /settings` | App-wide defaults (`settings_store.py`) |
 | `GET/PUT /settings/search-keys` | Exa and Tavily keys. Only says which are set |
@@ -199,7 +200,8 @@ Plain OpenAI function definitions in a registry (`tools/registry.py`). Results a
 - Results are numbered **across the conversation**, so `[n]` always means one source and follow-ups can cite earlier searches.
 
 ### fetch_page
-- HTML as Markdown through trafilatura, with a plain-text fallback; text, JSON and XML as they are; no PDFs. 15 s, 5 MB and 5 redirects at most, in pages of up to 12,000 characters, cached 10 minutes.
+- HTML as Markdown through trafilatura, with a plain-text fallback; text, JSON and XML as they are. 15 s, 5 MB and 5 redirects at most, in pages of up to 12,000 characters, cached 10 minutes.
+- PDFs through pypdf, text only, with a `[PDF page n of m]` line before each page. Over 20 MB is refused; after 15 s of reading the model gets the pages read so far and is told so. Scans (no OCR), password-protected and damaged files give a clear message.
 - **SSRF guard** in the connection layer: every connection, redirects included, resolves the host, refuses any non-public address and connects to the address it checked. A prompt-injected page can't make the model probe the LAN, and DNS rebinding can't slip through.
 - It sends a browser's headers but doesn't fake a TLS fingerprint. A site that refuses gives a clear "use another source" result.
 
@@ -221,7 +223,7 @@ Three screens: conversation, new chat, settings (Endpoints, Models, Tools, Chat 
 
 - **Sidebar:** pinned chats, then by date; search in titles and text; `⋯` menu and select mode. A dot marks chats that are writing, waiting for approval or have an unseen reply.
 - **Messages:** reasoning, text and tool cards in order; copy as Markdown or plain text (tables tab-separated), regenerate (also with another model), versions, stats. `[n]` links to its search result.
-- **Composer:** attachments (button, drop, paste), Web search, Tools, Think, Send / Stop. 10 files per message; images to 20 MB, scaled to 2048 px in the browser; UTF-8 text to 2 MB.
+- **Composer:** attachments (button, drop, paste), Web search, Tools, Think, Send / Stop. 10 files per message; images to 20 MB, scaled to 2048 px in the browser; UTF-8 text to 2 MB; PDFs to 20 MB, as text only (`pdf.py`): the text is extracted when the file is added, and it, not the PDF, is what is stored. The model gets up to 200,000 characters per file. The composer shows each file's rough token count and warns when the files won't fit the context.
 - **Background replies:** when the window isn't in front, the tab title says so, a system notification is shown if turned on, and the desktop window flashes its taskbar button.
 - **Shortcuts** are in `app/shortcuts.ts`; Ctrl+/ lists them.
 - **Streaming:** `fetch` with an SSE parser (`EventSource` can't POST), applied once per animation frame. The view follows the reply only while the user is at the bottom.

@@ -5,6 +5,7 @@ import json
 import socket
 import threading
 from collections.abc import Iterator
+from io import BytesIO
 from typing import Any, ClassVar
 
 import httpcore
@@ -12,9 +13,12 @@ import httpx
 import pytest
 import respx
 from fastapi.testclient import TestClient
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from test_chats import COMPLETIONS, LLM, FakeLLM, delta, parse_sse, text_of
 from yudus_chat import db as dbmod
+from yudus_chat import pdf
 from yudus_chat.chat_store import Chats, Message, new_id, now
 from yudus_chat.endpoint_store import create as create_endpoint
 from yudus_chat.generation import Generation, Generations, new_reply, run_reply
@@ -616,6 +620,80 @@ def test_extract_html_falls_back_to_plain_text() -> None:
     title, text = fp.extract_html(html, "https://a.org")
     assert title == "Hi & bye"
     assert "One" in text and "Two" in text and "x()" not in text
+
+
+def make_pdf(*pages: str, title: str = "", password: str = "") -> bytes:
+    """A small PDF with one line of text per page ("" for a page without text)."""
+    writer = PdfWriter()
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    for text in pages:
+        page = writer.add_blank_page(300, 300)
+        if text:
+            fonts = DictionaryObject({NameObject("/F1"): font})
+            page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): fonts})
+            content = DecodedStreamObject()
+            content.set_data(f"BT /F1 12 Tf 20 200 Td ({text}) Tj ET".encode())
+            page[NameObject("/Contents")] = writer._add_object(content)
+    if title:
+        writer.add_metadata({"/Title": title})
+    if password:
+        writer.encrypt(password, algorithm="RC4-128")
+    out = BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def test_extract_pdf() -> None:
+    title, text = pdf.extract_pdf(make_pdf("First page", "", "Third page", title="A  paper"))
+    assert title == "A paper"
+    assert text == "[PDF page 1 of 3]\nFirst page\n\n[PDF page 3 of 3]\nThird page"
+
+
+def test_extract_pdf_says_why_it_cannot_read() -> None:
+    with pytest.raises(RuntimeError, match="password"):
+        pdf.extract_pdf(make_pdf("Secret", password="pw"))
+    with pytest.raises(RuntimeError, match="no text, only images"):
+        pdf.extract_pdf(make_pdf("", ""))
+    with pytest.raises(RuntimeError, match="damaged"):
+        pdf.extract_pdf(b"%PDF-1.7\nnothing here")
+
+
+def test_extract_pdf_stops_when_it_takes_too_long(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = make_pdf("One", "Two", "Three")
+    clock = iter(range(100))
+    monkeypatch.setattr(pdf.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(pdf, "PDF_SECONDS", 2.5)  # each look at the clock takes a second
+    _, text = pdf.extract_pdf(raw)
+    assert "Two" in text and "Three" not in text
+    assert "Only the first 2 of 3 PDF pages were read" in text
+
+
+@pytest.mark.parametrize("ctype", ["application/pdf", "application/octet-stream", ""])
+async def test_fetch_page_reads_pdfs(monkeypatch: pytest.MonkeyPatch, ctype: str) -> None:
+    raw = make_pdf("Hello from a PDF", title="Paper")
+    served = {"body": raw}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": ctype}, content=served["body"])
+
+    ctx = ToolContext(http=None, settings={})  # type: ignore[arg-type]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        monkeypatch.setattr(fp, "client", lambda: http)
+        monkeypatch.setattr(fp, "_cache", {})
+        # Bigger than a web page may be, but within the limit for PDFs.
+        monkeypatch.setattr(fp, "MAX_BYTES", 100)
+        res = await fp.run({"url": "https://a.org/p.pdf"}, ctx)
+        assert res.ok and "Hello from a PDF" in res.text and res.meta["title"] == "Paper"
+
+        monkeypatch.setattr(fp, "MAX_PDF_BYTES", 200)
+        res = await fp.run({"url": "https://a.org/big.pdf"}, ctx)
+        assert not res.ok and "too big" in res.text
 
 
 # --- the agent loop through the API ----------------------------------------------------

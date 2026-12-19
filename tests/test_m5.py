@@ -12,12 +12,14 @@ from fastapi.testclient import TestClient
 
 import test_chats
 from test_chats import LLM, FakeLLM, delta, send, sql
+from test_tools import make_pdf
 from yudus_chat import db as dbmod
 from yudus_chat.chat_store import Attachment, Chat, now
 from yudus_chat.endpoint_store import Endpoint
 from yudus_chat.generation import build_body, think_fields, user_content
 from yudus_chat.llm.discovery import discover, scan_localhost, server_root
 from yudus_chat.main import create_app
+from yudus_chat.routes import chats
 
 # Shared fixtures.
 client, ep, llm, new_chat = test_chats.client, test_chats.ep, test_chats.llm, test_chats.new_chat
@@ -340,6 +342,17 @@ def upload(client: TestClient, chat_id: str, name: str, data: bytes, mime: str =
     )
     assert r.status_code == 201, r.text
     return r.json()
+
+
+def test_pdf_text(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    r = client.post("/api/pdf-text", json={"data": b64(make_pdf("Hello", "World"))})
+    assert r.json() == {"text": "[PDF page 1 of 2]\nHello\n\n[PDF page 2 of 2]\nWorld"}
+    r = client.post("/api/pdf-text", json={"data": b64(make_pdf(""))})
+    assert r.status_code == 422 and "probably a scan" in r.json()["detail"]
+    assert client.post("/api/pdf-text", json={"data": "?"}).status_code == 422
+    monkeypatch.setattr(chats, "MAX_PDF_BYTES", 10)
+    r = client.post("/api/pdf-text", json={"data": b64(make_pdf("Hello"))})
+    assert r.status_code == 413
 
 
 def test_attachments_reach_the_model(client: TestClient, llm: FakeLLM, new_chat, ep: dict) -> None:

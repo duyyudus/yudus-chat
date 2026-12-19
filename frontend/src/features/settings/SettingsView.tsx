@@ -605,7 +605,7 @@ const TOOL_TEXT: Record<string, string> = {
   web_search:
     "Metasearch over public engines; returns titles, links and snippets the model can cite.",
   fetch_page:
-    "Reads a URL as clean Markdown, in pages of about 12k characters. Blocks private and loopback addresses.",
+    "Reads a web page as clean Markdown, or a PDF's text, in pages of about 12k characters. Blocks private and loopback addresses.",
   run_python:
     "Runs a snippet in a separate Python process with a time limit and returns its output. Not a sandbox, so it asks before each run.",
 };

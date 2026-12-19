@@ -20,7 +20,6 @@ Built and covered by tests, with no record of a try against the real thing:
 
 ## To decide
 
-- **PDFs in `fetch_page`**: now refused with a message. `pypdf` would do it.
 - **JS bundle size**: the main file is about 1.3 MB (Shiki and KaTeX). Loading the Markdown renderer on demand would help if start-up is ever slow.
 - **Request log**: the original plan had one line per request and tool call, without message content. It was never built. Worth it only if problems are hard to trace.
 - **Long chat lists**: the sidebar renders every chat. Virtualize it if it gets slow.

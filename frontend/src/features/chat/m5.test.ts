@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatFull, ServerMessage } from "@/lib/api";
-import { formatBytes, looksLikeText, toBase64, type PendingFile } from "@/lib/files";
+import {
+  fileTokens,
+  formatBytes,
+  looksLikeText,
+  prepareFile,
+  toBase64,
+  type PendingFile,
+} from "@/lib/files";
 import { chatToMarkdown } from "./actions";
 import { contextUsed, replyText } from "./derive";
 import { fromServer, useChat, type Msg } from "./store";
@@ -121,6 +128,21 @@ describe("attachments", () => {
     expect(user.attachments[0]!.previewUrl).toBe("blob:preview");
     const path = pathTo(state().messages, state().leafId);
     expect(contextUsed(path)).toBe(53);
+  });
+
+  it("attaches a PDF as its text, and says why when it can't", async () => {
+    mockFetch({ "POST /api/pdf-text": () => Response.json({ text: "Grüße, PDF" }) });
+    const pdf = new File(["%PDF-1.7"], "paper.pdf", { type: "application/pdf" });
+    const f = await prepareFile(pdf);
+    expect(f).toMatchObject({ name: "paper.pdf", mime: "text/plain", chars: 10, size: 12 });
+    expect(f.data).toBe(toBase64(new TextEncoder().encode("Grüße, PDF")));
+    expect(fileTokens(f)).toBe(3);
+    expect(fileTokens({ ...f, chars: 1_000_000 })).toBe(50_000); // what is sent, not all of it
+
+    mockFetch({
+      "POST /api/pdf-text": () => Response.json({ detail: "It's a scan" }, { status: 422 }),
+    });
+    await expect(prepareFile(pdf)).rejects.toThrow("paper.pdf: It's a scan");
   });
 
   it("edits keep the message's files", async () => {

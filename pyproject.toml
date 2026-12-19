@@ -15,6 +15,7 @@ dependencies = [
     "trafilatura>=2.0",
     "mcp>=2.3",
     "pywebview>=6",
+    "pypdf>=6",
 ]
 
 [project.scripts]

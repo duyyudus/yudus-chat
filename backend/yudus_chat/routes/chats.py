@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 from typing import Any, Literal
@@ -23,6 +24,7 @@ from ..generation import (
     run_reply,
 )
 from ..llm.client import UpstreamError
+from ..pdf import MAX_PDF_BYTES, extract_pdf
 from .endpoints import model_info
 
 router = APIRouter()
@@ -100,6 +102,11 @@ MAX_TEXT_BYTES = 2 * 1024 * 1024
 class AttachmentIn(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     mime: str = Field(default="", max_length=200)
+    # The file, base64-encoded.
+    data: str
+
+
+class PdfIn(BaseModel):
     # The file, base64-encoded.
     data: str
 
@@ -297,14 +304,33 @@ def _attachment_mime(name: str, mime: str, data: bytes) -> str:
     return "text/plain"
 
 
+def _decode(data: str) -> bytes:
+    try:
+        return base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(422, "data must be base64") from None
+
+
+@router.post("/pdf-text")
+async def pdf_text(body: PdfIn) -> dict[str, str]:
+    """A PDF's text. The composer asks for it when a PDF is attached, then uploads the text as
+    the attachment, so problems and the text's length show before the message is sent."""
+    data = _decode(body.data)
+    if len(data) > MAX_PDF_BYTES:
+        raise HTTPException(413, "PDFs can be up to 20 MB")
+    try:
+        _, text = await asyncio.to_thread(extract_pdf, data)
+    except RuntimeError as exc:
+        raise HTTPException(422, str(exc)) from None
+    # Always fits a text attachment, and is still more than the model is sent (TEXT_FILE_LIMIT).
+    return {"text": text[: MAX_TEXT_BYTES // 4]}
+
+
 @router.post("/chats/{chat_id}/attachments", status_code=201)
 async def upload_attachment(request: Request, chat_id: str, body: AttachmentIn) -> dict[str, Any]:
     """Store a file for the next message. Images: PNG, JPEG, WebP, GIF. Else UTF-8 text."""
     store, _ = await _find(request, chat_id)
-    try:
-        data = base64.b64decode(body.data, validate=True)
-    except (binascii.Error, ValueError):
-        raise HTTPException(422, "data must be base64") from None
+    data = _decode(body.data)
     a = Attachment(
         id=new_id(),
         chat_id=chat_id,

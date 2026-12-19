@@ -1,4 +1,4 @@
-"""`fetch_page`: read a web page as Markdown, in pages.
+"""`fetch_page`: read a web page as Markdown, or a PDF's text, in pages.
 
 SSRF guard: the app runs on the user's machine, so a prompt-injected page could otherwise make
 the model probe the LAN or localhost. The guard sits in the connection layer: every TCP
@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 import httpcore
 import httpx
 
+from ..pdf import MAX_PDF_BYTES, extract_pdf
 from .registry import Tool, ToolContext, ToolResult
 
 TIMEOUT = httpx.Timeout(15.0, connect=8.0)
@@ -217,6 +218,13 @@ def refusal(status: int, host: str) -> str:
     return f"HTTP {status} from {host}: {why}. Don't retry this URL; use another source."
 
 
+def is_pdf(ctype: str, raw: bytes) -> bool:
+    """By content: servers send PDFs as octet-stream, and error pages as PDFs."""
+    if ctype in ("text/html", "application/xhtml+xml", "text/plain"):
+        return False
+    return b"%PDF-" in raw[:1024]
+
+
 async def load(url: str) -> dict[str, Any]:
     """Fetch and extract a page: {url, title, text, kind}. Cached for 10 minutes."""
     hit = _cache.get(url)
@@ -225,18 +233,28 @@ async def load(url: str) -> dict[str, Any]:
     async with client().stream("GET", url) as r:
         if r.status_code >= 400:
             raise RuntimeError(refusal(r.status_code, r.url.host or ""))
+        ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()
         chunks: list[bytes] = []
         size = 0
+        limit = MAX_BYTES
         async for chunk in r.aiter_bytes():
             chunks.append(chunk)
             size += len(chunk)
-            if size > MAX_BYTES:
+            if size > limit == MAX_BYTES and is_pdf(ctype, b"".join(chunks)):
+                limit = MAX_PDF_BYTES
+            if size > limit:
                 break
-        raw = b"".join(chunks)[:MAX_BYTES]
-        ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()
+        raw = b"".join(chunks)
+        pdf = is_pdf(ctype, raw)
+        if pdf and size > MAX_PDF_BYTES:  # half a PDF can't be read, unlike half a page
+            raise RuntimeError(f"This PDF is too big (over {MAX_PDF_BYTES // 1024**2} MB)")
+        raw = raw[:limit]
         final_url = str(r.url)
         encoding = r.encoding or "utf-8"
-    if ctype in ("text/html", "application/xhtml+xml") or (
+    if pdf:
+        title, text = await asyncio.to_thread(extract_pdf, raw)
+        kind = "pdf"
+    elif ctype in ("text/html", "application/xhtml+xml") or (
         not ctype and raw.lstrip()[:15].lower().startswith((b"<!doctype html", b"<html"))
     ):
         title, text = await asyncio.to_thread(extract_html, raw, final_url)
@@ -252,8 +270,6 @@ async def load(url: str) -> dict[str, Any]:
         or ctype.endswith(("+json", "+xml"))
     ):
         title, text, kind = "", raw.decode(encoding, errors="replace"), "text"
-    elif ctype == "application/pdf":
-        raise RuntimeError("This is a PDF; reading PDFs isn't supported yet")
     else:
         raise RuntimeError(f"Can't read this kind of content ({ctype or 'unknown type'})")
     page = {"url": final_url, "title": title, "text": text, "kind": kind}
@@ -349,8 +365,8 @@ TOOL = Tool(
     name="fetch_page",
     title="Read page",
     description=(
-        "Read a web page as Markdown. If the result says it was cut off, call again with "
-        "start set to the given offset."
+        "Read a web page as Markdown, or the text of a PDF. If the result says it was cut off, "
+        "call again with start set to the given offset."
     ),
     parameters={
         "type": "object",

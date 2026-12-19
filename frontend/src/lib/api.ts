@@ -443,6 +443,8 @@ export const restartMcpServer = (id: string) => apiPost<McpServer>(`/mcp-servers
 
 export const attachmentUrl = (chatId: string, id: string) =>
   `/api/chats/${chatId}/attachments/${id}`;
+/** A PDF's text; `data` is the file in base64. */
+export const pdfText = (data: string) => apiPost<{ text: string }>("/pdf-text", { data });
 export const uploadAttachment = (
   chatId: string,
   file: { name: string; mime: string; data: string },
