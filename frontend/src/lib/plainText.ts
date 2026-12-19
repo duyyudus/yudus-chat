@@ -5,8 +5,8 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { mathFromMarkdown } from "mdast-util-math";
 import { gfm } from "micromark-extension-gfm";
-import { math } from "micromark-extension-math";
 import { normalizeMathDelimiters } from "./mathDelimiters";
+import { mathSyntax } from "./mathSyntax";
 
 const indent = (text: string, by: string) => text.replace(/\n(?=.)/g, `\n${by}`);
 
@@ -61,7 +61,7 @@ function nodeText(node: Nodes): string {
 export function toPlainText(markdown: string): string {
   return nodeText(
     fromMarkdown(normalizeMathDelimiters(markdown), {
-      extensions: [gfm(), math({ singleDollarTextMath: true })],
+      extensions: [gfm(), mathSyntax()],
       mdastExtensions: [gfmFromMarkdown(), mathFromMarkdown()],
     }),
   );

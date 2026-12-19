@@ -6,9 +6,10 @@ import { Streamdown } from "streamdown/core";
 import "katex/dist/katex.min.css";
 import { linkCitations, type Sources } from "@/lib/citations";
 import { normalizeMathDelimiters } from "@/lib/mathDelimiters";
+import { remarkMathSyntax } from "@/lib/mathSyntax";
 
-// Local models use `$x$` for inline maths far more often than `$` for money.
-const plugins = { code, math: createMathPlugin({ singleDollarTextMath: true }) };
+// Local models use `$x$` for inline maths, so it has to work next to `$` for money.
+const plugins = { code, math: { ...createMathPlugin(), remarkPlugin: remarkMathSyntax } };
 
 /** Links open in a new tab; a link whose text is just a number is a citation chip. */
 function Link({ href, title, children }: AnchorHTMLAttributes<HTMLAnchorElement>) {
