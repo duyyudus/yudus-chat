@@ -9,6 +9,10 @@ A minimal, chat-only web UI for local LLMs served over OpenAI-compatible APIs (l
 
 ## Run
 
+Double-click `run.bat` (Windows), or run `./run.sh` (macOS, Linux). It opens the app from the current source code, in its own window (on Linux, in a browser tab), and installs packages when needed. Close the built app first: if it is running, the window connects to it instead.
+
+By hand:
+
 ```sh
 cd frontend && npm ci && npm run build && cd ..
 uv run yudus-chat            # http://127.0.0.1:8765

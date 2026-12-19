@@ -102,6 +102,7 @@ def run(port: int = 0):
 yudus-chat/
 ├─ pyproject.toml                # uv project; entry point `yudus-chat`
 ├─ build.bat                     # Windows build: frontend, then PyInstaller into dist/
+├─ run.bat, run.sh               # run the app from the source code, no packaging
 ├─ packaging/                    # PyInstaller spec + entry, make_icon.py
 ├─ backend/yudus_chat/
 │  ├─ main.py                    # FastAPI app, static SPA mount, CLI (host/port/data-dir/--app)
