@@ -63,6 +63,7 @@ const KNOWN = new Set([
   "usage",
   "done",
   "error",
+  "context_trimmed",
   "title",
 ]);
 
