@@ -11,6 +11,7 @@ import {
   PlugIcon,
   SearchIcon,
   WrenchIcon,
+  TerminalIcon,
 } from "@/components/icons";
 import { Markdown } from "@/components/Markdown";
 import { useThisChat, type ToolCall } from "./store";
@@ -335,6 +336,80 @@ export function PythonCard({ call }: { call: ToolCall }) {
   );
 }
 
+/** run_command: the command, where it ran, and its output. */
+export function CommandCard({ call }: { call: ToolCall }) {
+  const waiting = call.status === "needs_approval";
+  const [opened, setOpen] = useState<boolean | null>(null);
+  const open = opened ?? waiting;
+  const command = arg(call, "command") || arg(call, "cmd");
+  const workdir = arg(call, "workdir") || arg(call, "cwd");
+  const m = call.meta ?? {};
+  const output = (m.output as string | undefined) ?? "";
+  const shell = (m.shell as string | undefined) ?? "";
+  const firstLine = command.split("\n").find((l) => l.trim()) ?? "";
+  const title = waiting
+    ? "Wants to run a command"
+    : call.status === "running"
+      ? "Running a command"
+      : call.status === "skipped"
+        ? "Command (skipped)"
+        : "Ran a command";
+  return (
+    <div className={`${card} ${waiting ? "border-accent/60" : ""}`}>
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        className={`${row} hover:bg-surface/40`}
+      >
+        <TerminalIcon size={16} className="shrink-0 text-accent" />
+        <span className="shrink-0">{title}</span>
+        {!open && firstLine && (
+          <span className="min-w-0 truncate font-mono text-[12px] text-text-muted">
+            {firstLine}
+          </span>
+        )}
+        <Status call={call} extra={call.ok === false ? call.summary : undefined} />
+        <ChevronDownIcon
+          size={12}
+          strokeWidth={2.4}
+          className={`shrink-0 text-text-muted ${open ? "rotate-180" : ""}`}
+        />
+      </button>
+      {open && (
+        <div className="flex flex-col gap-2.5 px-3.5 pb-3">
+          {(shell || (workdir && workdir !== ".")) && (
+            <div className="text-[12.5px] text-text-soft">
+              {shell && <>In {shell}</>}
+              {workdir && workdir !== "." && (
+                <>
+                  {shell ? ", in " : "In "}
+                  <span className="font-mono">{workdir}</span>
+                </>
+              )}
+            </div>
+          )}
+          <div className="tool-code">
+            <Markdown>{fenced(command, /powershell/i.test(shell) ? "powershell" : "sh")}</Markdown>
+          </div>
+          {output && (
+            <div>
+              <div className={smallLabel}>Output</div>
+              <pre className={pre}>{output}</pre>
+            </div>
+          )}
+          {waiting && (
+            <p className="text-[12.5px] text-text-muted">
+              Undo can&apos;t take back what a command changes, only the file tools&apos; edits.
+            </p>
+          )}
+        </div>
+      )}
+      <ApprovalBar call={call} what="this command" />
+    </div>
+  );
+}
+
 /** MCP tools and anything else: the arguments and the result. */
 export function GenericToolCard({ call }: { call: ToolCall }) {
   const waiting = call.status === "needs_approval";
@@ -594,6 +669,7 @@ function Card({ call }: { call: ToolCall }) {
   if (call.name === "web_search") return <WebSearchCard call={call} />;
   if (call.name === "fetch_page") return <FetchPageCard call={call} />;
   if (call.name === "run_python") return <PythonCard call={call} />;
+  if (call.name === "run_command") return <CommandCard call={call} />;
   if (call.name in FILE_TOOLS) return <FileToolCard call={call} />;
   return <GenericToolCard call={call} />;
 }
@@ -614,6 +690,7 @@ function kindOf(call: ToolCall): string {
   if (call.name === "web_search") return "web search";
   if (call.name === "fetch_page") return "page read";
   if (call.name === "run_python") return "Python run";
+  if (call.name === "run_command") return "command";
   if (call.name === "draw") return "drawing";
   if (call.name === "todo_write") return "task list";
   if (call.name in FILE_TOOLS) return FILE_TOOLS[call.name]!.kind;

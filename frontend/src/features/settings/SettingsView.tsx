@@ -5,6 +5,7 @@ import { ZoomButton } from "@/app/ZoomButton";
 import {
   ChevronLeftIcon,
   CodeIcon,
+  TerminalIcon,
   FolderIcon,
   GlobeIcon,
   ImageIcon,
@@ -41,6 +42,7 @@ import { btn, CommitNumber, field, fieldInput, input, SettingRow, Toggle } from 
 import { enableNotifications, useNotify } from "@/features/chat/notify";
 import { McpSection } from "./McpServers";
 import { ModelsSection } from "./ModelsSection";
+import { CommandToolOptions } from "./CommandTool";
 import { PythonToolOptions } from "./PythonTool";
 import { SearchKeyFields } from "./SearchKeys";
 
@@ -608,6 +610,7 @@ const TOOL_ICONS: Record<string, typeof GlobeIcon> = {
   web_search: GlobeIcon,
   fetch_page: PageIcon,
   run_python: CodeIcon,
+  run_command: TerminalIcon,
   draw: ImageIcon,
 };
 
@@ -619,6 +622,8 @@ const TOOL_TEXT: Record<string, string> = {
   draw: "Draws diagrams, infographics and illustrations as SVG. Scripts and outside links are taken out; models that take images see the result.",
   run_python:
     "Runs a snippet in a separate Python process with a time limit and returns its output. Not a sandbox, so it asks before each run.",
+  run_command:
+    "Runs one shell command in the chat's folder (tests, builds, git) with a time limit and returns its output. Only in chats with a folder. Not a sandbox, so it asks before each run.",
 };
 
 /** The file tools, as one card: they come and go together, and only in chats with a folder. */
@@ -765,6 +770,9 @@ function ToolsSection() {
               )}
               {t.name === "run_python" && available && (
                 <PythonToolOptions settings={settings} save={save} />
+              )}
+              {t.name === "run_command" && available && (
+                <CommandToolOptions settings={settings} save={save} />
               )}
             </div>
           );

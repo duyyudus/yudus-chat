@@ -31,6 +31,9 @@ DEFAULTS: dict[str, Any] = {
     "tool_approval": {},
     # run_python: time limit in seconds, and packages for its venv (space-separated).
     "run_python": {"timeout": 1800, "packages": ""},
+    # run_command: the shell ("auto": PowerShell on Windows, bash elsewhere; "git-bash") and
+    # the time limit in seconds when the model doesn't give one.
+    "run_command": {"shell": "auto", "timeout": 120},
     # Seconds to wait for a model's first token (it may be loading, or reading a long prompt),
     # and then between chunks of its reply before giving up.
     "timeouts": {"first_token": 600, "between_tokens": 180},

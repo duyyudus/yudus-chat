@@ -4,6 +4,22 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-21: A shell tool
+
+- `run_command` runs one shell command in the chat's folder: tests, builds, git. Off until turned on in Settings, asks before every run, and only in chats with a folder.
+- Windows: PowerShell 7 if installed, else Windows PowerShell 5.1; Settings can pick Git Bash. macOS and Linux: bash. The folder prompt names the OS and the shell, with that shell's traps.
+- A 2-minute limit (the model can ask for up to 10), no input, output kept to its start and end, and whatever it started is stopped when it ends.
+- With Muse-Glimmer on PowerShell 5.1, the model ran the tests and git, joined commands with `;` (not `&&`), used `Select-Object -First 5` (not `head`) and found the bug without changing anything. With Git Bash chosen it wrote `wc -l *.py`.
+
+**Surprises**
+- PowerShell 5.1 run with `-Command` or `-EncodedCommand` writes its errors as CLIXML when its output goes to a pipe, which a model can't read. Running the command from a `.ps1` file gives plain errors.
+- Python's `shutil.which("git")` inside Git Bash finds `mingw64\bin\git.exe`, but from Windows `cmd\git.exe`: Git Bash is found by walking up from either to `bin\bash.exe`. `which("bash")` on Windows can be WSL's, so it isn't used.
+- A process the command left in the background keeps the output pipe open after the shell ends. Each command's processes go in a Windows job object, so all of them stop at the end, even those whose parent has already gone; `taskkill /T` can't find those.
+- While a command waited for approval, its card labelled the code "sh": the shell is known only when it runs. A preview now gives the card the shell and folder before asking.
+- PowerShell 7 from winget comes as an MSIX package, run through an app alias in `WindowsApps`. The shell joins the job object, but a packaged app starts its children outside any job, so a process it left behind kept running and kept the output open (a 2-second limit took 7). The tool now also stops every process descended from the shell, found by parent id (which outlives the parent), skipping any that started before its recorded parent (a reused id). With that, PowerShell 7.7.1 passes the same checks as 5.1, and the model used `&&` there (`python -m unittest discover -v && git log`, so the log didn't run when a test failed).
+
+Not tested: PowerShell 7 from its MSI (outside `WindowsApps`), macOS, and the desktop window.
+
 ## 2026-12-21: Any file in the preview pane
 
 - A file picker opens any file of the chat's folder in the preview pane: the eye button in the header, the pane's search button, or Ctrl+P. Typing part of a name (or its letters in order, or several words) narrows the list; arrows and Enter choose.

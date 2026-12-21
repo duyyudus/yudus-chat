@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from .. import settings_store
-from ..tools import run_python
+from ..tools import run_command, run_python
 
 router = APIRouter()
 
@@ -33,6 +34,12 @@ async def list_tools(request: Request) -> list[dict[str, Any]]:
         }
         for t in registry.all()
     ]
+
+
+@router.get("/tools/run_command/shells")
+async def command_shells() -> dict[str, Any]:
+    """The OS, and the shell each choice of run_command's runs (Git Bash: None if missing)."""
+    return await asyncio.to_thread(run_command.shells)
 
 
 @router.get("/tools/run_python/env")

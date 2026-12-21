@@ -30,7 +30,7 @@ from .db_backups import Backups
 from .generation import Generations
 from .guard import AccessGuard, is_loopback
 from .routes import backup, chats, endpoints, mcp, preview, settings, tools
-from .tools import default_registry
+from .tools import default_registry, run_command
 from .tools.fetch_page import close_client
 from .tools.mcp_tools import McpManager
 
@@ -67,14 +67,19 @@ def create_app(
         app.state.generations = Generations()
         app.state.tools = default_registry()
         app.state.mcp = McpManager(app.state.tools)
+        current = await settings_store.get_all(app.state.db)
         # Servers connect in the background; the app is usable meanwhile.
         await app.state.mcp.apply(
-            await mcp_store.list_all(app.state.db),
-            bool((await settings_store.get_all(app.state.db)).get("mcp_enabled")),
+            await mcp_store.list_all(app.state.db), bool(current.get("mcp_enabled"))
         )
+        # Finding run_command's shell runs it once (about a second for PowerShell): done now,
+        # in the background, so the first reply's prompt doesn't wait for it.
+        shell = run_command.settings_of(current)["shell"]
+        warm = asyncio.create_task(asyncio.to_thread(run_command.find_shell, shell))
         try:
             yield
         finally:
+            warm.cancel()
             await app.state.generations.stop_all()
             if backups:
                 await backups.close()

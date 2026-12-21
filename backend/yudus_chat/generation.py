@@ -39,6 +39,7 @@ from .endpoint_store import Endpoint
 from .folder_context import Prepared, prepare
 from .folder_prompt import folder_prompt
 from .llm.client import UpstreamError, complete
+from .tools import run_command
 from .tools.registry import Tool, ToolContext
 
 log = logging.getLogger(__name__)
@@ -137,6 +138,7 @@ def tool_guidance(
     work_dir: Path | None = None,
     uploads: Path | None = None,
     folder_context: str = "",
+    shell: dict[str, str] | None = None,
 ) -> str:
     """What the system prompt says about the tools. `work_dir` is the chat's folder on the
     computer, if it has one; `uploads` is where its attachments are then. A chat in a folder
@@ -149,7 +151,9 @@ def tool_guidance(
         parts.append(DRAW_GUIDANCE)
     # The folder is only mentioned when the model has a way to reach it.
     files, python = bool(names & FILE_TOOLS), "run_python" in names
-    in_folder = work_dir is not None and (files or python)
+    if "run_command" not in names:
+        shell = None
+    in_folder = work_dir is not None and (files or python or bool(shell))
     if python:
         parts.append(PYTHON_GUIDANCE)
         if not in_folder:
@@ -159,7 +163,13 @@ def tool_guidance(
     text = " ".join(parts)
     if in_folder and work_dir is not None:
         text += "\n\n" + folder_prompt(
-            work_dir, files, python, uploads, folder_context, todo="todo_write" in names
+            work_dir,
+            files,
+            python,
+            uploads,
+            folder_context,
+            todo="todo_write" in names,
+            shell=shell,
         )
     return text
 
@@ -315,7 +325,14 @@ def build_body(
     info = model_info or {}
     override = (info.get("override") or {}).get("params") or {}
     system = chat.system_prompt if chat.system_prompt is not None else settings["system_prompt"]
-    guidance = tool_guidance(tools, keeps_files, work_dir, uploads, folder_context) if tools else ""
+    shell = (
+        run_command.prompt_note(settings)
+        if tools and any(t.name == "run_command" for t in tools)
+        else None
+    )
+    guidance = (
+        tool_guidance(tools, keeps_files, work_dir, uploads, folder_context, shell) if tools else ""
+    )
     # What the user wrote in this model's override goes last, so it can correct the rest.
     instructions = override.get("instructions")
     if isinstance(instructions, str) and instructions.strip():

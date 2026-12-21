@@ -1,9 +1,9 @@
 """The folder a chat works in ("Work in folder").
 
-A saved chat can be given one folder on the computer. Tools that work on files (run_python
-for now) work there instead of in the chat's own folder (chat_files.py), which keeps the
-chat's attachments and tools' images either way. Temporary chats can't have one: nothing of
-them is meant to stay on disk.
+A saved chat can be given one folder on the computer. Tools that work on files (run_python,
+run_command, the file tools) work there instead of in the chat's own folder (chat_files.py),
+which keeps the chat's attachments and tools' images either way. Temporary chats can't have
+one: nothing of them is meant to stay on disk.
 """
 
 from __future__ import annotations

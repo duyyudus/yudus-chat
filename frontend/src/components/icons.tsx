@@ -120,6 +120,12 @@ export const EyeIcon = (p: IconProps) => (
     <circle cx="12" cy="12" r="3" />
   </Icon>
 );
+export const TerminalIcon = (p: IconProps) => (
+  <Icon strokeWidth={1.8} {...p}>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <path d="m7 9 3 3-3 3M13 15h4" />
+  </Icon>
+);
 export const ExternalIcon = (p: IconProps) => (
   <Icon strokeWidth={1.8} {...p}>
     <path d="M14 4h6v6M20 4l-9 9" />

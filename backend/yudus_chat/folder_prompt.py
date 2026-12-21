@@ -7,7 +7,8 @@ One prompt for every model, built from all of opencode's agent prompts
 meta, meta-ember, kimi, trinity). What holds for any model and fits this app was merged and
 rewritten for its tools and approvals; where they disagree one rule was picked (the final
 answer is short but complete; comments follow the code around them). Left out: subagents,
-skills, opencode's harness tags, commentary channels and its shell. A model that needs more
+skills, opencode's harness tags, commentary channels and its shell (SHELL, on running
+commands, is the app's own). A model that needs more
 gets it from its override in Settings (`instructions`), not from a prompt of its own.
 
 opencode's licence:
@@ -115,17 +116,44 @@ helpers or layers of abstraction the task doesn't need, and nothing left unused.
 - Add comments as sparingly as the surrounding code has them, and keep them short; your \
 reasoning doesn't go in comments."""
 
-PYTHON = """\
+CHECK = """\
 # Checking your work
-- run_python starts in the folder, so relative paths are inside it and its modules can be \
-imported. Use it to check what you did when you can: run the code you changed, the project's \
-existing tests (the README or AGENTS.md may say how), or a one-off check. Don't add test \
-files unless asked.
+- {start} Use {it} to check what you did when you can: run the code you changed, the \
+project's existing tests (the README or AGENTS.md may say how), or a one-off check. Don't add \
+test files unless asked.
 - Numbers you report (totals, counts, results) should come from code you ran, not from \
 reading text and adding up in your head.
-- Don't use it to throw work away: no deleting folders wholesale, and no git commands that \
-discard changes (reset --hard, checkout --, clean), unless the user asked. Don't commit or \
-push unless asked.{uploads}"""
+- Don't use {names} to throw work away: no deleting folders wholesale, and no git commands \
+that discard changes (reset --hard, checkout --, clean), unless the user asked. Don't commit \
+or push unless asked.{uploads}"""
+
+# How CHECK starts, for run_python, run_command or both.
+CHECK_START = {
+    (True, False): "run_python starts in the folder, so relative paths are inside it and its \
+modules can be imported.",
+    (False, True): "run_command starts in the folder, so relative paths are inside it.",
+    (True, True): "run_python and run_command start in the folder, so relative paths are \
+inside it, and run_python can import its modules.",
+}
+
+# When the model has run_command. `where` names the OS and the shell (run_command.prompt_note).
+SHELL = """\
+# Running commands
+- run_command runs one command in {where}, starting in the folder. Write commands for that \
+shell.{notes}
+- Use it for the project's tests, builds, linters and package scripts, and for git to look at \
+history and changes (status, diff, log).
+- Each call is a new shell: a `cd` or a variable doesn't carry over to the next call. Use \
+`workdir` to run in a subfolder.
+- Nothing can be typed into it, so a command that asks a question fails: pass the flag that \
+answers it (--yes, -y, --no-input), or do without it.
+- It is stopped after {timeout} seconds unless you pass a larger `timeout` (at most 600) for \
+a long build or test run. Don't start servers, watchers or anything else that keeps running: \
+they are stopped when the command ends.
+- What commands change can't be undone from the chat, unlike the file tools' changes: don't \
+read, search or change files with commands (cat, grep, sed, echo into a file) when the file \
+tools do the job.
+- Install packages only when the task needs them, into the project rather than globally."""
 
 REPORT = """\
 # Being accurate
@@ -154,21 +182,32 @@ def folder_prompt(
     uploads: Path | None = None,
     context: str = "",
     todo: bool = False,
+    shell: dict[str, str] | None = None,
 ) -> str:
     """The prompt's sections for a chat in `path`: the file tools' section if it has them,
-    checking with Python if it has run_python. `context` (folder_context.py) goes last."""
+    checking with run_python and run_command if it has them (`shell`, from
+    run_command.prompt_note, when it has run_command). `context` (folder_context.py) goes
+    last."""
     parts = [FOLDER.format(path=path), TASK + (TODO if todo else "")]
+    runners = [n for n, has in (("run_python", python), ("run_command", shell)) if has]
     if files:
         python_not = (
-            " Don't use run_python to read, search or change files when these do the job."
-            if python
+            f" Don't use {' or '.join(runners)} to read, search or change files when these do "
+            "the job."
+            if runners
             else ""
         )
         parts.append(FILES.format(python_not=python_not))
     parts.append(CODE)
-    if python:
+    if runners:
         where = f"\n- Files attached to the chat are in the folder {uploads}." if uploads else ""
-        parts.append(PYTHON.format(uploads=where))
+        start = CHECK_START[(python, bool(shell))]
+        it = "them" if len(runners) > 1 else "it"
+        names = " or ".join(runners)
+        parts.append(CHECK.format(start=start, it=it, names=names, uploads=where))
+    if shell:
+        notes = f"\n- {shell['notes']}" if shell.get("notes") else ""
+        parts.append(SHELL.format(where=shell["where"], notes=notes, timeout=shell["timeout"]))
     parts.append(REPORT)
     if context:
         parts.append(context)

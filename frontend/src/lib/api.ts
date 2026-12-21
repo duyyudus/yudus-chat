@@ -338,9 +338,24 @@ export interface Settings {
   /** Built-in tools: ask before each run, or run automatically. Missing = the tool's default. */
   tool_approval: Record<string, "ask" | "auto">;
   run_python: PythonSettings;
+  run_command: CommandSettings;
   /** Seconds to wait for the model: until its first token, then between chunks. */
   timeouts: { first_token: number; between_tokens: number };
   mcp_enabled: boolean;
+}
+
+export interface CommandSettings {
+  /** "auto": PowerShell on Windows (7 if installed, else 5.1), bash elsewhere. */
+  shell: "auto" | "git-bash";
+  /** Seconds, when the model doesn't give a time limit. */
+  timeout: number;
+}
+
+/** The OS, and the shell each choice of run_command's runs; git_bash is null if missing. */
+export interface CommandShells {
+  os: string;
+  auto: string;
+  git_bash: string | null;
 }
 
 export interface PythonSettings {
@@ -463,6 +478,7 @@ export const undoReply = (chatId: string, messageId: string, replies: string[]) 
     replies,
   });
 
+export const getCommandShells = () => apiGet<CommandShells>("/tools/run_command/shells");
 export const getPythonEnv = () => apiGet<PythonEnv>("/tools/run_python/env");
 export const setupPythonEnv = (packages: string, reset = false) =>
   apiPost<PythonEnv>("/tools/run_python/env", { packages, reset });

@@ -11,7 +11,8 @@ the same files (and replies that changed those replies' other files, and so on).
 only the older copy would silently wipe the later changes. Each file gets the copy from the
 earliest of those replies that changed it. The checkpoints of undone replies are deleted.
 
-Only the file tools keep copies. What `run_python` changes in the folder isn't covered.
+Only the file tools keep copies. What `run_python` and `run_command` change in the folder isn't
+covered.
 """
 
 from __future__ import annotations
