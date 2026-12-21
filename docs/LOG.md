@@ -4,6 +4,29 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-21: Instructions as opencode handles them
+
+- Compared with opencode's current source: it gives no file tree or README (ours stay: the model skipped its exploring call with them), but handles instruction files in three ways ours didn't. Now ours does too:
+  - `CLAUDE.md` is read only where there's no `AGENTS.md`, so a folder with both doesn't send nearly the same instructions twice.
+  - Reading a file in a subfolder brings that subfolder's `AGENTS.md` (and those between it and the top) with the result, once per chat.
+  - When the top's `AGENTS.md` changes during the chat, a notice with the change goes with the next message. The system prompt stays as it was.
+- opencode's global `AGENTS.md` wasn't taken: Settings' system prompt and each model's extra instructions do that here.
+
+**Surprises**
+- Live, asked whether `tools/helpers.py` follows the project's rules, the model cited `tools/AGENTS.md`'s rule, which came with the file. It had also asked for both `AGENTS.md` files in the same round, before it saw that. After the top's `AGENTS.md` changed to allow numpy, it answered "numpy is allowed" without tools: the notice was the only place it could have learnt that.
+
+Not tested: a change to a subfolder's instructions (not followed, by design); many nested folders.
+
+## 2026-12-21: The folder's context in the prompt
+
+- A chat in a folder starts knowing the folder: the folder prompt ends with its file tree, its `AGENTS.md` and `CLAUDE.md` (as instructions to follow) and its README (as context).
+- It is worked out once per chat and kept, so the system prompt stays the same for the whole chat and the server can reuse what it read. A tree that changed with each file written would make it read the whole conversation again.
+
+**Surprises**
+- With an `AGENTS.md` that asked for a closing line, the model added it and kept to the file's "standard library only" rule. But at first it listed the folder and read `AGENTS.md` again anyway: the prompt also says "don't guess what a file says: read it". Saying that the tree is current at the start and the files are given in full stopped the second read. In a fresh chat asked to add a method, it went straight to `read_file`, with no `list_files` first.
+
+Not tested: big projects (only the 150-entry folding in the tests); models other than Muse-Glimmer.
+
 ## 2026-12-21: Undo per reply
 
 - Before a reply's `write_file` or `edit_file` first changes a file, the file is copied into the chat's folder (`checkpoints/<reply id>/`). A reply that changed files has an undo button. It shows what undo will do, then puts the files back and deletes the ones the reply made.

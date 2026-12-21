@@ -36,6 +36,7 @@ from .chat_store import (
 )
 from .checkpoints import Checkpoint
 from .endpoint_store import Endpoint
+from .folder_context import Prepared, prepare
 from .folder_prompt import folder_prompt
 from .llm.client import UpstreamError, complete
 from .tools.registry import Tool, ToolContext
@@ -135,6 +136,7 @@ def tool_guidance(
     keeps_files: bool = False,
     work_dir: Path | None = None,
     uploads: Path | None = None,
+    folder_context: str = "",
 ) -> str:
     """What the system prompt says about the tools. `work_dir` is the chat's folder on the
     computer, if it has one; `uploads` is where its attachments are then. A chat in a folder
@@ -156,8 +158,19 @@ def tool_guidance(
                 parts.append(PYTHON_FILES)
     text = " ".join(parts)
     if in_folder and work_dir is not None:
-        text += "\n\n" + folder_prompt(work_dir, files, python, uploads)
+        text += "\n\n" + folder_prompt(work_dir, files, python, uploads, folder_context)
     return text
+
+
+def instructions_shown(history: list[Message]) -> set[str]:
+    """Instruction files in subfolders that read_file gave the model earlier in the chat."""
+    return {
+        str(path)
+        for m in history
+        for r in m.tool_calls or []
+        for c in r.get("calls") or []
+        for path in (c.get("meta") or {}).get("instructions") or []
+    }
 
 
 def next_citation(history: list[Message]) -> int:
@@ -245,7 +258,9 @@ def build_messages(
     *,
     attachments: dict[str, Attachment] | None = None,
     vision: bool = False,
+    notes: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
+    """`notes` go after the text of the user messages they're for (folder_context.py)."""
     out: list[dict[str, Any]] = []
     system = (system_prompt or "").replace("{date}", date.today().isoformat()).strip()
     system = "\n\n".join(p for p in (system, guidance) if p)
@@ -266,7 +281,13 @@ def build_messages(
             if text:
                 out.append({"role": "assistant", "content": text})
         elif m.role == "user":
-            out.append({"role": "user", "content": user_content(m.content, attachments, vision)})
+            content = user_content(m.content, attachments, vision)
+            note = (notes or {}).get(m.id)
+            if note and isinstance(content, str):
+                content = f"{content}\n\n{note}" if content else note
+            elif note:
+                content = [*content, {"type": "text", "text": note}]
+            out.append({"role": "user", "content": content})
     return out
 
 
@@ -286,11 +307,13 @@ def build_body(
     keeps_files: bool = False,
     work_dir: Path | None = None,
     uploads: Path | None = None,
+    folder_context: str = "",
+    notes: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     info = model_info or {}
     override = (info.get("override") or {}).get("params") or {}
     system = chat.system_prompt if chat.system_prompt is not None else settings["system_prompt"]
-    guidance = tool_guidance(tools, keeps_files, work_dir, uploads) if tools else ""
+    guidance = tool_guidance(tools, keeps_files, work_dir, uploads, folder_context) if tools else ""
     # What the user wrote in this model's override goes last, so it can correct the rest.
     instructions = override.get("instructions")
     if isinstance(instructions, str) and instructions.strip():
@@ -298,7 +321,12 @@ def build_body(
     body: dict[str, Any] = {
         "model": model,
         "messages": build_messages(
-            system, history, guidance, attachments=attachments, vision=bool(info.get("vision"))
+            system,
+            history,
+            guidance,
+            attachments=attachments,
+            vision=bool(info.get("vision")),
+            notes=notes,
         ),
     }
     body.update(effective_params(settings["params"], chat.params, override))
@@ -500,6 +528,15 @@ async def run_reply(
     ids = [i for m in history for i in attachment_ids(m.content)]
     own = await store.attachments(chat.id, ids) if ids else []
     files = {**(files or {}), **{a.id: a for a in own}}
+    # Kept from the chat's first reply in the folder, so the prompt doesn't change; changes to
+    # its instructions go with the user's messages instead.
+    context = (
+        await asyncio.to_thread(
+            prepare, folder, work_dir, data_dir, [m.id for m in history if m.role == "user"]
+        )
+        if work_dir is not None and tools
+        else Prepared("")
+    )
     body = build_body(
         chat,
         settings,
@@ -511,6 +548,8 @@ async def run_reply(
         keeps_files=folder is not None,
         work_dir=work_dir,
         uploads=folder / UPLOADS if folder is not None and work_dir is not None else None,
+        folder_context=context.text,
+        notes=context.notes,
     )
     override = ((model_info or {}).get("override") or {}).get("params") or {}
     text_tools = bool(override.get("text_tool_calls", settings.get("text_tool_calls")))
@@ -551,6 +590,7 @@ async def run_reply(
                 data_dir=data_dir,
                 folder=folder,
                 work_dir=work_dir,
+                instructions_shown=instructions_shown(history),
                 checkpoint=Checkpoint(folder, reply.id, work_dir)
                 if folder is not None and work_dir is not None
                 else None,

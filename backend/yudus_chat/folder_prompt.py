@@ -140,9 +140,11 @@ anything you know is wrong or unfinished, and what you didn't check.
 length: when you got something wrong, say so and correct it."""
 
 
-def folder_prompt(path: Path, files: bool, python: bool, uploads: Path | None = None) -> str:
+def folder_prompt(
+    path: Path, files: bool, python: bool, uploads: Path | None = None, context: str = ""
+) -> str:
     """The prompt's sections for a chat in `path`: the file tools' section if it has them,
-    checking with Python if it has run_python."""
+    checking with Python if it has run_python. `context` (folder_context.py) goes last."""
     parts = [FOLDER.format(path=path), TASK]
     if files:
         python_not = (
@@ -156,4 +158,6 @@ def folder_prompt(path: Path, files: bool, python: bool, uploads: Path | None = 
         where = f"\n- Files attached to the chat are in the folder {uploads}." if uploads else ""
         parts.append(PYTHON.format(uploads=where))
     parts.append(REPORT)
+    if context:
+        parts.append(context)
     return "\n\n".join(parts)

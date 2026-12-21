@@ -234,7 +234,10 @@ def _size(n: int) -> str:
     return f"{n:.1f} GB"
 
 
-def list_text(folder: Folder, start: Path, depth: int | None) -> tuple[str, dict[str, Any]]:
+def list_text(
+    folder: Folder, start: Path, depth: int | None, max_entries: int | None = None
+) -> tuple[str, dict[str, Any]]:
+    max_entries = max_entries or MAX_LIST
     if not start.is_dir():
         raise FileToolError(f"{folder.rel(start)} is a file: read it with read_file.")
     walk = Walk(folder, start)
@@ -252,7 +255,7 @@ def list_text(folder: Folder, start: Path, depth: int | None) -> tuple[str, dict
     # The deepest level that fits, so a big folder shows its shape instead of a cut-off list.
     deepest = max((len(p) for p, _, _ in entries), default=0)
     limit = deepest if depth is None else max(1, min(depth, deepest or 1))
-    while limit > 1 and sum(1 for p, _, _ in entries if len(p) <= limit) > MAX_LIST:
+    while limit > 1 and sum(1 for p, _, _ in entries if len(p) <= limit) > max_entries:
         limit -= 1
     inside: dict[tuple[str, ...], int] = {}
     for parts, is_dir, _ in entries:
@@ -266,7 +269,7 @@ def list_text(folder: Folder, start: Path, depth: int | None) -> tuple[str, dict
     for parts, is_dir, size in entries:
         if len(parts) > limit:
             continue
-        if shown >= MAX_LIST:
+        if shown >= max_entries:
             break
         indent = "  " * len(parts)
         if is_dir:
@@ -375,6 +378,13 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     offset = int(args.get("offset") or 1)
     limit = max(1, min(int(args.get("limit") or READ_LINES), READ_LINES))
     text, meta, images = await asyncio.to_thread(read_text, folder, path, offset, limit)
+    from ..folder_context import nested  # it uses this module
+
+    before = set(ctx.instructions_shown)
+    extra = await asyncio.to_thread(nested, folder, path, ctx.instructions_shown)
+    if extra:
+        text += extra
+        meta["instructions"] = sorted(ctx.instructions_shown - before)
     if meta.get("image"):
         summary = "Image"
     elif meta["total"] == 0:

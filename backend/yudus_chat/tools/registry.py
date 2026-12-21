@@ -57,6 +57,9 @@ class ToolContext:
     # Keeps files as they were before this reply changed them, for undo (checkpoints.py).
     # None when there's nowhere to keep them (temporary chats, tests).
     checkpoint: Checkpoint | None = None
+    # Instruction files in subfolders the model has been given in this chat (read_file adds
+    # them to its result the first time, folder_context.nested).
+    instructions_shown: set[str] = field(default_factory=set)
 
 
 class ArgumentError(ValueError):
