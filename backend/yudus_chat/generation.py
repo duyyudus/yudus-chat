@@ -267,6 +267,8 @@ def build_body(
 # --- titles ----------------------------------------------------------------------------
 
 TITLE_MAX = 60
+# For the second try, when a model thought through the first one's 40 tokens.
+TITLE_THINKING_TOKENS = 2048
 QUOTES = "\"'\u201c\u201d\u2018\u2019\u00ab\u00bb"
 
 TITLE_SYSTEM = (
@@ -321,10 +323,18 @@ async def write_title(
                 raise
             body.pop("chat_template_kwargs")
             raw = await complete(http, ep, body)
+        if not clean_title(raw):
+            # Some servers think anyway and spend the short budget on it, leaving no answer:
+            # ask once more with room to finish thinking.
+            body["max_tokens"] = TITLE_THINKING_TOKENS
+            raw = await complete(http, ep, body, seconds=120.0)
     except UpstreamError as exc:
         log.info("title generation failed: %s", exc)
         return ""
-    return clean_title(raw)
+    title = clean_title(raw)
+    if not title:
+        log.info("title generation gave no title")
+    return title
 
 
 # --- running replies -------------------------------------------------------------------

@@ -53,6 +53,7 @@ class FakeLLM:
     def __init__(self) -> None:
         self.replies: list[list[dict] | int] = []
         self.title = "Greeting the model"
+        self.titles: list[str] = []  # answers for the next title requests, before `title`
         self.requests: list[dict] = []
         self.title_requests: list[dict] = []
 
@@ -66,7 +67,8 @@ class FakeLLM:
         body = json.loads(request.content)
         if not body.get("stream"):
             self.title_requests.append(body)
-            return httpx.Response(200, json={"choices": [{"message": {"content": self.title}}]})
+            title = self.titles.pop(0) if self.titles else self.title
+            return httpx.Response(200, json={"choices": [{"message": {"content": title}}]})
         self.requests.append(body)
         script = self.replies.pop(0) if self.replies else [delta(content="ok")]
         if isinstance(script, int):
@@ -169,6 +171,17 @@ def test_send_streams_saves_and_titles(client: TestClient, llm: FakeLLM, new_cha
     assert a["stats"]["completion_tokens"] == 4
     assert a["model_id"] == "m"
     assert [c["title"] for c in client.get("/api/chats").json()] == ["Greeting the model"]
+
+
+def test_title_asked_again_when_thinking_used_up_the_budget(
+    client: TestClient, llm: FakeLLM, new_chat
+) -> None:
+    # A server that ignores enable_thinking: the short request ends inside the thinking.
+    llm.titles = ["<think>We need to produce a title. The user"]
+    chat = new_chat()
+    events = send(client, chat["id"], "hi there")
+    assert events[-1] == ("title", {"chat_id": chat["id"], "title": "Greeting the model"})
+    assert [r["max_tokens"] for r in llm.title_requests] == [40, 2048]
 
 
 def test_conversation_history_and_think_tags(client: TestClient, llm: FakeLLM, new_chat) -> None:
