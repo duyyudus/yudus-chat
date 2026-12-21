@@ -1,15 +1,16 @@
 /** A chat's messages and its message box, as the main view and the side popup both show them. */
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Composer } from "@/features/composer/Composer";
 import type { ThinkMode } from "@/lib/api";
 import { collectSources } from "@/lib/citations";
 import { findModel, useModels } from "@/lib/models";
 import { useTools } from "./actions";
-import { contextUsed } from "./derive";
+import { changesFiles, contextUsed } from "./derive";
 import { AssistantReply, UserBubble, type Branch } from "./Messages";
 import { useChatStore, useThisChat, type Msg, type Selection } from "./store";
 import { childrenIndex, pathTo } from "./tree";
+import { UndoDialog } from "./UndoDialog";
 
 const NONE: Msg[] = [];
 
@@ -29,7 +30,10 @@ export function Thread({
 }) {
   const messages = useThisChat((s) => s.messages);
   const streaming = useThisChat((s) => s.streaming);
+  const chat = useThisChat((s) => s.chat);
   const { edit, regenerate, switchBranch } = useChatStore().getState();
+  // The reply whose file changes the user is about to undo.
+  const [undoing, setUndoing] = useState<string | null>(null);
   const { data } = useModels();
   const model = findModel(data, selection?.endpointId, selection?.modelId)?.model;
   const kids = useMemo(() => childrenIndex(messages), [messages]);
@@ -50,7 +54,7 @@ export function Thread({
     };
   };
 
-  return path.map((m) => (
+  const thread = path.map((m) => (
     <div key={m.id} data-message-id={m.id}>
       {m.role === "user" ? (
         <UserBubble
@@ -80,10 +84,22 @@ export function Thread({
             onAct();
             void regenerate(m.id, other, true);
           }}
+          canUndo={
+            !!chat?.work_dir && !chat.temporary && !streaming && !m.undone && changesFiles(m)
+          }
+          onUndo={() => setUndoing(m.id)}
         />
       )}
     </div>
   ));
+  return (
+    <>
+      {thread}
+      {undoing && chat && (
+        <UndoDialog chatId={chat.id} messageId={undoing} onClose={() => setUndoing(null)} />
+      )}
+    </>
+  );
 }
 
 export function ChatComposer({

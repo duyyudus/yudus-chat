@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatFull, ServerMessage } from "@/lib/api";
+import { changesFiles } from "./derive";
 import { useChat, siblingsOf } from "./store";
 import { pathTo } from "./tree";
 
@@ -259,6 +260,56 @@ describe("chat store", () => {
     await state().open("c1");
     expect(path()[1]!.rounds[0]).toMatchObject({ reasoning: "r", thinkMs: 300 });
     expect(path()[1]!.rounds[0]!.calls[0]!.status).toBe("cancelled");
+  });
+
+  it("undoes a reply's file changes and marks the replies undone", async () => {
+    const edited = (id: string, parent: string, t: number) => ({
+      ...msg(id, parent, "assistant", "Done.", t),
+      tool_calls: [
+        {
+          content: "",
+          reasoning: null,
+          think_ms: null,
+          calls: [{ id: `c${t}`, name: "edit_file", arguments: {}, status: "done" as const }],
+        },
+      ],
+    });
+    const calls = mockFetch({
+      "GET /api/chats/c1": () =>
+        Response.json(
+          meta({
+            work_dir: "/w",
+            active_leaf_id: "a2",
+            messages: [
+              msg("u1", null, "user", "x", 1),
+              edited("a1", "u1", 2),
+              msg("u2", "a1", "user", "y", 3),
+              edited("a2", "u2", 4),
+            ],
+          }),
+        ),
+      "POST /api/chats/c1/messages/a1/undo": () =>
+        Response.json({ undone: ["a1", "a2"], replies: [], files: [] }),
+    });
+    await state().open("c1");
+    expect(changesFiles(path()[1]!)).toBe(true);
+    expect(changesFiles(path()[0]!)).toBe(false);
+    await state().undo("a1", ["a1", "a2"]);
+    expect(calls.at(-1)!.body).toEqual({ replies: ["a1", "a2"] });
+    expect([path()[1]!.undone, path()[3]!.undone]).toEqual([true, true]);
+  });
+
+  it("reads a reply undone earlier", async () => {
+    const reply = msg("a1", "u1", "assistant", "Done.", 2);
+    reply.stats = { status: "done", undone: { at: "t", files: ["a.txt"] } };
+    mockFetch({
+      "GET /api/chats/c1": () =>
+        Response.json(
+          meta({ active_leaf_id: "a1", messages: [msg("u1", null, "user", "x", 1), reply] }),
+        ),
+    });
+    await state().open("c1");
+    expect(path()[1]!.undone).toBe(true);
   });
 
   it("creates the chat with its first message and streams the reply", async () => {

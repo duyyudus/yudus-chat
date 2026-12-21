@@ -440,12 +440,24 @@ export function FileToolCard({ call }: { call: ToolCall }) {
   const preview = call.meta?.preview as string | undefined;
   const added = call.meta?.added as number | undefined;
   const removed = call.meta?.removed as number | undefined;
+  // write_file over an image, a spreadsheet…: its diff can only show the new text.
+  const binary = call.meta?.replaces_binary === true;
   let body: React.ReactNode = null;
   if (diff !== undefined) {
-    body = diff ? (
-      <DiffView diff={diff} />
-    ) : (
-      <p className="text-[12.5px] text-text-faint">The file stays as it is.</p>
+    body = (
+      <>
+        {binary && (
+          <p className="text-[12.5px] text-danger">
+            {path} is a binary file (an image, a document…), not text. This replaces all of it with
+            the text below.
+          </p>
+        )}
+        {diff ? (
+          <DiffView diff={diff} />
+        ) : (
+          <p className="text-[12.5px] text-text-faint">The file stays as it is.</p>
+        )}
+      </>
     );
   } else if (call.name === "write_file") {
     body = (
@@ -489,7 +501,9 @@ export function FileToolCard({ call }: { call: ToolCall }) {
         <Icon size={16} className="shrink-0 text-accent" />
         <span className="shrink-0">{title}</span>
         <span className="min-w-0 truncate font-mono text-[12.5px] text-text-muted">{target}</span>
-        {diff !== undefined && (added || removed) ? (
+        {binary ? (
+          <span className="shrink-0 text-[12px] text-danger">replaces a binary file</span>
+        ) : diff !== undefined && (added || removed) ? (
           <span className="shrink-0 font-mono text-[12px]">
             <span className="text-online">+{added}</span>{" "}
             <span className="text-danger">−{removed}</span>

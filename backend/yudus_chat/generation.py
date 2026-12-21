@@ -34,6 +34,7 @@ from .chat_store import (
     now,
     path_to,
 )
+from .checkpoints import Checkpoint
 from .endpoint_store import Endpoint
 from .folder_prompt import folder_prompt
 from .llm.client import UpstreamError, complete
@@ -228,6 +229,15 @@ def user_content(
     return parts
 
 
+def undone_note(files: list[str]) -> str:
+    """What the model is told about a reply whose file changes the user undid."""
+    names = ", ".join(files[:20]) + (f" and {len(files) - 20} more" if len(files) > 20 else "")
+    return (
+        f"[Later, the user undid this reply's changes to files ({names}): they are back as "
+        "they were before it. Read a file again before changing it.]"
+    )
+
+
 def build_messages(
     system_prompt: str | None,
     history: list[Message],
@@ -247,8 +257,14 @@ def build_messages(
             if (m.stats or {}).get("status") == "error":
                 continue
             out.extend(round_messages(m.tool_calls or []))
-            if m.text().strip():
-                out.append({"role": "assistant", "content": m.text()})
+            text = m.text() if m.text().strip() else ""
+            undone = (m.stats or {}).get("undone")
+            if undone:
+                # The model would otherwise go on as if its changes were still there.
+                note = undone_note(undone.get("files") or [])
+                text = f"{text.rstrip()}\n\n{note}" if text else note
+            if text:
+                out.append({"role": "assistant", "content": text})
         elif m.role == "user":
             out.append({"role": "user", "content": user_content(m.content, attachments, vision)})
     return out
@@ -535,6 +551,9 @@ async def run_reply(
                 data_dir=data_dir,
                 folder=folder,
                 work_dir=work_dir,
+                checkpoint=Checkpoint(folder, reply.id, work_dir)
+                if folder is not None and work_dir is not None
+                else None,
                 uploads=[] if folder else [(a.name, a.mime, a.data) for a in files.values()],
             ),
             state=state,

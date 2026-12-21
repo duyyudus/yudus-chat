@@ -56,3 +56,10 @@ export function waitLabel(
   }
   return { label: `Waiting for the model · ${time}`, hint: seconds >= WAIT_HINT_AFTER };
 }
+
+/** Whether a reply changed files in the chat's folder (so it may have something to undo). */
+export function changesFiles(m: Msg): boolean {
+  return m.rounds.some((r) =>
+    r.calls.some((c) => (c.name === "write_file" || c.name === "edit_file") && c.status === "done"),
+  );
+}

@@ -10,6 +10,7 @@ import {
   PencilIcon,
   PlainTextIcon,
   RetryIcon,
+  UndoIcon,
 } from "@/components/icons";
 import { Markdown } from "@/components/Markdown";
 import { attachmentUrl } from "@/lib/api";
@@ -482,6 +483,9 @@ interface AssistantProps {
   sources?: Sources;
   /** The model's context size, when known. */
   contextSize?: number | null;
+  /** The reply changed files that can be put back. */
+  canUndo?: boolean;
+  onUndo?: () => void;
 }
 
 export function AssistantReply({
@@ -493,6 +497,8 @@ export function AssistantReply({
   onRegenerateWith,
   sources,
   contextSize,
+  canUndo,
+  onUndo,
 }: AssistantProps) {
   const streaming = message.status === "streaming";
   const toolRunning = message.rounds.some((r) =>
@@ -505,6 +511,7 @@ export function AssistantReply({
   if (message.usage?.completion_tokens) stats.push(`${message.usage.completion_tokens} tokens`);
   stats.push(...contextNotes(message, contextSize));
   if (message.status === "stopped") stats.push("stopped");
+  if (message.undone) stats.push("file changes undone");
 
   return (
     <article className="flex flex-col gap-3" aria-busy={streaming}>
@@ -560,6 +567,17 @@ export function AssistantReply({
             <RetryIcon size={15} />
           </button>
           <RegenerateWith disabled={!canRegenerateWith} onPick={onRegenerateWith} />
+          {canUndo && (
+            <button
+              type="button"
+              aria-label="Undo file changes"
+              title="Undo file changes"
+              onClick={onUndo}
+              className={iconBtn}
+            >
+              <UndoIcon size={15} />
+            </button>
+          )}
           <BranchNav branch={branch} />
           {stats.length > 0 && <span className="ml-1.5">{stats.join(" · ")}</span>}
           {message.model && (

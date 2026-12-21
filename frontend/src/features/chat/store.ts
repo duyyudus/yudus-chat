@@ -26,6 +26,7 @@ import {
   type ToolCallStatus,
   type ToolSwitches,
   answerToolCall,
+  undoReply,
 } from "@/lib/api";
 import { streamChat, type ChatEvent, type StreamRequest, type Usage } from "@/lib/chatStream";
 import type { PendingFile } from "@/lib/files";
@@ -99,6 +100,8 @@ export interface Msg {
   rounds: Round[];
   /** Files attached to a user message. */
   attachments: Attached[];
+  /** The user undid this reply's file changes. */
+  undone?: boolean;
 }
 
 export interface Draft {
@@ -135,6 +138,8 @@ export interface ChatState {
   stop: () => void;
   /** Run or skip a tool call that waits for approval; `always` allows the tool in this chat. */
   answerTool: (callId: string, approve: boolean, always?: boolean) => Promise<void>;
+  /** Undo a reply's file changes, and those of `replies` (the later ones the user was shown). */
+  undo: (messageId: string, replies: string[]) => Promise<void>;
   /** System prompt, sampling or title; before the chat exists this edits the draft. */
   update: (
     patch: Pick<
@@ -228,6 +233,7 @@ export function fromServer(m: ServerMessage): Msg | null {
   if (s.error) msg.error = s.error;
   if (s.finish_reason) msg.finishReason = s.finish_reason;
   if (s.context_trimmed) msg.contextTrimmed = s.context_trimmed;
+  if (s.undone) msg.undone = true;
   if (s.think_ms != null) msg.thinkMs = s.think_ms;
   if (s.completion_tokens != null || s.tok_per_s != null) {
     msg.usage = {
@@ -821,6 +827,13 @@ const chatState =
             );
           }
         }
+      },
+
+      async undo(messageId, replies) {
+        const chat = get().chat;
+        if (!chat) return;
+        const { undone } = await undoReply(chat.id, messageId, replies);
+        for (const id of undone) patchMsg(chat.id, id, () => ({ undone: true }));
       },
 
       async update(patch) {

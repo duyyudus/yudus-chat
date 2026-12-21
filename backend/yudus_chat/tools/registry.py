@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 
 from ..chat_files import store_images
+from ..checkpoints import Checkpoint
 
 DEFAULT_RESULT_LIMIT = 12_000
 
@@ -53,6 +54,9 @@ class ToolContext:
     # The folder on the computer the chat works in ("Work in folder"), if it has one. Tools
     # that work on files work there; images still go to `folder`.
     work_dir: Path | None = None
+    # Keeps files as they were before this reply changed them, for undo (checkpoints.py).
+    # None when there's nowhere to keep them (temporary chats, tests).
+    checkpoint: Checkpoint | None = None
 
 
 class ArgumentError(ValueError):

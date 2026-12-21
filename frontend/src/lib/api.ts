@@ -228,6 +228,8 @@ export interface MessageStats {
   duration_ms?: number;
   /** Older tool results left out of the request because the conversation didn't fit. */
   context_trimmed?: number;
+  /** The user undid this reply's file changes: when, and which files it had changed. */
+  undone?: { at: string; files: string[] };
 }
 
 export type ToolCallStatus =
@@ -440,6 +442,25 @@ export const answerToolCall = (chatId: string, callId: string, approve: boolean,
     call_id: callId,
     approve,
     always,
+  });
+
+/** What undoing a reply's file changes does: the replies it takes back (oldest first; the
+ * first is the one asked for) and what happens to each file. */
+export interface UndoPlan {
+  replies: { id: string; prompt: string; created_at: string | null }[];
+  files: {
+    path: string;
+    action: "restore" | "delete" | "unchanged";
+    /** Changed after these replies, outside this chat: undo loses that change. */
+    changed_since: boolean;
+  }[];
+}
+
+export const getUndoPlan = (chatId: string, messageId: string) =>
+  apiGet<UndoPlan>(`/chats/${chatId}/messages/${messageId}/undo`);
+export const undoReply = (chatId: string, messageId: string, replies: string[]) =>
+  apiPost<UndoPlan & { undone: string[] }>(`/chats/${chatId}/messages/${messageId}/undo`, {
+    replies,
   });
 
 export const getPythonEnv = () => apiGet<PythonEnv>("/tools/run_python/env");

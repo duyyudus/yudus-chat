@@ -26,6 +26,7 @@ from weakref import WeakValueDictionary
 import pathspec
 
 from ..chat_files import IMAGE_TYPES
+from ..checkpoints import Checkpoint
 from . import edit_match
 from .registry import Tool, ToolContext, ToolResult
 
@@ -590,10 +591,16 @@ def plan_write(folder: Folder, path: Path, content: str) -> Planned:
     return Planned(path, data, text, meta)
 
 
-def write(folder: Folder, path: Path, content: str) -> tuple[str, dict[str, Any]]:
+def write(
+    folder: Folder, path: Path, content: str, keep: Checkpoint | None = None
+) -> tuple[str, dict[str, Any]]:
     planned = plan_write(folder, path, content)
+    if keep is not None:
+        keep.before(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(planned.data)
+    if keep is not None:
+        keep.after(path, planned.data)
     return planned.text, planned.meta
 
 
@@ -609,7 +616,7 @@ def _write_args(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path, s
 async def write_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     folder, path, content = _write_args(args, ctx)
     async with _file_locks.setdefault(_lock_key(path), asyncio.Lock()):
-        text, meta = await asyncio.to_thread(write, folder, path, content)
+        text, meta = await asyncio.to_thread(write, folder, path, content, ctx.checkpoint)
     return ToolResult(text, summary="Created" if meta["created"] else "Replaced", meta=meta)
 
 
@@ -686,10 +693,19 @@ def plan_edit(folder: Folder, path: Path, old: str, new: str, replace_all: bool)
 
 
 def edit(
-    folder: Folder, path: Path, old: str, new: str, replace_all: bool
+    folder: Folder,
+    path: Path,
+    old: str,
+    new: str,
+    replace_all: bool,
+    keep: Checkpoint | None = None,
 ) -> tuple[str, dict[str, Any]]:
     planned = plan_edit(folder, path, old, new, replace_all)
+    if keep is not None:
+        keep.before(path)
     path.write_bytes(planned.data)
+    if keep is not None:
+        keep.after(path, planned.data)
     return planned.text, planned.meta
 
 
@@ -721,7 +737,9 @@ def _edit_args(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path, st
 async def edit_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     folder, path, old, new, replace_all = _edit_args(args, ctx)
     async with _file_locks.setdefault(_lock_key(path), asyncio.Lock()):
-        text, meta = await asyncio.to_thread(edit, folder, path, old, new, replace_all)
+        text, meta = await asyncio.to_thread(
+            edit, folder, path, old, new, replace_all, ctx.checkpoint
+        )
     n = meta["replacements"]
     return ToolResult(text, summary=f"{n} change{'s' if n != 1 else ''}", meta=meta)
 

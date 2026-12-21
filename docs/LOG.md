@@ -4,6 +4,18 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-21: Undo per reply
+
+- Before a reply's `write_file` or `edit_file` first changes a file, the file is copied into the chat's folder (`checkpoints/<reply id>/`). A reply that changed files has an undo button. It shows what undo will do, then puts the files back and deletes the ones the reply made.
+- Undo goes back to here: undoing a reply also undoes later replies that changed the same files, listed in the dialog. A file changed since outside the chat is flagged: undo loses that change.
+- The model is told about undone replies, so it doesn't go on as if its changes were there.
+- A write that would replace a binary file says so on its card ("replaces a binary file", in red), since its diff can only show the new text. Undo puts such a file back byte for byte: tried live with a PNG.
+
+**Surprises**
+- Live, after undoing two replies (an edit each to `inventory.py`, and a new `NOTES.md`), the file had the same hash as before them, CRLF line ends included. Asked without tools whether `add_item` had its docstring, the model said it had been undone.
+
+Not tested: undo on Linux or macOS through the app (the tests pass on Linux); files that are open in another program on Windows while undo puts them back; the light theme.
+
 ## 2026-12-21: Diffs in approvals
 
 - A change by `write_file` or `edit_file` that waits for Run shows its diff in the card, collapsed: +added −removed in the header, and a click opens it (added lines green, removed red, 3 lines of context). Afterwards the card keeps the diff of what was written.

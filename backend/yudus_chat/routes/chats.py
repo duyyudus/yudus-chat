@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from .. import endpoint_store, model_store, settings_store, side, summary
+from .. import checkpoints, endpoint_store, model_store, settings_store, side, summary
 from ..chat_files import TOOL_IMAGES, image_type
 from ..chat_store import Attachment, Chat, Chats, Message, SideOf, new_id, now
 from ..generation import (
@@ -27,6 +27,7 @@ from ..generation import (
 )
 from ..llm.client import UpstreamError
 from ..pdf import MAX_PDF_BYTES, extract_pdf
+from ..tools.files import _file_locks, _lock_key
 from ..work_dir import FolderError, check_folder
 from .endpoints import model_info
 
@@ -629,6 +630,94 @@ async def tool_approval(request: Request, chat_id: str, body: ToolApproval) -> d
         await store.update(chat_id, allow_tools=[*chat.allow_tools, tool])
     gen.approvals.answer(body.call_id, body.approve, body.always)
     return {"ok": True, "tool": tool}
+
+
+# --- undo a reply's file changes (checkpoints.py) ---------------------------------------
+
+
+class UndoIn(BaseModel):
+    # The replies the user was shown, so a list that changed meanwhile isn't undone blindly.
+    replies: list[str]
+
+
+async def _undo_plan(
+    request: Request, chat_id: str, message_id: str
+) -> tuple[Store, Chat, checkpoints.UndoPlan]:
+    store, chat = await _find(request, chat_id)
+    files = _chats(request).files
+    if files is None or chat.temporary:
+        raise HTTPException(404, "This chat keeps no copies of files")
+    if _gens(request).get(chat_id) is not None:
+        raise HTTPException(409, "Wait for the reply to finish, or stop it, first")
+    if await store.message(chat_id, message_id) is None:
+        raise HTTPException(404, "Message not found")
+    plan = await asyncio.to_thread(checkpoints.plan_undo, files.folder(chat_id), message_id)
+    if plan is None:
+        raise HTTPException(
+            404,
+            "There's nothing to undo: this reply kept no copies of the files it changed "
+            "(replies from before undo existed keep none)",
+        )
+    return store, chat, plan
+
+
+async def _undo_json(store: Store, chat_id: str, plan: checkpoints.UndoPlan) -> dict[str, Any]:
+    replies = []
+    for rid in plan.replies:
+        m = await store.message(chat_id, rid)
+        parent = await store.message(chat_id, m.parent_id) if m and m.parent_id else None
+        prompt = " ".join((parent.text() if parent else "").split())
+        replies.append(
+            {
+                "id": rid,
+                "prompt": prompt[:120] + ("…" if len(prompt) > 120 else ""),
+                "created_at": m.created_at if m else None,
+            }
+        )
+    return {"replies": replies, "files": [f.to_json() for f in plan.files]}
+
+
+@router.get("/chats/{chat_id}/messages/{message_id}/undo")
+async def undo_plan(request: Request, chat_id: str, message_id: str) -> dict[str, Any]:
+    """What undoing this reply's file changes would do: the replies it takes back (this one
+    and later ones that changed the same files) and each file's fate."""
+    store, _, plan = await _undo_plan(request, chat_id, message_id)
+    return await _undo_json(store, chat_id, plan)
+
+
+@router.post("/chats/{chat_id}/messages/{message_id}/undo")
+async def undo(request: Request, chat_id: str, message_id: str, body: UndoIn) -> dict[str, Any]:
+    """Put the files back as they were before this reply, undoing later replies too."""
+    store, _, plan = await _undo_plan(request, chat_id, message_id)
+    if body.replies != plan.replies:
+        raise HTTPException(409, "Other replies changed these files meanwhile: look again")
+    failed: list[str] = []
+    for f in plan.files:
+        async with _file_locks.setdefault(_lock_key(f.path), asyncio.Lock()):
+            try:
+                await asyncio.to_thread(checkpoints.undo_file, f)
+            except OSError as exc:
+                failed.append(f"{f.rel}: {exc.strerror or exc}")
+    if failed:
+        # The copies are kept, so undo can be tried again.
+        raise HTTPException(500, "Couldn't put back " + "; ".join(failed))
+    at = now()
+    for rid in plan.replies:
+        m = await store.message(chat_id, rid)
+        if m is None:
+            continue
+        own = await asyncio.to_thread(_files_of, plan, rid)
+        m.stats = {**(m.stats or {}), "undone": {"at": at, "files": own}}
+        await store.save_message(m)
+    await asyncio.to_thread(checkpoints.forget, plan)
+    return {"undone": plan.replies, **await _undo_json(store, chat_id, plan)}
+
+
+def _files_of(plan: checkpoints.UndoPlan, reply_id: str) -> list[str]:
+    """The files one undone reply had changed, as the model knows them."""
+    d = next(d for d in plan.dirs if d.name == reply_id)
+    data = checkpoints.read_manifest(d)
+    return sorted(e["rel"] for e in data["files"].values())
 
 
 @router.get("/chats/{chat_id}/stream", response_model=None)
