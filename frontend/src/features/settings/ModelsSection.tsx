@@ -105,6 +105,7 @@ function ModelRow({ entry, model }: { entry: EndpointModels; model: ModelInfo })
   const [extraText, setExtraText] = useState(
     o.params.extra_body ? JSON.stringify(o.params.extra_body, null, 2) : "",
   );
+  const [instructions, setInstructions] = useState(o.params.instructions ?? "");
 
   const save = async (patch: Partial<ModelOverride>) => {
     setErr(null);
@@ -153,10 +154,20 @@ function ModelRow({ entry, model }: { entry: EndpointModels; model: ModelInfo })
     void save({ params });
   };
 
+  const commitInstructions = () => {
+    const text = instructions.trim();
+    if (text === (o.params.instructions ?? "")) return;
+    const params = { ...o.params };
+    if (text) params.instructions = text;
+    else delete params.instructions;
+    void save({ params });
+  };
+
   const textTools = o.params.text_tool_calls;
   const sampling: Params = { ...o.params };
   delete (sampling as Record<string, unknown>).extra_body;
   delete (sampling as Record<string, unknown>).text_tool_calls;
+  delete (sampling as Record<string, unknown>).instructions;
 
   const facts = [
     model.context_len ? `${formatTokens(model.context_len)} context` : null,
@@ -242,6 +253,7 @@ function ModelRow({ entry, model }: { entry: EndpointModels; model: ModelInfo })
                     ...p,
                     ...(o.params.extra_body ? { extra_body: o.params.extra_body } : {}),
                     ...(textTools !== undefined ? { text_tool_calls: textTools } : {}),
+                    ...(o.params.instructions ? { instructions: o.params.instructions } : {}),
                   },
                 })
               }
@@ -277,6 +289,17 @@ function ModelRow({ entry, model }: { entry: EndpointModels; model: ModelInfo })
               <option value="off">Off for this model</option>
             </select>
           </label>
+          <label className={field}>
+            Extra instructions (added to the system prompt of every chat with this model)
+            <textarea
+              rows={3}
+              value={instructions}
+              onChange={(e) => setInstructions(e.target.value)}
+              onBlur={commitInstructions}
+              placeholder="Only for a habit this model has, e.g. Don't use emojis. Keep answers under ten lines."
+              className="resize-y rounded-lg border border-border bg-bg px-3 py-2 text-[13px] text-text outline-none placeholder:text-text-faint focus:border-text-faint"
+            />
+          </label>
           {model.override && (
             <div className="flex justify-end">
               <button
@@ -285,6 +308,7 @@ function ModelRow({ entry, model }: { entry: EndpointModels; model: ModelInfo })
                 onClick={() => {
                   setCtxText("");
                   setExtraText("");
+                  setInstructions("");
                   void save(emptyOverride());
                 }}
               >

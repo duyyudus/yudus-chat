@@ -4,6 +4,28 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-21: One folder prompt for every model
+
+- The folder prompt is merged from all of opencode's agent prompts, not only the one it gives Muse models: about 1,200 words in seven sections. New in it: a question gets an answer, not a change; a request gets done in full, with the smallest change and nothing unasked (tests, docs); don't invent requirements; fix a mistake when the user points it out, and weigh a challenge on its merits; fit and reuse the code around a change, readable code, check that a library is there; existing tests rather than new ones; nothing destructive with Python or git unless asked; a short final answer that leads with the outcome, with path:line and any assumptions.
+- No prompts per model family. A model's override in Settings can add extra instructions to the system prompt, for a habit that model shows.
+
+**Surprises**
+- Asked whether the code could crash, the model ran eight probes before answering, answered with path:line references, and said no files were changed. Asked to fix one crash, it made a three-line fix in the file's own style and checked it.
+
+Not tested: models other than Muse-Glimmer; whether the longer prompt costs anything with small models.
+
+## 2026-12-21: A prompt for working in a folder
+
+- A chat with a folder gets a longer system prompt in sections (`folder_prompt.py`, about 700 words): the folder, the file tools, checking your work, how to work, reporting. Built from opencode's agent prompts with their MIT notice: the baseline, and `meta.txt`, which opencode gives Muse models (the live model is one). opencode's current prompts are short; most of what it does well is in its tool descriptions, already ported for `edit_file`. Chats without a folder get the same one paragraph as before.
+- `run_python` can import the folder's own modules: it runs with `-I`, which leaves the working folder off `sys.path`, so `from inventory import Inventory` failed. The folder now goes first, as with plain `python`.
+- `list_files` shows the folder itself as `./`. It showed its name (`edittest/`), and the model read `edittest/inventory.py` as a path.
+
+**Surprises**
+- Both bugs showed up only because the new prompt made the model check its work by running it. The model worked around the import itself (`sys.path.insert`), which hid the bug in its report.
+- With the prompt the model read before editing, kept edits small, ran a check of its own after each change, and ended with what changed, that nothing else did, and what it checked.
+
+Not tested: the desktop build; checked in dev in a browser tab against the live model. Whether the prompt helps on harder tasks than adding a method isn't known yet.
+
 ## 2026-12-21: A forgiving edit_file
 
 - `edit_file` finds old_text even when the model copied it loosely: typographic quotes, dashes and spaces, spaces at line ends, indentation off by the same amount on every line, and `read_file`'s line numbers left in. Windows line ends match plain ones. When nothing matches, the error shows the closest lines. How it works is in [BRIEF.md](BRIEF.md#file-tools-toolsfilespy); the code is `tools/edit_match.py`.

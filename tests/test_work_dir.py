@@ -113,6 +113,13 @@ async def test_python_works_in_the_folder(tmp_path: Path) -> None:
     assert not own.exists() and not (work / "uploads").exists()
 
 
+async def test_python_imports_the_folder_modules(tmp_path: Path) -> None:
+    (tmp_path / "inventory.py").write_text("def stock():\n    return 3\n")
+    ctx = ToolContext(http=None, settings={}, work_dir=tmp_path)  # type: ignore[arg-type]
+    r = await rp.run({"code": "from inventory import stock\nstock()"}, ctx)
+    assert r.ok and r.meta["result"] == "3", r.text
+
+
 async def test_python_says_when_the_folder_is_gone(tmp_path: Path) -> None:
     ctx = ToolContext(http=None, settings={}, work_dir=tmp_path / "gone")  # type: ignore[arg-type]
     r = await rp.run({"code": "1"}, ctx)
@@ -153,3 +160,30 @@ def test_run_python_in_the_folder_through_a_reply(
     assert (tmp_path / "hi.txt").read_text() == "hi"
     system = llm.requests[0]["messages"][0]["content"]
     assert f"working in the folder {tmp_path.resolve()}" in system
+
+
+def test_the_folder_prompt_fits_the_tools(tmp_path: Path) -> None:
+    from yudus_chat.tools import files as ft
+
+    both = tool_guidance([rp.TOOL, *ft.TOOLS], work_dir=tmp_path, uploads=tmp_path / "UPLOADS")
+    headings = [line for line in both.splitlines() if line.startswith("# ")]
+    assert headings == [
+        "# Working in a folder",
+        "# Doing the task",
+        "# Using the file tools",
+        "# Writing code",
+        "# Checking your work",
+        "# Being accurate",
+        "# Writing to the user",
+    ]
+    assert "Don't use run_python to read, search or change files" in both
+    assert f"attached to the chat are in the folder {tmp_path / 'UPLOADS'}" in both
+
+    files_only = tool_guidance(ft.TOOLS, work_dir=tmp_path)
+    assert "# Checking your work" not in files_only and "run_python" not in files_only
+
+    python_only = tool_guidance([rp.TOOL], work_dir=tmp_path)
+    assert "# Using the file tools" not in python_only and "# Checking your work" in python_only
+
+    # A chat without a folder keeps the one short paragraph.
+    assert "\n" not in tool_guidance([rp.TOOL, *ft.TOOLS])

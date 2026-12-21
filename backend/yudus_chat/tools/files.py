@@ -258,7 +258,8 @@ def list_text(folder: Folder, start: Path, depth: int | None) -> tuple[str, dict
             key = parts[:limit]
             inside[key] = inside.get(key, 0) + 1
 
-    lines = [f"{folder.rel(start)}/" if start != folder.root else f"{start.name or start}/"]
+    # The top line is a path the model can use: "./" for the folder itself, not its name.
+    lines = [f"{folder.rel(start)}/" if start != folder.root else "./"]
     shown = folded = 0
     for parts, is_dir, size in entries:
         if len(parts) > limit:

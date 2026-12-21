@@ -97,6 +97,9 @@ linecache.cache["<snippet>"] = (len(src), None, src.splitlines(True), "<snippet>
 ns = {"__name__": "__main__", "__builtins__": __builtins__}
 # pandas, seaborn and others plot through matplotlib.
 keep_figures = patch_matplotlib() if re.search(r"plot|seaborn|pylab|\.hist\(", src) else None
+# -I leaves the working folder off sys.path; put it first, as plain `python` does, so the
+# snippet can import the modules in it (a chat's folder is often a project).
+sys.path.insert(0, os.getcwd())
 try:
     tree = ast.parse(src, "<snippet>")
     last = None

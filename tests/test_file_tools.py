@@ -96,7 +96,7 @@ async def test_list_is_a_tree_without_ignored_files(project: Path) -> None:
     tree = r.text.split(":\n", 1)[1].split("\n\n")[0]
     # Sizes depend on the system's line ends.
     assert re.sub(r" \(\d+ B\)", "", tree).splitlines() == [
-        "project/",
+        "./",
         "  .gitignore",
         "  logs/",
         "    .gitignore",

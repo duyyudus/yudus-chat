@@ -73,6 +73,7 @@ backend/yudus_chat/
   work_dir.py         checking a chat's working folder
   side.py, summary.py side questions, "Continue in a new chat"
   llm/                client (streaming), discovery (models), reasoning (<think>)
+  folder_prompt.py    the system prompt for a chat in a folder
   tools/              registry, web_search, fetch_page, run_python, draw, files, mcp_tools
   routes/             the HTTP API
 frontend/src/
@@ -168,7 +169,7 @@ Replies run as background tasks, at most one per chat, not inside the request: c
 
 - `kind: auto` starts from the `owned_by` hint or the last answer, then tries llama.cpp, LM Studio and Ollama. A fixed kind asks only that server; `generic` asks nothing.
 - Embedding, rerank and speech models are hidden, by type or by name.
-- **Overrides** per model: hidden, context length, capabilities, sampling, `extra_body` (can't replace `model`, `messages`, `tools`…) and text tool calls. Sampling layers: app < model < chat.
+- **Overrides** per model: hidden, context length, capabilities, sampling, `extra_body` (can't replace `model`, `messages`, `tools`…), text tool calls and extra instructions (added to the system prompt). Sampling layers: app < model < chat.
 - Unknown tool support counts as on, since most current local models have it. A model marked "no tools" gets none.
 
 ## 6. Writing a reply
@@ -221,17 +222,23 @@ Plain OpenAI function definitions in a registry (`tools/registry.py`). Results a
 ### run_python
 - **Not a sandbox:** it runs with the user's rights, so it is off by default and asks before every run.
 - Its own venv (`<data dir>/python-env`, made on first use), none of the app's environment, a time limit of 30 min (setting, up to a day) and 20,000 characters per output stream. The last expression is printed, as in the REPL. Stop kills the process tree. The limit is only there for code that hangs; after it, the model still gets what was printed.
-- It works in the chat's working folder if it has one; the model is told its path, that the files are the user's, and where the attachments are (the chat's own `uploads/`). Otherwise it works in the chat's own folder, so files stay for later runs and attachments are in `uploads/`. One run at a time per folder. If the working folder is gone, it says so instead of running.
+- It works in the chat's working folder if it has one, which is first on `sys.path`, as with plain `python`, so code can import the folder's own modules (`-I` would leave it off). Otherwise it works in the chat's own folder, so files stay for later runs and attachments are in `uploads/`. One run at a time per folder. If the working folder is gone, it says so instead of running.
 - Images are looked for in the working directory before and after the run; in a picked folder, folders starting with `.` or `_`, `node_modules` and venvs are skipped, and the search stops after 20,000 files. Its home and temp folders are new each time and deleted. In a temporary chat the working folder is too, with the attachments copied in.
 - **Images:** matplotlib figures, and image files the snippet writes or changes in its folder, are kept with the call (`meta.images`, at most 8 of 3 MB) and shown below its card. `plt.show()` is replaced, since there is no window to show; figures never shown are picked up at the end. The model is told their names but doesn't see them.
 - **Packages:** the standard library, plus what the model names in `packages`: installed into the venv before the code runs, under the same approval (the card lists them), and kept for all chats. The venv has no pip when uv made it, so code can't install by itself. Settings installs extras too. It also shows the venv's folder, and Reset deletes the venv and makes it again with just the packages listed there.
 - The packaged app is not a Python, so it needs Python 3 or uv on the computer.
 
+### The prompt for a chat in a folder (`folder_prompt.py`)
+- After the usual paragraph about the tools, a chat with a folder gets a longer prompt in sections with headings (about 1,200 words): working in a folder, doing the task, using the file tools, writing code, checking your work (with `run_python`), being accurate, writing to the user. A section is left out when its tools are; a chat without a folder gets only the paragraph, as before.
+- **One prompt for every model.** A capable model should do well with a well-written general prompt, so there are no prompts per model family. It is merged from all of opencode's agent prompts (MIT, notice in the file): its baseline and its per-model ones (GPT, Claude, Muse, Kimi, Trinity), keeping what holds for any model and fits this app. Where they disagree one rule was picked: the final answer leads with the outcome and is short (about ten lines) but complete; comments follow the code around them. Left out: subagents, skills, opencode's harness tags, commentary channels and its shell.
+- What it asks for, in short: a question gets an answer, not a change; a request gets done in full, with the smallest change, nothing extra (no unasked tests or docs); read before changing; fit the surrounding code and reuse it; check by running code, and report numbers from code; nothing destructive unless asked; base claims on the files; say what changed, what was assumed and what wasn't checked.
+- **Per model:** a model's override in Settings can add **extra instructions** (`params.instructions`, up to 20,000 characters), put at the end of the system prompt of every chat with that model, folder or not. For a habit a model shows, not as a second prompt.
+
 ### File tools (`tools/files.py`)
-- Given to the model only in chats with a working folder (`Tool.needs_folder`); the composer shows them under "Files" there, and Settings has one switch for all five. The system prompt names the folder, says its files are the user's, and says how to use the tools (find your way, read before changing, `edit_file` for parts, `write_file` for whole files).
+- Given to the model only in chats with a working folder (`Tool.needs_folder`); the composer shows them under "Files" there, and Settings has one switch for all five. How the model is told to use them is in the folder prompt above.
 - **Paths** are relative to the folder (absolute ones inside it work too). Each is resolved, links and junctions included, and refused if it ends up outside the folder or in the app's data folder. Nothing inside `.git` is written.
 - **Links** while listing and searching: a linked file is shown only if it leads to a place in the folder, and linked folders (symlinks, and Windows junctions, which Python doesn't count as symlinks) aren't gone into. Without this, a link in the folder could let a search print a file from elsewhere.
-- `list_files`: an indented tree with sizes. Folders are folded ("12 files not shown") at the deepest level that fits 400 entries.
+- `list_files`: an indented tree with sizes, the folder itself as `./` (its name led models to put it in front of paths). Folders are folded ("12 files not shown") at the deepest level that fits 400 entries.
 - `read_file`: numbered lines (number, tab, text), 2,000 lines or 100,000 characters at a time, with the offset to read on; lines over 2,000 characters are cut. Images go to models that see them; binary files and files over 20 MB are refused.
 - `search_files`: text (or a regex) in files, as `path:line: text`, up to 200 matches; or file names by a glob in `.gitignore` syntax; or both. Files over 2 MB and binary ones aren't searched.
 - `write_file` makes or replaces a whole file, folders on the way included. `edit_file` replaces a passage that must be found once (or every match, with `replace_all`), and says where it is when it's found several times. A file with Windows line ends or a BOM keeps them.

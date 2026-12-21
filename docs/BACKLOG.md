@@ -6,9 +6,8 @@ Open work only. Delete an item when it is done; [LOG.md](LOG.md) takes it from t
 
 A chat can be given one folder on the computer, and the model works on the files in it: the "co-work" idea from OpenWork, without its cloud, accounts, teams, marketplace or scheduled tasks. It runs in the app's own tool loop (`agent_loop.py`), not in opencode: why is in [BRIEF.md](BRIEF.md#2-architecture). The models it is meant for have long contexts (around 500k tokens), so a long system prompt is fine when it makes the agent better. Build it in this order; each step is useful alone.
 
-A chat can have a folder, `run_python` works there, and the file tools work on it, with an `edit_file` that forgives loose copies (2026-12-21, see [LOG.md](LOG.md)). What's left:
+A chat can have a folder, `run_python` works there, and the file tools work on it, with an `edit_file` that forgives loose copies and a system prompt built from opencode's (2026-12-21, see [LOG.md](LOG.md)). What's left:
 
-3. **opencode's agent prompt.** Take its system prompt for coding work as a starting point, with its MIT notice, and tune it for local models. Its tool descriptions are in place for `edit_file` only.
 4. **Diffs in approvals and cards.** A write waiting for Run shows the diff; the card shows it afterwards, collapsed.
 5. **Undo per reply.** Before a tool first changes or deletes a file in a reply, the file as it was is copied under the chat's folder. "Undo this reply's changes" puts them back and deletes files the reply made, after showing which. Warn if a file changed since then outside the app.
 6. **Folder context in the prompt.** At the start of a chat with a folder, the system prompt gets the folder's path, a short file tree and any `AGENTS.md`, `CLAUDE.md` or `README` at its top, cut to a set size. This saves several exploring calls.

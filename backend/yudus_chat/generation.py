@@ -35,6 +35,7 @@ from .chat_store import (
     path_to,
 )
 from .endpoint_store import Endpoint
+from .folder_prompt import folder_prompt
 from .llm.client import UpstreamError, complete
 from .tools.registry import Tool, ToolContext
 
@@ -125,23 +126,6 @@ PYTHON_FILES = (
     "was slow to get, and read it again instead of fetching it twice."
 )
 
-WORK_DIR_GUIDANCE = (
-    "You are working in the folder {path} on the user's computer, which the user chose for "
-    "this chat. It holds the user's own files: read them freely, but change, move or delete "
-    "them only when the user's request calls for it, and keep what you write in that folder "
-    "unless asked otherwise."
-)
-
-FILES_GUIDANCE = (
-    "To work on its files, use the file tools; paths are relative to the folder. Find your way "
-    "with list_files and search_files, and read_file before you change a file. Change part of "
-    "a file with edit_file, giving old_text copied exactly from the file; use write_file for "
-    "new files or to replace a whole file. Don't guess at a file's contents: read it. After "
-    "changing files, say briefly which ones and what changed."
-)
-
-PYTHON_IN_FOLDER = "run_python starts in that folder too, so relative paths are inside it."
-
 FILE_TOOLS = {"list_files", "read_file", "search_files", "write_file", "edit_file"}
 
 
@@ -152,7 +136,8 @@ def tool_guidance(
     uploads: Path | None = None,
 ) -> str:
     """What the system prompt says about the tools. `work_dir` is the chat's folder on the
-    computer, if it has one; `uploads` is where its attachments are then."""
+    computer, if it has one; `uploads` is where its attachments are then. A chat in a folder
+    gets the longer prompt in folder_prompt.py after the usual paragraph."""
     names = {t.name for t in tools}
     parts = [f"Today's date is {date.today().isoformat()}."]
     if names & {"web_search", "fetch_page"}:
@@ -160,22 +145,18 @@ def tool_guidance(
     if "draw" in names:
         parts.append(DRAW_GUIDANCE)
     # The folder is only mentioned when the model has a way to reach it.
-    in_folder = work_dir is not None and bool(names & (FILE_TOOLS | {"run_python"}))
-    if in_folder:
-        parts.append(WORK_DIR_GUIDANCE.format(path=work_dir))
-        if names & FILE_TOOLS:
-            parts.append(FILES_GUIDANCE)
-    if "run_python" in names:
+    files, python = bool(names & FILE_TOOLS), "run_python" in names
+    in_folder = work_dir is not None and (files or python)
+    if python:
         parts.append(PYTHON_GUIDANCE)
-        if in_folder:
-            parts.append(PYTHON_IN_FOLDER)
-            if uploads is not None:
-                parts.append(f"Files attached to the chat are in the folder {uploads}.")
-        else:
+        if not in_folder:
             parts.append(PYTHON_UPLOADS)
             if keeps_files:
                 parts.append(PYTHON_FILES)
-    return " ".join(parts)
+    text = " ".join(parts)
+    if in_folder and work_dir is not None:
+        text += "\n\n" + folder_prompt(work_dir, files, python, uploads)
+    return text
 
 
 def next_citation(history: list[Message]) -> int:
@@ -294,6 +275,10 @@ def build_body(
     override = (info.get("override") or {}).get("params") or {}
     system = chat.system_prompt if chat.system_prompt is not None else settings["system_prompt"]
     guidance = tool_guidance(tools, keeps_files, work_dir, uploads) if tools else ""
+    # What the user wrote in this model's override goes last, so it can correct the rest.
+    instructions = override.get("instructions")
+    if isinstance(instructions, str) and instructions.strip():
+        guidance = "\n\n".join(p for p in (guidance, instructions.strip()) if p)
     body: dict[str, Any] = {
         "model": model,
         "messages": build_messages(

@@ -310,6 +310,30 @@ def test_build_body_layers_params_and_extra_body() -> None:
     assert "think" not in body
 
 
+def test_model_instructions_end_the_system_prompt(client: TestClient) -> None:
+    chat = Chat(id="c", title="", created_at=now(), updated_at=now())
+    settings = {"system_prompt": "Be kind.", "params": {}}
+    info = {"override": {"params": {"instructions": "No emojis."}}}
+    body = build_body(chat, settings, "m", [], model_info=info)
+    assert body["messages"][0] == {"role": "system", "content": "Be kind.\n\nNo emojis."}
+    assert "instructions" not in body
+
+    ep = client.post("/api/endpoints", json={"name": "L", "base_url": LLM}).json()
+    r = client.put(f"/api/models/{ep['id']}/m", json={"params": {"instructions": "  Short.  "}})
+    assert r.json()["override"]["params"] == {"instructions": "Short."}
+    r = client.put(f"/api/models/{ep['id']}/m", json={"params": {"instructions": "  "}})
+    assert r.json()["override"] is None
+    assert (
+        client.put(f"/api/models/{ep['id']}/m", json={"params": {"instructions": 3}}).status_code
+        == 422
+    )
+    long = "x" * 20_001
+    assert (
+        client.put(f"/api/models/{ep['id']}/m", json={"params": {"instructions": long}}).status_code
+        == 422
+    )
+
+
 def test_user_content_inlines_files_and_images() -> None:
     img = Attachment("i1", "c", "a.png", "image/png", len(PNG), PNG, now())
     txt = Attachment("t1", "c", "x.py", "text/plain", 5, b"x = 1", now())

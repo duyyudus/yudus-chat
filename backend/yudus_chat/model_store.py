@@ -24,7 +24,8 @@ class Override:
     hidden: bool | None = None
     context_len: int | None = None
     caps: dict[str, bool] = field(default_factory=dict)
-    # Sampling keys, `extra_body` (merged into the request), `text_tool_calls`.
+    # Sampling keys, `extra_body` (merged into the request), `text_tool_calls`, and
+    # `instructions` (added to the system prompt).
     params: dict[str, Any] = field(default_factory=dict)
 
     def empty(self) -> bool:

@@ -217,6 +217,9 @@ async def list_models(
     return list(await asyncio.gather(*(one(ep) for ep in endpoints)))
 
 
+MAX_INSTRUCTIONS = 20_000
+
+
 class CapsIn(BaseModel):
     tools: bool | None = None
     vision: bool | None = None
@@ -230,7 +233,8 @@ class OverrideIn(BaseModel):
     context_len: int | None = Field(default=None, ge=256, le=100_000_000)
     caps: CapsIn | None = None
     # Sampling keys as in chat params, plus `extra_body` (object merged into the request)
-    # and `text_tool_calls` (read `<tool_call>` text for this model).
+    # `text_tool_calls` (read `<tool_call>` text for this model) and `instructions` (text
+    # added to the system prompt of every chat with this model).
     params: dict[str, Any] | None = None
 
 
@@ -246,6 +250,13 @@ async def put_model_override(
         and not isinstance(params["extra_body"], dict)
     ):
         raise HTTPException(422, "extra_body must be a JSON object")
+    instructions = params.get("instructions")
+    if instructions is not None and not isinstance(instructions, str):
+        raise HTTPException(422, "instructions must be text")
+    if isinstance(instructions, str):
+        if len(instructions) > MAX_INSTRUCTIONS:
+            raise HTTPException(422, f"instructions can be at most {MAX_INSTRUCTIONS} characters")
+        params["instructions"] = instructions.strip() or None
     o = model_store.Override(
         endpoint_id=endpoint_id,
         model_id=model_id,

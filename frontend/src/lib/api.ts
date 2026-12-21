@@ -103,7 +103,12 @@ export interface ModelOverride {
   hidden: boolean | null;
   context_len: number | null;
   caps: Partial<Record<keyof ModelCaps, boolean>>;
-  params: Params & { extra_body?: Record<string, unknown>; text_tool_calls?: boolean };
+  params: Params & {
+    extra_body?: Record<string, unknown>;
+    text_tool_calls?: boolean;
+    /** Added to the system prompt of every chat with this model. */
+    instructions?: string;
+  };
 }
 
 /** A model as the app uses it: detected values with the override on top. */
