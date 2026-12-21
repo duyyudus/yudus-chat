@@ -4,6 +4,18 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-21: File tools
+
+- In chats with a folder the model gets `list_files`, `read_file`, `search_files`, `write_file` and `edit_file` (`tools/files.py`). Reading runs by itself; writing asks. They show under "Files" in the composer's Tools menu, and as one switch in Settings. How they behave is in [BRIEF.md](BRIEF.md#file-tools-toolsfilespy).
+- `.gitignore` files are read with `pathspec`, a new dependency (small, pure Python): shelling out to git would miss folders that aren't repositories, and computers without git.
+- Listing and searching follow no link out of the folder. The first version skipped only symlinked folders, so a Windows junction, or a symlinked file on any system, let `search_files` print lines of a file outside the folder (`read_file` refused it). Found by checking how the tools behave on each OS.
+- Registry: tools can opt out of the reuse of identical calls (a read after an edit must see the edit) and of the app-wide result limit, and boolean arguments given as text are read as booleans (`"false"` was true before).
+
+**Surprises**
+- The live model (Muse-Glimmer 30B on llama.cpp) used the tools as meant on the first try: listed, searched, read three files, made two edits in one round, then read both files again to check them.
+
+Not tested: the desktop build; checked in dev in a browser tab against the live model, with `run_python` off so it had to use the file tools. The backend tests also ran on Linux (WSL Ubuntu), where the symlink tests run; on Windows they are skipped without Developer Mode.
+
 ## 2026-12-21: Work in a folder
 
 - A saved chat can be given a folder on the computer (`chats.work_dir`, a migration): "Work in folder" in the header of a new chat, or the chat settings at any time. The desktop window has a folder dialog; a browser tab takes a pasted path, which the backend checks (`POST /folders/check`) before the chat exists.

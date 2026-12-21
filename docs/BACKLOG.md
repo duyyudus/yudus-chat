@@ -6,9 +6,8 @@ Open work only. Delete an item when it is done; [LOG.md](LOG.md) takes it from t
 
 A chat can be given one folder on the computer, and the model works on the files in it: the "co-work" idea from OpenWork, without its cloud, accounts, teams, marketplace or scheduled tasks. It runs in the app's own tool loop (`agent_loop.py`), not in opencode: why is in [BRIEF.md](BRIEF.md#2-architecture). The models it is meant for have long contexts (around 500k tokens), so a long system prompt is fine when it makes the agent better. Build it in this order; each step is useful alone.
 
-A chat can have a folder already, and `run_python` works there (2026-12-21, see [LOG.md](LOG.md)). What's left:
+A chat can have a folder, `run_python` works there, and the file tools work on it (2026-12-21, see [LOG.md](LOG.md)). What's left:
 
-2. **File tools**, on whenever the chat has a folder: `list_files` (tree, with `.gitignore` respected), `read_file` (line ranges, numbered lines), `search_files` (text or regex, and glob for names), `write_file` and `edit_file` (replace an exact passage). Every path is resolved, links included, and refused if it leads outside the folder. Reading runs by itself; writing asks, with "Always allow in this chat" as for other tools.
 3. **An edit tool that forgives.** Local models copy text loosely. Port opencode's approach: try an exact match, then matches that forgive whitespace, indentation and line endings, and fail with a clear message (and the closest passage) when the match is missing or not unique. Copy opencode's tool descriptions and agent system prompt as a starting point, with its MIT notice, and tune them for local models.
 4. **Diffs in approvals and cards.** A write waiting for Run shows the diff; the card shows it afterwards, collapsed.
 5. **Undo per reply.** Before a tool first changes or deletes a file in a reply, the file as it was is copied under the chat's folder. "Undo this reply's changes" puts them back and deletes files the reply made, after showing which. Warn if a file changed since then outside the app.
@@ -25,8 +24,8 @@ A chat can have a folder already, and `run_python` works there (2026-12-21, see 
 ### To decide before building
 
 - What happens to a branch's changes when the user switches to another version of a reply: nothing (the files are as they are), or offer undo?
-- Files the model must not touch even inside the folder (`.git`, `.env`, keys): refuse them, or ask every time?
-- A folder that contains the app's data folder (the home folder, say) is allowed now. The file tools should still refuse paths inside the data folder.
+- Files the model must not touch inside the folder beyond `.git` (written by nothing now): `.env`, keys. Refuse them, or ask every time even when the chat allows writing?
+- Should `edit_file` refuse a file the model hasn't read in this reply, or that changed since it read it (opencode does both)?
 
 ## To verify
 

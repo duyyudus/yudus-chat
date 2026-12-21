@@ -2,9 +2,12 @@ import { useEffect, useState } from "react";
 import {
   ChevronDownIcon,
   CodeIcon,
+  FolderIcon,
   GlobeIcon,
   PageIcon,
+  PencilIcon,
   PlugIcon,
+  SearchIcon,
   WrenchIcon,
 } from "@/components/icons";
 import { Markdown } from "@/components/Markdown";
@@ -193,13 +196,22 @@ const pre =
 const smallLabel = "mb-1 text-[11.5px] tracking-wide text-text-faint uppercase";
 
 /** Run / Skip buttons for a call that waits for the user. */
-function ApprovalBar({ call, what }: { call: ToolCall; what: string }) {
+function ApprovalBar({
+  call,
+  what,
+  question,
+}: {
+  call: ToolCall;
+  what: string;
+  /** Asked instead of "Run {what}?". */
+  question?: string;
+}) {
   const answer = useThisChat((s) => s.answerTool);
   if (call.status !== "needs_approval") return null;
   const btn = "h-8 rounded-lg px-3 text-[13px]";
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-surface-2 px-3.5 py-2.5">
-      <span className="mr-auto text-[12.5px] text-text-muted">Run {what}?</span>
+      <span className="mr-auto text-[12.5px] text-text-muted">{question ?? `Run ${what}?`}</span>
       <button
         type="button"
         onClick={() => void answer(call.id, false)}
@@ -368,10 +380,91 @@ export function GenericToolCard({ call }: { call: ToolCall }) {
   );
 }
 
+const FILE_TOOLS: Record<string, { label: string; kind: string; Icon: typeof WrenchIcon }> = {
+  list_files: { label: "Listed", kind: "listing", Icon: FolderIcon },
+  read_file: { label: "Read", kind: "file read", Icon: PageIcon },
+  search_files: { label: "Searched", kind: "file search", Icon: SearchIcon },
+  write_file: { label: "Wrote", kind: "file write", Icon: PencilIcon },
+  edit_file: { label: "Edited", kind: "file edit", Icon: PencilIcon },
+};
+
+/** A file tool: what it worked on in the header; what it wrote, or what it found, inside. */
+export function FileToolCard({ call }: { call: ToolCall }) {
+  const waiting = call.status === "needs_approval";
+  const [opened, setOpen] = useState<boolean | null>(null);
+  const open = opened ?? waiting;
+  const { label, Icon } = FILE_TOOLS[call.name]!;
+  const path = arg(call, "path") || ".";
+  const query = arg(call, "query");
+  const glob = arg(call, "glob");
+  const target =
+    call.name === "search_files"
+      ? [query && `“${query}”`, glob, path !== "." && `in ${path}`].filter(Boolean).join(" ")
+      : path;
+  const preview = call.meta?.preview as string | undefined;
+  let body: React.ReactNode = null;
+  if (call.name === "write_file") {
+    body = (
+      <div>
+        <div className={smallLabel}>Content</div>
+        <pre className={pre}>{arg(call, "content")}</pre>
+      </div>
+    );
+  } else if (call.name === "edit_file") {
+    body = (
+      <>
+        <div>
+          <div className={smallLabel}>
+            Replace{arg(call, "replace_all") === "true" ? " every match of" : ""}
+          </div>
+          <pre className={pre}>{arg(call, "old_text")}</pre>
+        </div>
+        <div>
+          <div className={smallLabel}>With</div>
+          <pre className={pre}>{arg(call, "new_text")}</pre>
+        </div>
+      </>
+    );
+  } else if (preview) {
+    body = <pre className={pre}>{preview}</pre>;
+  }
+  const question =
+    call.name === "write_file"
+      ? `Write ${path}?`
+      : call.name === "edit_file"
+        ? `Make this change to ${path}?`
+        : undefined;
+  return (
+    <div className={`${card} ${waiting ? "border-accent/60" : ""}`}>
+      <button
+        type="button"
+        onClick={() => body && setOpen(!open)}
+        aria-expanded={body ? open : undefined}
+        className={`${row} ${body ? "hover:bg-surface/40" : "cursor-default"}`}
+      >
+        <Icon size={16} className="shrink-0 text-accent" />
+        <span className="shrink-0">{waiting ? `Wants to ${call.name.split("_")[0]}` : label}</span>
+        <span className="min-w-0 truncate font-mono text-[12.5px] text-text-muted">{target}</span>
+        <Status call={call} />
+        {body && (
+          <ChevronDownIcon
+            size={12}
+            strokeWidth={2.4}
+            className={`shrink-0 text-text-muted ${open ? "rotate-180" : ""}`}
+          />
+        )}
+      </button>
+      {open && body && <div className="flex flex-col gap-2.5 px-3.5 pb-3">{body}</div>}
+      <ApprovalBar call={call} what={call.name} question={question} />
+    </div>
+  );
+}
+
 function Card({ call }: { call: ToolCall }) {
   if (call.name === "web_search") return <WebSearchCard call={call} />;
   if (call.name === "fetch_page") return <FetchPageCard call={call} />;
   if (call.name === "run_python") return <PythonCard call={call} />;
+  if (call.name in FILE_TOOLS) return <FileToolCard call={call} />;
   return <GenericToolCard call={call} />;
 }
 
@@ -392,6 +485,7 @@ function kindOf(call: ToolCall): string {
   if (call.name === "fetch_page") return "page read";
   if (call.name === "run_python") return "Python run";
   if (call.name === "draw") return "drawing";
+  if (call.name in FILE_TOOLS) return FILE_TOOLS[call.name]!.kind;
   const split = call.name.indexOf("__");
   return split > 0 ? call.name.slice(split + 2) : call.name;
 }

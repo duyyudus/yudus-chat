@@ -13,10 +13,10 @@ A minimal UI for local LLMs served over OpenAI-compatible APIs (llama.cpp, LM St
 - Local chat history: search, rename, pin, branches, temporary chats, deletion that really deletes.
 - System prompt and sampling per app, model and chat; image, PDF and text-file attachments.
 - A desktop window or a browser tab, from the same code.
-- Work in a folder: a saved chat can be given one folder on the computer, where `run_python` works (§7).
+- Work in a folder: a saved chat can be given one folder on the computer. File tools list, read, search, write and edit files only inside it, and `run_python` works there (§7).
 
 **Planned** (designed in [BACKLOG.md](BACKLOG.md#next-work-in-a-folder), not built yet)
-- File tools for the chat's folder that read, search and change files only inside it, with approvals, diffs and undo per reply.
+- Diffs in approvals and undo per reply for the file tools.
 - A preview pane beside the chat that shows HTML and other files from that folder.
 
 **Non-goals** (these keep it small)
@@ -73,7 +73,7 @@ backend/yudus_chat/
   work_dir.py         checking a chat's working folder
   side.py, summary.py side questions, "Continue in a new chat"
   llm/                client (streaming), discovery (models), reasoning (<think>)
-  tools/              registry, web_search, fetch_page, run_python, mcp_tools
+  tools/              registry, web_search, fetch_page, run_python, draw, files, mcp_tools
   routes/             the HTTP API
 frontend/src/
   app/                shell, shortcuts, appearance
@@ -178,7 +178,7 @@ Replies run as background tasks, at most one per chat, not inside the request: c
 3. **Tools:** a round's calls run in parallel, then the loop goes on. After **max tool rounds** (default 8) the model gets `tool_choice: "none"` and must answer.
 4. **Title:** the first message is a provisional title; after the first reply the model writes a 2–6 word one, unless the chat was renamed, is temporary, or the setting is off.
 
-**Loose arguments.** Local models are careless, so broken JSON is repaired, aliases are mapped (`q` → `query`) and types coerced. An identical call within a reply reuses the first result. Any failure goes back to the model as the tool's result and never ends the reply. Calls written as `<tool_call>{json}</tool_call>` text are read only if turned on (app-wide or per model).
+**Loose arguments.** Local models are careless, so broken JSON is repaired, aliases are mapped (`q` → `query`) and types coerced. `"true"` / `"false"` become booleans. An identical call within a reply reuses the first result, except for the file tools, whose results change as files do. Any failure goes back to the model as the tool's result and never ends the reply. Calls written as `<tool_call>{json}</tool_call>` text are read only if turned on (app-wide or per model).
 
 **Optional fields.** If the server answers 400 / 422 before streaming, the request is sent again without the think and progress fields.
 
@@ -199,9 +199,9 @@ Select text, then "Ask side question": a movable popup with a chat of its own. I
 
 ## 7. Tools
 
-Plain OpenAI function definitions in a registry (`tools/registry.py`). Results are cut at 12,000 characters (setting). Tools are switched app-wide in Settings and per chat in the composer.
+Plain OpenAI function definitions in a registry (`tools/registry.py`). Results are cut at 12,000 characters (setting), except the file tools', which keep to limits of their own. Tools are switched app-wide in Settings and per chat in the composer.
 
-**Approval.** A tool that asks pauses its call (`needs_approval`) until Run or Skip; other calls keep going, and its time limit starts after the answer. "Always allow in this chat" is stored per chat and can be revoked in the chat's settings. Search and page reading run by themselves; `run_python` and MCP tools ask by default.
+**Approval.** A tool that asks pauses its call (`needs_approval`) until Run or Skip; other calls keep going, and its time limit starts after the answer. "Always allow in this chat" is stored per chat and can be revoked in the chat's settings. Search, page reading and reading files run by themselves; `run_python`, writing files and MCP tools ask by default.
 
 ### web_search
 - Each engine is asked separately, in two tiers of 7 s: `duckduckgo_lite, yahoo, bing`, then `duckduckgo, mojeek, startpage` if there are too few results, with Yahoo asked again if it was empty. Merged without duplicates, cached 10 minutes.
@@ -226,6 +226,17 @@ Plain OpenAI function definitions in a registry (`tools/registry.py`). Results a
 - **Images:** matplotlib figures, and image files the snippet writes or changes in its folder, are kept with the call (`meta.images`, at most 8 of 3 MB) and shown below its card. `plt.show()` is replaced, since there is no window to show; figures never shown are picked up at the end. The model is told their names but doesn't see them.
 - **Packages:** the standard library, plus what the model names in `packages`: installed into the venv before the code runs, under the same approval (the card lists them), and kept for all chats. The venv has no pip when uv made it, so code can't install by itself. Settings installs extras too. It also shows the venv's folder, and Reset deletes the venv and makes it again with just the packages listed there.
 - The packaged app is not a Python, so it needs Python 3 or uv on the computer.
+
+### File tools (`tools/files.py`)
+- Given to the model only in chats with a working folder (`Tool.needs_folder`); the composer shows them under "Files" there, and Settings has one switch for all five. The system prompt names the folder, says its files are the user's, and says how to use the tools (find your way, read before changing, `edit_file` for parts, `write_file` for whole files).
+- **Paths** are relative to the folder (absolute ones inside it work too). Each is resolved, links and junctions included, and refused if it ends up outside the folder or in the app's data folder. Nothing inside `.git` is written.
+- **Links** while listing and searching: a linked file is shown only if it leads to a place in the folder, and linked folders (symlinks, and Windows junctions, which Python doesn't count as symlinks) aren't gone into. Without this, a link in the folder could let a search print a file from elsewhere.
+- `list_files`: an indented tree with sizes. Folders are folded ("12 files not shown") at the deepest level that fits 400 entries.
+- `read_file`: numbered lines (number, tab, text), 2,000 lines or 100,000 characters at a time, with the offset to read on; lines over 2,000 characters are cut. Images go to models that see them; binary files and files over 20 MB are refused.
+- `search_files`: text (or a regex) in files, as `path:line: text`, up to 200 matches; or file names by a glob in `.gitignore` syntax; or both. Files over 2 MB and binary ones aren't searched.
+- `write_file` makes or replaces a whole file, folders on the way included. `edit_file` replaces an exact passage that must be found once (or every match, with `replace_all`), and says where it is when it's found several times. A file with Windows line ends or a BOM keeps them.
+- Listing and searching skip what `.gitignore` files exclude (each folder's own, deepest first) and `.git`, `node_modules`, venvs and caches, unless asked for that folder by path; they stop after 50,000 files. Changes to one file wait for each other, since a round's calls run in parallel.
+- Cards show the path, and the content or the passage and its replacement while a change waits for Run; listings and searches keep a preview of what the model got.
 
 ### MCP
 - stdio and streamable HTTP servers, each connected once and kept running. Config can be pasted as `{"mcpServers": {…}}`. One switch for all (off by default), one per server.

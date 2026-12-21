@@ -1,0 +1,781 @@
+"""File tools for a chat's working folder (work_dir.py): list, read, search, write and edit.
+
+They are given to the model only in chats that have a folder. Every path is resolved, links
+included, and refused if it ends up outside the folder or in the app's data folder. Reading
+runs by itself; writing asks first (Settings can change that). A round's calls run in
+parallel, so changes to one file wait for each other.
+
+Listing and searching skip what `.gitignore` files in the folder exclude, plus `.git`,
+`node_modules`, venvs and caches, unless the model asks for one of those folders itself.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import os
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from weakref import WeakValueDictionary
+
+import pathspec
+
+from ..chat_files import IMAGE_TYPES
+from .registry import Tool, ToolContext, ToolResult
+
+GROUP = "Files"
+
+# Folders not looked into unless asked for by path: version control, packages, caches.
+SKIP_DIRS = {
+    ".git",
+    ".hg",
+    ".svn",
+    "node_modules",
+    "bower_components",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tox",
+    ".next",
+    ".nuxt",
+    ".gradle",
+    ".idea",
+    ".vs",
+}
+MAX_WALK = 50_000  # files looked at by one listing or search
+MAX_LIST = 400  # entries in a listing before folders are folded
+READ_LINES = 2000
+READ_CHARS = 100_000
+LINE_CHARS = 2000
+MAX_READ_BYTES = 20 * 1024 * 1024
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_MATCHES = 200
+MATCH_CHARS = 300
+MAX_SEARCH_BYTES = 2 * 1024 * 1024
+MAX_NAMES = 500
+PREVIEW_CHARS = 8000  # of a listing or search, kept for the tool card
+
+# One change at a time per file (keys are resolved paths, lowercased where case doesn't count).
+_file_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+
+class FileToolError(ValueError):
+    """Goes back to the model as the tool's result."""
+
+
+# --- paths -----------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class Folder:
+    root: Path
+    data_dir: Path | None
+
+    @classmethod
+    def of(cls, ctx: ToolContext) -> Folder:
+        if ctx.work_dir is None:
+            raise FileToolError("This chat has no folder to work in.")
+        root = Path(os.path.realpath(ctx.work_dir))
+        if not root.is_dir():
+            raise FileToolError(
+                f"The chat's folder {ctx.work_dir} isn't there anymore. Tell the user: they can "
+                "pick it again in the chat's settings."
+            )
+        data = Path(os.path.realpath(ctx.data_dir)) if ctx.data_dir else None
+        return cls(root, data)
+
+    def resolve(self, raw: Any) -> Path:
+        """A path the model gave (relative to the folder, or absolute) as a real path in it."""
+        text = str(raw or ".").strip().strip('"').strip("'").strip() or "."
+        p = Path(text).expanduser()
+        real = Path(os.path.realpath(p if p.is_absolute() else self.root / p))
+        if not self.inside(real):
+            raise FileToolError(
+                f"{text} is outside the chat's folder. Only files in {self.root} can be used; "
+                "give paths relative to it."
+            )
+        if self.off_limits(real):
+            raise FileToolError(f"{text} is in the app's own data folder, which is off limits.")
+        return real
+
+    def inside(self, real: Path) -> bool:
+        return real == self.root or self.root in real.parents
+
+    def off_limits(self, real: Path) -> bool:
+        return bool(self.data_dir) and (real == self.data_dir or self.data_dir in real.parents)
+
+    def reachable(self, path: Path) -> bool:
+        """Whether a path found in the folder really leads to a place in it (links resolved)."""
+        real = Path(os.path.realpath(path))
+        return self.inside(real) and not self.off_limits(real)
+
+    def rel(self, path: Path) -> str:
+        """How the model sees a path: relative to the folder, with forward slashes."""
+        if path == self.root:
+            return "."
+        return path.relative_to(self.root).as_posix()
+
+
+def _lock_key(path: Path) -> str:
+    return os.path.normcase(str(path))
+
+
+# --- walking ---------------------------------------------------------------------------
+
+
+def _ignore_spec(folder: Path) -> pathspec.GitIgnoreSpec | None:
+    try:
+        text = (folder / ".gitignore").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    lines = text.splitlines()
+    return pathspec.GitIgnoreSpec.from_lines(lines) if any(ln.strip() for ln in lines) else None
+
+
+class Walk:
+    """Files and folders under `start`, skipping what's ignored. Stops after MAX_WALK files."""
+
+    def __init__(self, folder: Folder, start: Path) -> None:
+        self.folder = folder
+        self.start = start
+        self.truncated = False
+        self._seen = 0
+        # .gitignore files above `start` (up to the chat's folder) count too.
+        self._specs: list[tuple[Path, pathspec.GitIgnoreSpec]] = []
+        node = start
+        above: list[Path] = []
+        while node != folder.root and folder.root in node.parents:
+            node = node.parent
+            above.append(node)
+        for d in reversed(above):
+            spec = _ignore_spec(d)
+            if spec:
+                self._specs.append((d, spec))
+
+    @staticmethod
+    def _is_link(e: os.DirEntry[str]) -> bool:
+        # Python doesn't count a Windows junction as a symlink.
+        return e.is_symlink() or bool(getattr(e, "is_junction", lambda: False)())
+
+    def _ignored(self, path: Path, is_dir: bool, specs: list[tuple[Path, Any]]) -> bool:
+        # The deepest .gitignore that says something decides.
+        for base, spec in reversed(specs):
+            rel = path.relative_to(base).as_posix() + ("/" if is_dir else "")
+            include = spec.check_file(rel).include
+            if include is not None:
+                return include
+        return False
+
+    def __iter__(self) -> Iterator[tuple[Path, bool]]:
+        """(path, is_dir) pairs, depth first: a folder, then what's in it, sorted by name."""
+        self._seen = 0
+        yield from self._dir(self.start, self._specs)
+
+    def _dir(self, d: Path, specs: list[tuple[Path, Any]]) -> Iterator[tuple[Path, bool]]:
+        spec = _ignore_spec(d)
+        if spec:
+            specs = [*specs, (d, spec)]
+        try:
+            entries = sorted(os.scandir(d), key=lambda e: e.name.lower())
+        except OSError:
+            return
+        for e in entries:
+            if self.truncated:
+                return
+            path = Path(e.path)
+            try:
+                is_dir = e.is_dir()
+            except OSError:
+                continue
+            if is_dir and e.name in SKIP_DIRS:
+                continue
+            # A link can lead out of the folder: only a linked file that stays inside is shown,
+            # and a linked folder isn't gone into (what it leads to is listed where it is).
+            if self._is_link(e) and (is_dir or not self.folder.reachable(path)):
+                continue
+            if self._ignored(path, is_dir, specs):
+                continue
+            if not is_dir:
+                self._seen += 1
+                if self._seen > MAX_WALK:
+                    self.truncated = True
+                    return
+            yield path, is_dir
+            if is_dir:
+                yield from self._dir(path, specs)
+
+
+# --- list_files ------------------------------------------------------------------------
+
+
+def _count(n: int, one: str, many: str | None = None) -> str:
+    return f"{n} {one if n == 1 else many or one + 's'}"
+
+
+def _preview(text: str) -> str:
+    return text if len(text) <= PREVIEW_CHARS else text[:PREVIEW_CHARS] + "\n…"
+
+
+def _size(n: int) -> str:
+    for unit in ("B", "KB", "MB"):
+        if n < 1024 or unit == "MB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024  # type: ignore[assignment]
+    return f"{n:.1f} GB"
+
+
+def list_text(folder: Folder, start: Path, depth: int | None) -> tuple[str, dict[str, Any]]:
+    if not start.is_dir():
+        raise FileToolError(f"{folder.rel(start)} is a file: read it with read_file.")
+    walk = Walk(folder, start)
+    entries: list[tuple[tuple[str, ...], bool, int]] = []  # parts relative to start, dir, size
+    for path, is_dir in walk:
+        parts = path.relative_to(start).parts
+        size = 0
+        if not is_dir:
+            with contextlib.suppress(OSError):
+                size = path.stat().st_size
+        entries.append((parts, is_dir, size))
+    files = sum(1 for _, d, _ in entries if not d)
+    dirs = len(entries) - files
+
+    # The deepest level that fits, so a big folder shows its shape instead of a cut-off list.
+    deepest = max((len(p) for p, _, _ in entries), default=0)
+    limit = deepest if depth is None else max(1, min(depth, deepest or 1))
+    while limit > 1 and sum(1 for p, _, _ in entries if len(p) <= limit) > MAX_LIST:
+        limit -= 1
+    inside: dict[tuple[str, ...], int] = {}
+    for parts, is_dir, _ in entries:
+        if not is_dir and len(parts) > limit:
+            key = parts[:limit]
+            inside[key] = inside.get(key, 0) + 1
+
+    lines = [f"{folder.rel(start)}/" if start != folder.root else f"{start.name or start}/"]
+    shown = folded = 0
+    for parts, is_dir, size in entries:
+        if len(parts) > limit:
+            continue
+        if shown >= MAX_LIST:
+            break
+        indent = "  " * len(parts)
+        if is_dir:
+            n = inside.get(parts)
+            note = f" ({n} file{'s' if n != 1 else ''} not shown)" if n else ""
+            folded += 1 if n else 0
+            lines.append(f"{indent}{parts[-1]}/{note}")
+        else:
+            lines.append(f"{indent}{parts[-1]} ({_size(size)})")
+        shown += 1
+    left = sum(1 for p, _, _ in entries if len(p) <= limit) - shown
+    head = f"{files} file{'s' if files != 1 else ''} in {dirs} folder{'s' if dirs != 1 else ''}"
+    notes = []
+    if left > 0:
+        notes.append(f"{left} more entries not shown: list a subfolder with path.")
+    if folded:
+        notes.append("Folders marked 'not shown' have more inside: list them with path.")
+    if walk.truncated:
+        notes.append(f"Stopped after {MAX_WALK} files.")
+    notes.append(
+        "Files that .gitignore excludes, and .git, node_modules, venvs and caches, aren't listed."
+    )
+    text = f"{head}:\n" + "\n".join(lines) + "\n\n" + " ".join(notes)
+    return text, {"path": folder.rel(start), "files": files, "folders": dirs}
+
+
+async def list_files(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    folder = Folder.of(ctx)
+    start = folder.resolve(args.get("path"))
+    if not start.exists():
+        raise FileToolError(f"There's no {folder.rel(start)} in the folder.")
+    depth = args.get("depth")
+    text, meta = await asyncio.to_thread(list_text, folder, start, depth if depth else None)
+    meta["preview"] = _preview(text)
+    return ToolResult(text, summary=_count(meta["files"], "file"), meta=meta)
+
+
+# --- read_file -------------------------------------------------------------------------
+
+
+def _is_binary(head: bytes) -> bool:
+    return b"\x00" in head
+
+
+def read_text(
+    folder: Folder, path: Path, offset: int, limit: int
+) -> tuple[str, dict[str, Any], list[str]]:
+    rel = folder.rel(path)
+    if path.is_dir():
+        raise FileToolError(f"{rel} is a folder: list it with list_files.")
+    if not path.is_file():
+        raise FileToolError(f"There's no file {rel}. Check the name with list_files.")
+    size = path.stat().st_size
+    image_type = IMAGE_TYPES.get(path.suffix.lower())
+    if image_type and image_type != "image/svg+xml":
+        if size > MAX_IMAGE_BYTES:
+            raise FileToolError(f"{rel} is an image of {_size(size)}, too big to look at.")
+        url = f"data:{image_type};base64," + base64.b64encode(path.read_bytes()).decode()
+        text = (
+            f"{rel} is an image ({_size(size)}). It is attached for you to look at, if you can "
+            "see images."
+        )
+        return text, {"path": rel, "image": True}, [url]
+    if size > MAX_READ_BYTES:
+        raise FileToolError(
+            f"{rel} is {_size(size)}, too big to read whole. Use search_files to find the part "
+            "you need, or run_python."
+        )
+    data = path.read_bytes()
+    if _is_binary(data[:8192]):
+        raise FileToolError(f"{rel} is a binary file ({_size(size)}), not text.")
+    text = data.decode("utf-8-sig", errors="replace")
+    lines = text.splitlines()
+    total = len(lines)
+    if total == 0:
+        return f"{rel} is empty.", {"path": rel, "lines": [0, 0], "total": 0}, []
+    first = max(1, offset)
+    if first > total:
+        raise FileToolError(f"{rel} has {total} lines, so offset {first} is past its end.")
+    out: list[str] = []
+    chars = 0
+    last = first - 1
+    for n in range(first, min(total, first - 1 + limit) + 1):
+        line = lines[n - 1]
+        if len(line) > LINE_CHARS:
+            line = line[:LINE_CHARS] + f"… [line cut at {LINE_CHARS} characters]"
+        row = f"{n:>6}\t{line}"
+        if out and chars + len(row) > READ_CHARS:
+            break
+        out.append(row)
+        chars += len(row) + 1
+        last = n
+    if last < total:
+        footer = f"(Lines {first} to {last} of {total}. Read on with offset={last + 1}.)"
+    elif first == 1:
+        footer = f"(End of file: {total} lines.)"
+    else:
+        footer = f"(Lines {first} to {last}: the end of the file.)"
+    meta = {"path": rel, "lines": [first, last], "total": total}
+    return "\n".join(out) + "\n" + footer, meta, []
+
+
+async def read_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    folder = Folder.of(ctx)
+    path = folder.resolve(args.get("path"))
+    offset = int(args.get("offset") or 1)
+    limit = max(1, min(int(args.get("limit") or READ_LINES), READ_LINES))
+    text, meta, images = await asyncio.to_thread(read_text, folder, path, offset, limit)
+    if meta.get("image"):
+        summary = "Image"
+    elif meta["total"] == 0:
+        summary = "Empty"
+    else:
+        a, b = meta["lines"]
+        summary = f"Lines {a}-{b} of {meta['total']}"
+    return ToolResult(text, summary=summary, meta=meta, model_images=images)
+
+
+# --- search_files ----------------------------------------------------------------------
+
+
+def _glob(pattern: str) -> pathspec.GitIgnoreSpec:
+    try:
+        return pathspec.GitIgnoreSpec.from_lines([pattern])
+    except Exception as exc:
+        raise FileToolError(f"The glob {pattern!r} can't be used: {exc}") from None
+
+
+def search_text(
+    folder: Folder,
+    start: Path,
+    query: str | None,
+    glob: str | None,
+    regex: bool,
+    case_sensitive: bool,
+) -> tuple[str, dict[str, Any]]:
+    names = _glob(glob) if glob else None
+    pattern = None
+    if query:
+        try:
+            pattern = re.compile(
+                query if regex else re.escape(query), 0 if case_sensitive else re.IGNORECASE
+            )
+        except re.error as exc:
+            raise FileToolError(
+                f"The pattern isn't a valid regular expression ({exc}). Escape special "
+                "characters, or leave regex off to search for the text as it is."
+            ) from None
+    if start.is_file():
+        candidates: Iterator[tuple[Path, bool]] = iter([(start, False)])
+        walk = None
+    else:
+        walk = Walk(folder, start)
+        candidates = iter(walk)
+
+    found_files: list[str] = []
+    matches: list[str] = []
+    files_with = 0
+    more = False
+    skipped_big = 0
+    for path, is_dir in candidates:
+        if is_dir:
+            continue
+        rel = folder.rel(path)
+        if names and not names.match_file(
+            path.relative_to(start).as_posix() if start != path else path.name
+        ):
+            continue
+        if pattern is None:
+            if len(found_files) >= MAX_NAMES:
+                more = True
+                break
+            found_files.append(rel)
+            continue
+        try:
+            if path.stat().st_size > MAX_SEARCH_BYTES:
+                skipped_big += 1
+                continue
+            data = path.read_bytes()
+        except OSError:
+            continue
+        if _is_binary(data[:8192]):
+            continue
+        hit = False
+        for n, line in enumerate(data.decode("utf-8-sig", errors="replace").splitlines(), 1):
+            if pattern.search(line):
+                if len(matches) >= MAX_MATCHES:
+                    more = True
+                    break
+                text = line.strip()
+                if len(text) > MATCH_CHARS:
+                    text = text[:MATCH_CHARS] + "…"
+                matches.append(f"{rel}:{n}: {text}")
+                hit = True
+        files_with += hit
+        if more:
+            break
+
+    notes = []
+    if walk is not None and walk.truncated:
+        notes.append(f"Stopped after looking at {MAX_WALK} files.")
+    if skipped_big:
+        notes.append(f"{skipped_big} files over {_size(MAX_SEARCH_BYTES)} weren't searched.")
+    if pattern is None:
+        head = f"{len(found_files)} file{'s' if len(found_files) != 1 else ''} match {glob!r}"
+        if more:
+            notes.insert(0, f"Only the first {MAX_NAMES} are listed.")
+        body = "\n".join(found_files)
+        meta = {"files": len(found_files)}
+    else:
+        head = (
+            f"{len(matches)} match{'es' if len(matches) != 1 else ''} in {files_with} "
+            f"file{'s' if files_with != 1 else ''}"
+        )
+        if more:
+            notes.insert(
+                0, f"Stopped at {MAX_MATCHES} matches: narrow the search with glob or path."
+            )
+        body = "\n".join(matches)
+        meta = {"matches": len(matches), "files": files_with}
+    text = head + (":\n" + body if body else ".") + ("\n\n" + " ".join(notes) if notes else "")
+    return text, meta
+
+
+async def search_files(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    folder = Folder.of(ctx)
+    start = folder.resolve(args.get("path"))
+    if not start.exists():
+        raise FileToolError(f"There's no {folder.rel(start)} in the folder.")
+    query = str(args.get("query") or "") or None
+    glob = str(args.get("glob") or "").strip() or None
+    if not query and not glob:
+        raise FileToolError("Give a query (text to find in files), a glob (file names), or both.")
+    text, meta = await asyncio.to_thread(
+        search_text,
+        folder,
+        start,
+        query,
+        glob,
+        bool(args.get("regex")),
+        bool(args.get("case_sensitive")),
+    )
+    if "matches" in meta:
+        summary = _count(meta["matches"], "match", "matches")
+    else:
+        summary = _count(meta["files"], "file")
+    meta["preview"] = _preview(text)
+    return ToolResult(text, summary=summary, meta=meta)
+
+
+# --- write_file / edit_file ------------------------------------------------------------
+
+
+def _check_writable(folder: Folder, path: Path) -> None:
+    rel = folder.rel(path)
+    if path == folder.root or path.is_dir():
+        raise FileToolError(f"{rel} is a folder, not a file.")
+    if ".git" in path.relative_to(folder.root).parts:
+        raise FileToolError("Files inside .git aren't changed by these tools.")
+
+
+def write(folder: Folder, path: Path, content: str) -> tuple[str, dict[str, Any]]:
+    _check_writable(folder, path)
+    rel = folder.rel(path)
+    created = not path.exists()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = content.encode("utf-8")
+    path.write_bytes(data)
+    lines = content.count("\n") + (1 if content and not content.endswith("\n") else 0)
+    verb = "Created" if created else "Replaced"
+    meta = {"path": rel, "created": created, "lines": lines, "bytes": len(data)}
+    return f"{verb} {rel} ({lines} line{'s' if lines != 1 else ''}).", meta
+
+
+async def write_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    folder = Folder.of(ctx)
+    path = folder.resolve(args.get("path"))
+    content = args.get("content")
+    if not isinstance(content, str):
+        raise FileToolError("Give the file's whole text as content.")
+    async with _file_locks.setdefault(_lock_key(path), asyncio.Lock()):
+        text, meta = await asyncio.to_thread(write, folder, path, content)
+    return ToolResult(text, summary="Created" if meta["created"] else "Replaced", meta=meta)
+
+
+def _line_of(text: str, index: int) -> int:
+    return text.count("\n", 0, index) + 1
+
+
+def edit(
+    folder: Folder, path: Path, old: str, new: str, replace_all: bool
+) -> tuple[str, dict[str, Any]]:
+    _check_writable(folder, path)
+    rel = folder.rel(path)
+    if not path.is_file():
+        raise FileToolError(f"There's no file {rel}. To make a new file, use write_file.")
+    if not old:
+        raise FileToolError("old_text is empty: give the exact text to replace.")
+    if old == new:
+        raise FileToolError("old_text and new_text are the same, so there's nothing to change.")
+    data = path.read_bytes()
+    if _is_binary(data[:8192]):
+        raise FileToolError(f"{rel} is a binary file, not text.")
+    bom = data.startswith(b"\xef\xbb\xbf")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise FileToolError(f"{rel} isn't UTF-8 text, so it can't be edited here.") from None
+    # Models write "\n"; a file with Windows line ends gets them in what's put in too.
+    if "\r\n" in text and "\r\n" not in old:
+        old = old.replace("\n", "\r\n")
+        new = new.replace("\r\n", "\n").replace("\n", "\r\n")
+    count = text.count(old)
+    if count == 0:
+        raise FileToolError(
+            f"old_text wasn't found in {rel}. It must match the file exactly, spaces and "
+            "indentation included: read the part again with read_file and copy it."
+        )
+    if count > 1 and not replace_all:
+        at, lines, i = 0, [], text.find(old)
+        while i != -1 and len(lines) < 10:
+            lines.append(str(_line_of(text, i)))
+            at = i + 1
+            i = text.find(old, at)
+        raise FileToolError(
+            f"old_text is in {rel} {count} times (lines {', '.join(lines)}). Give more of the "
+            "text around the place to change so it's found once, or set replace_all to change "
+            "every one."
+        )
+    first = _line_of(text, text.find(old))
+    text = text.replace(old, new) if replace_all else text.replace(old, new, 1)
+    path.write_bytes((b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8"))
+    n = count if replace_all else 1
+    meta = {"path": rel, "replacements": n, "line": first}
+    where = f"line {first}" if n == 1 else f"{n} places, first at line {first}"
+    return f"Edited {rel}: replaced the text at {where}.", meta
+
+
+async def edit_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    folder = Folder.of(ctx)
+    path = folder.resolve(args.get("path"))
+    old, new = args.get("old_text"), args.get("new_text")
+    if not isinstance(old, str) or not isinstance(new, str):
+        raise FileToolError("Give old_text (the exact text to replace) and new_text.")
+    async with _file_locks.setdefault(_lock_key(path), asyncio.Lock()):
+        text, meta = await asyncio.to_thread(
+            edit, folder, path, old, new, bool(args.get("replace_all"))
+        )
+    n = meta["replacements"]
+    return ToolResult(text, summary=f"{n} change{'s' if n != 1 else ''}", meta=meta)
+
+
+# --- specs -----------------------------------------------------------------------------
+
+_PATH = {
+    "type": "string",
+    "description": "Relative to the chat's folder, with / between parts, e.g. src/app.py",
+}
+_PATH_ALIASES = {
+    "file": "path",
+    "file_path": "path",
+    "filepath": "path",
+    "filename": "path",
+    "name": "path",
+    "dir": "path",
+    "directory": "path",
+    "folder": "path",
+}
+
+
+def _tool(**kw: Any) -> Tool:
+    return Tool(group=GROUP, needs_folder=True, cache=False, own_limits=True, **kw)
+
+
+LIST_FILES = _tool(
+    name="list_files",
+    title="List files",
+    description=(
+        "List the files and folders in the chat's folder, or in a folder inside it, as an "
+        "indented tree with file sizes. Big folders are shown a few levels deep; list a "
+        "subfolder to see more. Files that .gitignore excludes are left out."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "path": {**_PATH, "description": "The folder to list; leave out for the whole folder"},
+            "depth": {"type": "integer", "description": "How many levels deep to go (optional)"},
+        },
+    },
+    run=list_files,
+    aliases={**_PATH_ALIASES, "levels": "depth", "max_depth": "depth"},
+)
+
+READ_FILE = _tool(
+    name="read_file",
+    title="Read file",
+    description=(
+        f"Read a text file in the chat's folder. Lines come numbered (number, tab, text); the "
+        f"numbers aren't part of the file. Up to {READ_LINES} lines at a time: use offset to "
+        "read on. Images are shown to you if you can see them."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "path": _PATH,
+            "offset": {"type": "integer", "description": "First line to read, from 1"},
+            "limit": {"type": "integer", "description": f"Lines to read, at most {READ_LINES}"},
+        },
+        "required": ["path"],
+    },
+    run=read_file,
+    aliases={
+        **_PATH_ALIASES,
+        "start": "offset",
+        "start_line": "offset",
+        "line": "offset",
+        "lines": "limit",
+        "count": "limit",
+        "max_lines": "limit",
+    },
+)
+
+SEARCH_FILES = _tool(
+    name="search_files",
+    title="Search files",
+    description=(
+        "Find text in the files of the chat's folder (query), find files by name (glob), or "
+        "both. Returns path:line: text for each matching line. The query is plain text unless "
+        "regex is true; case is ignored unless case_sensitive is true. Globs work like "
+        ".gitignore: *.py matches in every folder, src/**/*.ts only under src."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "Text (or regex) to find in files"},
+            "glob": {"type": "string", "description": "Which files, by name, e.g. *.py"},
+            "path": {**_PATH, "description": "Search only in this folder or file"},
+            "regex": {"type": "boolean", "description": "Treat query as a regular expression"},
+            "case_sensitive": {"type": "boolean"},
+        },
+    },
+    run=search_files,
+    aliases={
+        **_PATH_ALIASES,
+        "pattern": "query",
+        "text": "query",
+        "search": "query",
+        "q": "query",
+        "include": "glob",
+        "files": "glob",
+        "file_pattern": "glob",
+    },
+)
+
+WRITE_FILE = _tool(
+    name="write_file",
+    title="Write file",
+    description=(
+        "Create a file in the chat's folder, or replace a file's whole text. Folders on the "
+        "way are made. To change part of an existing file, use edit_file instead."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "path": _PATH,
+            "content": {"type": "string", "description": "The file's whole text"},
+        },
+        "required": ["path", "content"],
+    },
+    run=write_file,
+    aliases={
+        **_PATH_ALIASES,
+        "text": "content",
+        "contents": "content",
+        "data": "content",
+        "body": "content",
+    },
+    needs_approval=True,
+)
+
+EDIT_FILE = _tool(
+    name="edit_file",
+    title="Edit file",
+    description=(
+        "Change part of a file in the chat's folder: replace old_text with new_text. old_text "
+        "must match the file exactly, spaces and indentation included, and be found once, so "
+        "give enough lines around the change; or set replace_all to change every match. Read "
+        "the file first. Line numbers from read_file aren't part of the text."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "path": _PATH,
+            "old_text": {"type": "string", "description": "The exact text to replace"},
+            "new_text": {"type": "string", "description": "The text to put in its place"},
+            "replace_all": {"type": "boolean", "description": "Replace every match"},
+        },
+        "required": ["path", "old_text", "new_text"],
+    },
+    run=edit_file,
+    aliases={
+        **_PATH_ALIASES,
+        "old": "old_text",
+        "old_string": "old_text",
+        "search": "old_text",
+        "find": "old_text",
+        "new": "new_text",
+        "new_string": "new_text",
+        "replace": "new_text",
+        "replacement": "new_text",
+        "all": "replace_all",
+    },
+    needs_approval=True,
+)
+
+TOOLS = [LIST_FILES, READ_FILE, SEARCH_FILES, WRITE_FILE, EDIT_FILE]

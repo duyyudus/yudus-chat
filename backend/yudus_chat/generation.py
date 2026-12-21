@@ -127,10 +127,22 @@ PYTHON_FILES = (
 
 WORK_DIR_GUIDANCE = (
     "You are working in the folder {path} on the user's computer, which the user chose for "
-    "this chat. run_python starts there, so relative paths are inside it. It holds the user's "
-    "own files: read them freely, but change, move or delete them only when the user's request "
-    "calls for it, and keep what you write in that folder unless asked otherwise."
+    "this chat. It holds the user's own files: read them freely, but change, move or delete "
+    "them only when the user's request calls for it, and keep what you write in that folder "
+    "unless asked otherwise."
 )
+
+FILES_GUIDANCE = (
+    "To work on its files, use the file tools; paths are relative to the folder. Find your way "
+    "with list_files and search_files, and read_file before you change a file. Change part of "
+    "a file with edit_file, giving old_text copied exactly from the file; use write_file for "
+    "new files or to replace a whole file. Don't guess at a file's contents: read it. After "
+    "changing files, say briefly which ones and what changed."
+)
+
+PYTHON_IN_FOLDER = "run_python starts in that folder too, so relative paths are inside it."
+
+FILE_TOOLS = {"list_files", "read_file", "search_files", "write_file", "edit_file"}
 
 
 def tool_guidance(
@@ -147,10 +159,16 @@ def tool_guidance(
         parts.append(WEB_GUIDANCE)
     if "draw" in names:
         parts.append(DRAW_GUIDANCE)
+    # The folder is only mentioned when the model has a way to reach it.
+    in_folder = work_dir is not None and bool(names & (FILE_TOOLS | {"run_python"}))
+    if in_folder:
+        parts.append(WORK_DIR_GUIDANCE.format(path=work_dir))
+        if names & FILE_TOOLS:
+            parts.append(FILES_GUIDANCE)
     if "run_python" in names:
         parts.append(PYTHON_GUIDANCE)
-        if work_dir is not None:
-            parts.append(WORK_DIR_GUIDANCE.format(path=work_dir))
+        if in_folder:
+            parts.append(PYTHON_IN_FOLDER)
             if uploads is not None:
                 parts.append(f"Files attached to the chat are in the folder {uploads}.")
         else:

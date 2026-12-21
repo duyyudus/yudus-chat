@@ -149,7 +149,7 @@ export function FolderChip({ onSettings, isNew }: { onSettings: () => void; isNe
       data-tip={err ?? (current ? current : "Let this chat work on the files in a folder")}
       aria-label={current ? `Working folder: ${current}` : "Work in folder"}
       onClick={() => void (current ? onSettings() : ask())}
-      className={`flex h-8 max-w-[220px] items-center gap-1.5 rounded-lg border px-2.5 text-[12.5px] hover:bg-surface ${
+      className={`flex h-8 max-w-[220px] items-center gap-1.5 rounded-lg border px-2.5 text-[12.5px] whitespace-nowrap hover:bg-surface ${current ? "min-w-0" : "shrink-0"} ${
         err ? "border-danger text-danger" : "border-border text-text-muted"
       }`}
     >

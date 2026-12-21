@@ -223,7 +223,7 @@ function HeaderActions({
     "flex size-9 items-center justify-center rounded-lg text-text-muted hover:bg-surface aria-[pressed=true]:bg-surface aria-[expanded=true]:bg-surface";
 
   return (
-    <div className="ml-auto flex items-center gap-1.5">
+    <div className="ml-auto flex min-w-0 items-center gap-1.5">
       <ZoomButton />
       <FolderChip onSettings={() => !settingsOpen && onSettings()} isNew={!chat && !hasMessages} />
       {!chat && !hasMessages && (
@@ -232,7 +232,7 @@ function HeaderActions({
           aria-pressed={temporary}
           onClick={() => setTemporary(!temporary)}
           data-tip="Temporary chats are never saved and don't appear in the sidebar"
-          className="flex h-8 items-center gap-1.5 rounded-lg border border-border px-2.5 text-[12.5px] text-text-muted hover:bg-surface aria-[pressed=true]:border-accent aria-[pressed=true]:text-accent"
+          className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border px-2.5 text-[12.5px] whitespace-nowrap text-text-muted hover:bg-surface aria-[pressed=true]:border-accent aria-[pressed=true]:text-accent"
         >
           <DashedBubbleIcon size={14} />
           Temporary chat

@@ -78,6 +78,16 @@ class Tool:
     default_available: bool = True
     # The MCP server this tool comes from; None for built-in tools.
     server: str | None = None
+    # Shown under this heading in the composer's Tools menu (built-in tools that go together).
+    group: str | None = None
+    # Only given to the model in chats that work in a folder (work_dir.py).
+    needs_folder: bool = False
+    # An identical call within a reply reuses the first result. Off for tools whose result
+    # can change during the reply (reading a file that a later call edits).
+    cache: bool = True
+    # The tool keeps its results to a size of its own; the app-wide result limit is for
+    # web pages and the like.
+    own_limits: bool = False
 
     def spec(self) -> dict[str, Any]:
         return {
@@ -97,6 +107,8 @@ class Tool:
             "needs_approval": self.needs_approval,
             "default_on": self.default_on,
             "server": self.server,
+            "group": self.group,
+            "needs_folder": self.needs_folder,
         }
 
 
@@ -175,6 +187,14 @@ def normalize_arguments(tool: Tool, args: dict[str, Any]) -> dict[str, Any]:
                 out[name] = int(float(str(value).strip()))
             except ValueError as exc:
                 raise ArgumentError(f"'{name}' must be an integer") from exc
+        elif kind == "boolean" and not isinstance(value, bool):
+            text = str(value).strip().lower()
+            if text in ("true", "yes", "1", "on"):
+                out[name] = True
+            elif text in ("false", "no", "0", "off", "", "none", "null"):
+                out[name] = False
+            else:
+                raise ArgumentError(f"'{name}' must be true or false")
         elif kind == "string" and not isinstance(value, str):
             if isinstance(value, list) and value and all(isinstance(v, str) for v in value):
                 out[name] = value[0]
@@ -251,13 +271,18 @@ class Registry:
             return policy == "ask"
         return tool.needs_approval
 
-    def enabled(self, settings: dict[str, Any], chat_tools: dict[str, Any] | None) -> list[Tool]:
-        """Tools available app-wide (Settings) and on in this chat (composer)."""
+    def enabled(
+        self, settings: dict[str, Any], chat_tools: dict[str, Any] | None, folder: bool = False
+    ) -> list[Tool]:
+        """Tools available app-wide (Settings) and on in this chat (composer). Tools that need
+        a folder only if the chat has one (`folder`)."""
         chat_tools = chat_tools or {}
         return [
             replace(t, needs_approval=self.needs_approval(t, settings))
             for t in self._tools.values()
-            if self.available(t, settings) and chat_tools.get(t.name, t.default_on)
+            if self.available(t, settings)
+            and chat_tools.get(t.name, t.default_on)
+            and (folder or not t.needs_folder)
         ]
 
 
@@ -280,7 +305,7 @@ class CallRunner:
         def done(
             result: ToolResult, args: Any, cached: bool = False, skipped: bool = False
         ) -> CallOutcome:
-            if not cached:
+            if not cached and not (tool and tool.own_limits):
                 result.text = truncate(result.text, self.limit)
             ms = round((time.perf_counter() - started) * 1000)
             return CallOutcome(call_id, name, args, result, ms, cached, skipped)
@@ -302,7 +327,7 @@ class CallRunner:
             return done(ToolResult(f"Error: {exc}", summary=str(exc), ok=False), raw_args)
 
         key = name + json.dumps(args, sort_keys=True, ensure_ascii=False)
-        if key in self._cache:
+        if tool.cache and key in self._cache:
             return done(self._cache[key], args, cached=True)
         if tool.needs_approval and self.approve is not None:
             if not await self.approve(call_id, tool, args):
@@ -326,6 +351,6 @@ class CallRunner:
             raise
         except Exception as exc:
             result = ToolResult(f"Error: {exc}", summary=str(exc)[:200], ok=False)
-        if result.ok:
+        if result.ok and tool.cache:
             self._cache[key] = result
         return done(result, args)

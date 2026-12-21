@@ -5,6 +5,7 @@ import { ZoomButton } from "@/app/ZoomButton";
 import {
   ChevronLeftIcon,
   CodeIcon,
+  FolderIcon,
   GlobeIcon,
   ImageIcon,
   PageIcon,
@@ -34,7 +35,7 @@ import { modelsKey, useModels } from "@/lib/models";
 import { StatusDot } from "@/features/chat/ModelPicker";
 import { forgetChats, saveSettings, useSettings, useTools } from "@/features/chat/actions";
 import { CommitTextarea, SamplingFields } from "@/features/chat/ChatSettings";
-import { deleteAllChats, listChats, type SearchSettings } from "@/lib/api";
+import { deleteAllChats, listChats, type SearchSettings, type ToolInfo } from "@/lib/api";
 import { buttonDanger, buttonSecondary, Modal } from "@/components/Dialog";
 import { btn, CommitNumber, field, fieldInput, input, SettingRow, Toggle } from "./controls";
 import { enableNotifications, useNotify } from "@/features/chat/notify";
@@ -620,6 +621,35 @@ const TOOL_TEXT: Record<string, string> = {
     "Runs a snippet in a separate Python process with a time limit and returns its output. Not a sandbox, so it asks before each run.",
 };
 
+/** The file tools, as one card: they come and go together, and only in chats with a folder. */
+function FileToolsCard({
+  tools,
+  onChange,
+}: {
+  tools: ToolInfo[];
+  onChange: (on: boolean) => void;
+}) {
+  if (tools.length === 0) return null;
+  const on = tools.some((t) => t.available);
+  const asking = tools.filter((t) => t.needs_approval).map((t) => t.name);
+  return (
+    <div className="flex items-start gap-3 rounded-xl border border-border bg-card px-4 py-3.5">
+      <span className="flex size-9 shrink-0 items-center justify-center rounded-[9px] bg-surface">
+        <FolderIcon size={17} className="text-accent" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="text-[14.5px] font-semibold">File tools</div>
+        <div className="mt-0.5 text-[13px] leading-normal text-text-muted">
+          In chats that work in a folder: {tools.map((t) => t.name).join(", ")}. They can only reach
+          files in that folder.
+          {asking.length > 0 && ` ${asking.join(" and ")} ask before each change.`}
+        </div>
+      </div>
+      <Toggle label="Enable the file tools" on={on} onChange={onChange} />
+    </div>
+  );
+}
+
 function ToolsSection() {
   const { data: settings, error } = useSettings();
   const { data: tools } = useTools();
@@ -646,7 +676,7 @@ function ToolsSection() {
         sub="Sent to the model as OpenAI function definitions. The composer toggles which ones a chat can use."
       />
       {(tools ?? [])
-        .filter((t) => !t.server)
+        .filter((t) => !t.server && !t.group)
         .map((t) => {
           const Icon = TOOL_ICONS[t.name] ?? WrenchIcon;
           const available = t.available;
@@ -739,6 +769,19 @@ function ToolsSection() {
             </div>
           );
         })}
+      <FileToolsCard
+        tools={(tools ?? []).filter((t) => t.group === "Files")}
+        onChange={(on) =>
+          save({
+            tools_enabled: {
+              ...settings.tools_enabled,
+              ...Object.fromEntries(
+                (tools ?? []).filter((t) => t.group === "Files").map((t) => [t.name, on]),
+              ),
+            },
+          })
+        }
+      />
       <McpSection settings={settings} save={saveAsync} />
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <label className={field}>

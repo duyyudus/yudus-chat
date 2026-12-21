@@ -31,6 +31,8 @@ export interface ComposerTool {
   asks?: boolean;
   /** The MCP server it comes from. */
   server?: string | null;
+  /** Built-in tools shown under one heading ("Files"). */
+  group?: string | null;
 }
 
 interface Props {
@@ -84,7 +86,9 @@ function ToolsMenu({
   const [room, setRoom] = useState(420);
   const ref = useRef<HTMLDivElement>(null);
   const count = tools.filter((t) => t.on).length;
-  const servers = [...new Set(tools.map((t) => t.server ?? null))];
+  // Headings: an MCP server, or a group of built-in tools; null for the other built-in ones.
+  const headingOf = (t: ComposerTool) => t.server ?? t.group ?? null;
+  const servers = [...new Set(tools.map(headingOf))];
 
   useEffect(() => {
     if (!open) return;
@@ -133,7 +137,7 @@ function ToolsMenu({
           className="absolute bottom-[calc(100%+8px)] left-0 z-20 w-[280px] in-data-side:max-w-full overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.4)]"
         >
           {servers.map((server) => {
-            const group = tools.filter((t) => (t.server ?? null) === server);
+            const group = tools.filter((t) => headingOf(t) === server);
             const allOn = group.every((t) => t.on);
             return (
               <div key={server ?? ""} role="group" aria-label={server ?? "Built-in tools"}>

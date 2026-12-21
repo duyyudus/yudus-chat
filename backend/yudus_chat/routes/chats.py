@@ -478,7 +478,9 @@ async def _start_reply(
     info = await model_info(request, ep, model)
     # A model marked as not handling tools gets none (Settings, Models).
     tools = (
-        request.app.state.tools.enabled(settings, chat.tools)
+        request.app.state.tools.enabled(
+            settings, chat.tools, folder=bool(chat.work_dir) and not chat.temporary
+        )
         if model_store.caps_of(info)["tools"]
         else []
     )

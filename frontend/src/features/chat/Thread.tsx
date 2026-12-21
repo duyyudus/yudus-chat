@@ -115,8 +115,10 @@ export function ChatComposer({
   // Tools for this chat: available app-wide, then this chat's switches over each default.
   const switches = (chat ? chat.tools : draft.tools) ?? {};
   const allow = chat?.allow_tools ?? allowed ?? [];
+  // A temporary chat has no folder: turning one on clears the draft's.
+  const folder = chat ? !!chat.work_dir && !chat.temporary : !!draft.work_dir;
   const tools = (toolList ?? [])
-    .filter((t) => t.available)
+    .filter((t) => t.available && (folder || !t.needs_folder))
     .map((t) => ({
       name: t.name,
       title: t.title,
@@ -124,6 +126,7 @@ export function ChatComposer({
       on: switches[t.name] ?? t.default_on,
       asks: t.needs_approval && !allow.includes(t.name),
       server: t.server,
+      group: t.group ?? null,
     }));
   const params = (chat ? chat.params : draft.params) ?? {};
   const setThink = (mode: ThinkMode) => {

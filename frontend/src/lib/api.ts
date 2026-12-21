@@ -350,6 +350,10 @@ export interface ToolInfo {
   available: boolean;
   /** The MCP server the tool comes from; null for built-in tools. */
   server: string | null;
+  /** Built-in tools that go together under one heading ("Files"). */
+  group?: string | null;
+  /** Only for chats that work in a folder. */
+  needs_folder?: boolean;
 }
 
 export type ToolPolicy = "auto" | "ask" | "off";
