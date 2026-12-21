@@ -4,6 +4,7 @@ import { replyText } from "@/features/chat/derive";
 import { selectPath, useChat } from "@/features/chat/store";
 import { copyText } from "@/lib/clipboard";
 import { focusComposer } from "@/lib/focus";
+import { usePreview } from "@/features/preview/store";
 import { useUi } from "./ui";
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -16,6 +17,7 @@ export const SHORTCUTS: { keys: string[]; label: string }[] = [
   { keys: [MOD, "Shift", "F"], label: "Search chats" },
   { keys: [MOD, "B"], label: "Show or hide the sidebar" },
   { keys: [MOD, ","], label: "Settings" },
+  { keys: [MOD, "P"], label: "Open a file in the preview (a chat with a folder)" },
   { keys: ["Shift", "Esc"], label: "Focus the message box" },
   { keys: ["Enter"], label: "Send (Shift+Enter: new line)" },
   { keys: ["Esc"], label: "Stop the reply (in the message box)" },
@@ -99,6 +101,12 @@ export function useShortcuts() {
       } else if (key === "," && !e.shiftKey) {
         e.preventDefault();
         ui.setView(ui.view === "settings" ? "chat" : "settings");
+      } else if (key === "p" && !e.shiftKey) {
+        // Only where there's a folder: elsewhere the browser's own Ctrl+P (print) stays.
+        const c = useChat.getState().chat;
+        if (ui.view !== "chat" || !c?.work_dir || c.temporary) return;
+        e.preventDefault();
+        usePreview.getState().setPicker(c.id);
       } else if (key === "f" && e.shiftKey) {
         e.preventDefault();
         focusSearch();

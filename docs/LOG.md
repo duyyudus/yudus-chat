@@ -4,6 +4,16 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-21: Any file in the preview pane
+
+- A file picker opens any file of the chat's folder in the preview pane: the eye button in the header, the pane's search button, or Ctrl+P. Typing part of a name (or its letters in order, or several words) narrows the list; arrows and Enter choose.
+- It lists the folder as the file tools do, so `.gitignore`d files, `node_modules` and venvs stay out.
+
+**Surprises**
+- Ctrl+P is the browser's print. The app takes it only in a chat with a folder, and leaves it to the browser everywhere else.
+
+Not tested: a folder near the 20,000-file limit; the desktop window.
+
 ## 2026-12-21: The preview pane
 
 - A pane on the right shows a file of the chat's folder: HTML pages run, images, Markdown rendered, code highlighted. A file name in a reply, or the eye button on a file card, opens it, and it reloads when the file (or for a page, its CSS and scripts) changes.

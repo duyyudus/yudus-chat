@@ -11,7 +11,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import { Markdown } from "@/components/Markdown";
-import { EyeIcon, ExternalIcon, RefreshIcon, XIcon } from "@/components/icons";
+import { EyeIcon, ExternalIcon, RefreshIcon, SearchIcon, XIcon } from "@/components/icons";
 import { getPreview, languageOf, PANE_WIDTH, usePreview, type PreviewInfo } from "./store";
 
 const POLL_MS = 1500;
@@ -43,6 +43,7 @@ export function PreviewPane({ chatId }: { chatId: string | null }) {
 
 function OpenPane({ chatId, path }: { chatId: string; path: string }) {
   const visible = useVisible();
+  const setPicker = usePreview((s) => s.setPicker);
   const [nonce, setNonce] = useState(0);
   const { data, error, isFetching, refetch } = useQuery({
     queryKey: ["preview", chatId, path],
@@ -55,6 +56,7 @@ function OpenPane({ chatId, path }: { chatId: string; path: string }) {
   return (
     <PaneFrame
       title={data?.path ?? path}
+      onPick={() => setPicker(chatId)}
       href={data?.url}
       busy={isFetching}
       onReload={() => {
@@ -89,9 +91,11 @@ function PaneFrame({
   href,
   busy,
   onReload,
+  onPick,
   children,
 }: {
   title: string;
+  onPick: () => void;
   href?: string;
   busy: boolean;
   onReload: () => void;
@@ -137,6 +141,15 @@ function PaneFrame({
         >
           {title}
         </span>
+        <button
+          type="button"
+          aria-label="Open another file"
+          title="Open another file"
+          onClick={onPick}
+          className={iconButton}
+        >
+          <SearchIcon size={15} />
+        </button>
         <button
           type="button"
           aria-label="Reload"

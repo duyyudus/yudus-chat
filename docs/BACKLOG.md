@@ -17,7 +17,6 @@ Work in a folder is built (2026-12-21), the preview pane included: how it works 
 - What happens to a branch's changes when the user switches to another version of a reply: nothing for now (the files are as they are; the other version's undo button still works). Offer undo on switching?
 - Files the model must not touch inside the folder beyond `.git` (written by nothing now): `.env`, keys. Refuse them, or ask every time even when the chat allows writing?
 - Should `edit_file` refuse a file the model hasn't read in this reply, or that changed since it read it?
-- The preview pane opens only from a file name in a reply or a card. Is a way to open any file of the folder wanted (a path box, or a file list)?
 
 ## To verify
 

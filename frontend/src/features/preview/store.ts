@@ -21,11 +21,17 @@ export interface PreviewInfo {
 export const getPreview = (chatId: string, path: string) =>
   apiGet<PreviewInfo>(`/chats/${chatId}/preview?path=${encodeURIComponent(path)}`);
 
+export const getFolderFiles = (chatId: string) =>
+  apiGet<{ files: string[]; truncated: boolean }>(`/chats/${chatId}/files`);
+
 export const PANE_WIDTH = { min: 320, default: 560 };
 
 interface PreviewState {
   target: { chatId: string; path: string } | null;
   width: number;
+  /** The file picker (any file of the folder), open for this chat. */
+  picker: string | null;
+  setPicker: (chatId: string | null) => void;
   show: (chatId: string, path: string) => void;
   close: () => void;
   setWidth: (width: number) => void;
@@ -36,6 +42,8 @@ export const usePreview = create<PreviewState>()(
     (set) => ({
       target: null,
       width: PANE_WIDTH.default,
+      picker: null,
+      setPicker: (chatId) => set({ picker: chatId }),
       show: (chatId, path) => set({ target: { chatId, path } }),
       close: () => set({ target: null }),
       setWidth: (width) => set({ width: Math.max(PANE_WIDTH.min, Math.round(width)) }),
@@ -78,4 +86,50 @@ export function languageOf(path: string): string {
     csv: "text",
   };
   return names[ext] ?? ext;
+}
+
+/** How well a path matches one word of the query: higher is better, null if it doesn't. */
+function wordScore(path: string, word: string): number | null {
+  const lower = path.toLowerCase();
+  const name = lower.slice(lower.lastIndexOf("/") + 1);
+  const inName = name.indexOf(word);
+  if (inName === 0) return 1000;
+  if (inName > 0) return 900 - inName;
+  const inPath = lower.indexOf(word);
+  if (inPath >= 0) return 500 - Math.min(inPath, 400);
+  // The letters in order, with gaps: `idxh` finds `index.html`.
+  let at = 0;
+  let gaps = 0;
+  for (const ch of word) {
+    const found = lower.indexOf(ch, at);
+    if (found < 0) return null;
+    gaps += found - at;
+    at = found + 1;
+  }
+  return 100 - Math.min(gaps, 99);
+}
+
+/**
+ * The files that match a query, best first: every word of it must be in the path (as text, or
+ * its letters in order); a match in the file name beats one in its folders, and shorter paths
+ * win ties. An empty query keeps the folder's order.
+ */
+export function rankFiles(files: string[], query: string, limit = 50): string[] {
+  const words = query.toLowerCase().replace(/\\/g, "/").split(/\s+/).filter(Boolean);
+  if (words.length === 0) return files.slice(0, limit);
+  const scored: { path: string; score: number }[] = [];
+  for (const path of files) {
+    let total = 0;
+    for (const w of words) {
+      const s = wordScore(path, w);
+      if (s === null) {
+        total = -1;
+        break;
+      }
+      total += s;
+    }
+    if (total >= 0) scored.push({ path, score: total });
+  }
+  scored.sort((a, b) => b.score - a.score || a.path.length - b.path.length);
+  return scored.slice(0, limit).map((x) => x.path);
 }

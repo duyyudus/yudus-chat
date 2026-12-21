@@ -30,7 +30,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
-from ..tools.files import FileToolError, Folder
+from ..tools.files import FileToolError, Folder, Walk
 
 router = APIRouter()
 
@@ -67,6 +67,7 @@ HTML = {".html", ".htm"}
 IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico", ".bmp"}
 MARKDOWN = {".md", ".markdown"}
 MAX_TEXT = 2_000_000  # bytes the pane shows as text or Markdown
+MAX_PICKER = 20_000  # files the picker is given
 
 
 def key(secret: str, chat_id: str) -> str:
@@ -150,12 +151,16 @@ class Found:
     path: Path
 
 
-def _resolve(work_dir: str, data_dir: Path | None, raw: str) -> Found:
-    """The file `raw` names in the folder (a folder's index.html), or HTTPException 404."""
+def _folder(work_dir: str, data_dir: Path | None) -> Folder:
     root = Path(os.path.realpath(work_dir))
     if not root.is_dir():
         raise HTTPException(404, f"The chat's folder {work_dir} isn't there anymore")
-    folder = Folder(root, Path(os.path.realpath(data_dir)) if data_dir else None)
+    return Folder(root, Path(os.path.realpath(data_dir)) if data_dir else None)
+
+
+def _resolve(work_dir: str, data_dir: Path | None, raw: str) -> Found:
+    """The file `raw` names in the folder (a folder's index.html), or HTTPException 404."""
+    folder = _folder(work_dir, data_dir)
     try:
         path = folder.resolve(raw)
     except FileToolError as exc:
@@ -170,14 +175,41 @@ def _resolve(work_dir: str, data_dir: Path | None, raw: str) -> Found:
     return Found(folder, path)
 
 
-async def _locate(request: Request, chat_id: str, raw: str) -> Found:
+async def _work_dir(request: Request, chat_id: str) -> str:
     found = await request.app.state.chats.find(chat_id)
     if found is None:
         raise HTTPException(404, "Chat not found")
     _, chat = found
     if not chat.work_dir or chat.temporary:
         raise HTTPException(404, "This chat has no folder")
-    return await asyncio.to_thread(_resolve, chat.work_dir, request.app.state.data_dir, raw)
+    return chat.work_dir
+
+
+async def _locate(request: Request, chat_id: str, raw: str) -> Found:
+    work_dir = await _work_dir(request, chat_id)
+    return await asyncio.to_thread(_resolve, work_dir, request.app.state.data_dir, raw)
+
+
+def list_files(work_dir: str, data_dir: Path | None, limit: int) -> dict[str, Any]:
+    """The folder's files, relative, as the file tools list them (no .gitignored files,
+    node_modules, venvs or caches), for the pane's file picker."""
+    folder = _folder(work_dir, data_dir)
+    walk = Walk(folder, folder.root)
+    files: list[str] = []
+    for path, is_dir in walk:
+        if is_dir:
+            continue
+        if len(files) >= limit:
+            return {"files": files, "truncated": True}
+        files.append(folder.rel(path))
+    return {"files": files, "truncated": walk.truncated}
+
+
+@router.get("/api/chats/{chat_id}/files")
+async def folder_files(request: Request, chat_id: str) -> dict[str, Any]:
+    """Every file of the chat's folder the picker can offer (up to MAX_PICKER)."""
+    work_dir = await _work_dir(request, chat_id)
+    return await asyncio.to_thread(list_files, work_dir, request.app.state.data_dir, MAX_PICKER)
 
 
 @router.get("/api/chats/{chat_id}/preview")

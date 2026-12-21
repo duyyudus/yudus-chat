@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from yudus_chat.main import create_app
-from yudus_chat.routes.preview import newest
+from yudus_chat.routes.preview import list_files, newest
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
 TOKEN = "t0ken-for-the-tests-1234"
@@ -156,3 +156,29 @@ def test_newest_stops_early(tmp_path: Path) -> None:
         os.utime(f, ns=(i * 10**9, i * 10**9))
     assert newest(tmp_path) == 4 * 10**9
     assert newest(tmp_path / "missing") == 0
+
+
+def test_the_folders_files_for_the_picker(client: TestClient, site: Path) -> None:
+    (site / ".gitignore").write_bytes(b"*.bin\n")
+    (site / "node_modules" / "x").mkdir(parents=True)
+    (site / "node_modules" / "x" / "index.js").write_bytes(b"")
+    cid = _chat(client, site)
+    res = client.get(f"/api/chats/{cid}/files").json()
+    assert res == {
+        "files": [
+            ".gitignore",
+            "app.js",
+            "css/style.css",
+            "index.html",
+            "logo.png",
+            "notes.md",
+        ],
+        "truncated": False,
+    }
+    assert client.get(f"/api/chats/{_chat(client, None)}/files").status_code == 404
+    assert client.get("/api/chats/nope/files").status_code == 404
+
+
+def test_the_picker_list_stops(site: Path) -> None:
+    res = list_files(str(site), None, 3)
+    assert res == {"files": ["app.js", "css/style.css", "data.bin"], "truncated": True}

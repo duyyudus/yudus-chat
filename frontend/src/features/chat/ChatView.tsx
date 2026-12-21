@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { MOD } from "@/app/shortcuts";
 import { useUi } from "@/app/ui";
 import { ZoomButton } from "@/app/ZoomButton";
 import { Menu, MenuItem, Modal, buttonPrimary, buttonSecondary } from "@/components/Dialog";
@@ -8,6 +9,7 @@ import {
   DashedBubbleIcon,
   DotsIcon,
   DownloadIcon,
+  EyeIcon,
   PencilIcon,
   PinIcon,
   SidebarIcon,
@@ -28,6 +30,7 @@ import { FolderChip } from "./WorkFolder";
 import { ModelPicker } from "./ModelPicker";
 import { AskAboutSelection } from "./SideQuestion";
 import { useChat, useSelection } from "./store";
+import { FilePicker } from "@/features/preview/FilePicker";
 import { PreviewPane } from "@/features/preview/PreviewPane";
 import { FileLinkContext, usePreview } from "@/features/preview/store";
 import { TaskPanel } from "./TaskList";
@@ -218,6 +221,7 @@ function HeaderActions({
   const continuing = useContinue((s) => s.busy);
   const setTemporary = useChat((s) => s.setTemporary);
   const keep = useChat((s) => s.keep);
+  const setPicker = usePreview((s) => s.setPicker);
   const [menu, setMenu] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [keepErr, setKeepErr] = useState<string | null>(null);
@@ -228,6 +232,17 @@ function HeaderActions({
   return (
     <div className="ml-auto flex min-w-0 items-center gap-1.5">
       <ZoomButton />
+      {chat?.work_dir && !chat.temporary && (
+        <button
+          type="button"
+          aria-label="Open a file in the preview"
+          data-tip={`Open a file in the preview (${MOD}+P)`}
+          onClick={() => setPicker(chat.id)}
+          className={iconBtn}
+        >
+          <EyeIcon size={17} />
+        </button>
+      )}
       <FolderChip onSettings={() => !settingsOpen && onSettings()} isNew={!chat && !hasMessages} />
       {!chat && !hasMessages && (
         <button
@@ -497,6 +512,7 @@ export function ChatView() {
         {body}
       </main>
       <PreviewPane chatId={folderChat} />
+      <FilePicker chatId={folderChat} />
     </FileLinkContext.Provider>
   );
 }
