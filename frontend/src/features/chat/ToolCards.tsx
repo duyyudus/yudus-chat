@@ -380,12 +380,15 @@ export function GenericToolCard({ call }: { call: ToolCall }) {
   );
 }
 
-const FILE_TOOLS: Record<string, { label: string; kind: string; Icon: typeof WrenchIcon }> = {
-  list_files: { label: "Listed", kind: "listing", Icon: FolderIcon },
-  read_file: { label: "Read", kind: "file read", Icon: PageIcon },
-  search_files: { label: "Searched", kind: "file search", Icon: SearchIcon },
-  write_file: { label: "Wrote", kind: "file write", Icon: PencilIcon },
-  edit_file: { label: "Edited", kind: "file edit", Icon: PencilIcon },
+const FILE_TOOLS: Record<
+  string,
+  { label: string; verb: string; kind: string; Icon: typeof WrenchIcon }
+> = {
+  list_files: { label: "Listed", verb: "list", kind: "listing", Icon: FolderIcon },
+  read_file: { label: "Read", verb: "read", kind: "file read", Icon: PageIcon },
+  search_files: { label: "Searched", verb: "search", kind: "file search", Icon: SearchIcon },
+  write_file: { label: "Wrote", verb: "write", kind: "file write", Icon: PencilIcon },
+  edit_file: { label: "Edited", verb: "edit", kind: "file edit", Icon: PencilIcon },
 };
 
 /** A file tool: what it worked on in the header; what it wrote, or what it found, inside. */
@@ -393,7 +396,14 @@ export function FileToolCard({ call }: { call: ToolCall }) {
   const waiting = call.status === "needs_approval";
   const [opened, setOpen] = useState<boolean | null>(null);
   const open = opened ?? waiting;
-  const { label, Icon } = FILE_TOOLS[call.name]!;
+  const { label, verb, Icon } = FILE_TOOLS[call.name]!;
+  const title = waiting
+    ? `Wants to ${verb}`
+    : call.status === "error"
+      ? `Couldn't ${verb}`
+      : call.status === "skipped" || call.status === "cancelled"
+        ? `Didn't ${verb}`
+        : label;
   const path = arg(call, "path") || ".";
   const query = arg(call, "query");
   const glob = arg(call, "glob");
@@ -443,7 +453,7 @@ export function FileToolCard({ call }: { call: ToolCall }) {
         className={`${row} ${body ? "hover:bg-surface/40" : "cursor-default"}`}
       >
         <Icon size={16} className="shrink-0 text-accent" />
-        <span className="shrink-0">{waiting ? `Wants to ${call.name.split("_")[0]}` : label}</span>
+        <span className="shrink-0">{title}</span>
         <span className="min-w-0 truncate font-mono text-[12.5px] text-text-muted">{target}</span>
         <Status call={call} />
         {body && (

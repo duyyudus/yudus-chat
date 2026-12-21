@@ -245,7 +245,12 @@ async def test_edit_replaces_one_exact_match(project: Path) -> None:
         old_text="print('hi')",
         new_text="print('bye')",
     )
-    assert r.ok and r.meta == {"path": "src/app/main.py", "replacements": 1, "line": 2}
+    assert r.ok and r.meta == {
+        "path": "src/app/main.py",
+        "replacements": 1,
+        "line": 2,
+        "match": "exact",
+    }
     assert (project / "src" / "app" / "main.py").read_text() == "def main():\n    print('bye')\n"
     r = await call("edit_file", project, path="src/app/main.py", old="nope", new="x")
     assert not r.ok and "wasn't found" in r.text

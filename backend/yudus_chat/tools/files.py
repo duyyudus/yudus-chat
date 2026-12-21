@@ -25,6 +25,7 @@ from weakref import WeakValueDictionary
 import pathspec
 
 from ..chat_files import IMAGE_TYPES
+from . import edit_match
 from .registry import Tool, ToolContext, ToolResult
 
 GROUP = "Files"
@@ -560,7 +561,9 @@ def edit(
     if not path.is_file():
         raise FileToolError(f"There's no file {rel}. To make a new file, use write_file.")
     if not old:
-        raise FileToolError("old_text is empty: give the exact text to replace.")
+        raise FileToolError(
+            "old_text is empty: give the text to replace. To make a file, use write_file."
+        )
     if old == new:
         raise FileToolError("old_text and new_text are the same, so there's nothing to change.")
     data = path.read_bytes()
@@ -571,34 +574,62 @@ def edit(
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise FileToolError(f"{rel} isn't UTF-8 text, so it can't be edited here.") from None
-    # Models write "\n"; a file with Windows line ends gets them in what's put in too.
-    if "\r\n" in text and "\r\n" not in old:
-        old = old.replace("\n", "\r\n")
-        new = new.replace("\r\n", "\n").replace("\n", "\r\n")
-    count = text.count(old)
+    found = edit_match.find(text, old, new)
+    count = len(found.matches)
     if count == 0:
+        at = edit_match.unindented_lines(text, edit_match.strip_line_numbers(old) or old)
+        if at:
+            shown = "\n".join(
+                f"{n:>6}\t{line}"
+                for n, line in zip(at, text.splitlines()[at[0] - 1 :], strict=False)
+            )
+            raise FileToolError(
+                f"old_text is at lines {at[0]} to {at[-1]} of {rel}, but with different "
+                "indentation on different lines, so it can't be told how to indent new_text. "
+                "Copy old_text with the file's indentation, and indent new_text the same way:"
+                f"\n\n{shown}"
+            )
+        hint = edit_match.miss_hint(text, old, new)
         raise FileToolError(
-            f"old_text wasn't found in {rel}. It must match the file exactly, spaces and "
-            "indentation included: read the part again with read_file and copy it."
+            f"old_text wasn't found in {rel}. It must match the file, indentation included "
+            "(spaces at line ends, typographic quotes and line numbers from read_file don't "
+            "matter)." + (f"\n\n{hint}" if hint else " Read the part again with read_file.")
         )
     if count > 1 and not replace_all:
-        at, lines, i = 0, [], text.find(old)
-        while i != -1 and len(lines) < 10:
-            lines.append(str(_line_of(text, i)))
-            at = i + 1
-            i = text.find(old, at)
+        lines = [str(_line_of(text, m.start)) for m in found.matches[:10]]
         raise FileToolError(
             f"old_text is in {rel} {count} times (lines {', '.join(lines)}). Give more of the "
             "text around the place to change so it's found once, or set replace_all to change "
             "every one."
         )
-    first = _line_of(text, text.find(old))
-    text = text.replace(old, new) if replace_all else text.replace(old, new, 1)
-    path.write_bytes((b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8"))
+    changed = edit_match.apply(text, found, replace_all)
+    if changed == text:
+        raise FileToolError(
+            f"The edit leaves {rel} as it is. Line ends follow the file; to change them, "
+            "make old_text and new_text differ only in \\r."
+        )
+    path.write_bytes((b"\xef\xbb\xbf" if bom else b"") + changed.encode("utf-8"))
+    first = _line_of(text, found.matches[0].start)
     n = count if replace_all else 1
-    meta = {"path": rel, "replacements": n, "line": first}
+    meta = {"path": rel, "replacements": n, "line": first, "match": found.how}
     where = f"line {first}" if n == 1 else f"{n} places, first at line {first}"
-    return f"Edited {rel}: replaced the text at {where}.", meta
+    return f"Edited {rel}: replaced the text at {where}{_loose(found.how)}.", meta
+
+
+_LOOSE = {
+    "typography": "plain quotes, dashes and spaces for typographic ones",
+    "trailing spaces": "spaces at line ends ignored",
+    "indentation": "different indentation; new_text was indented to match the file",
+}
+
+
+def _loose(how: str) -> str:
+    """How old_text was matched, for the result, or "" if exactly."""
+    tier, _, numbers = how.partition(", ")
+    parts = (["read_file's line numbers taken off"] if numbers else []) + (
+        [_LOOSE[tier]] if tier in _LOOSE else []
+    )
+    return f" (old_text matched with {', and '.join(parts)})" if parts else ""
 
 
 async def edit_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -748,9 +779,12 @@ EDIT_FILE = _tool(
     title="Edit file",
     description=(
         "Change part of a file in the chat's folder: replace old_text with new_text. old_text "
-        "must match the file exactly, spaces and indentation included, and be found once, so "
-        "give enough lines around the change; or set replace_all to change every match. Read "
-        "the file first. Line numbers from read_file aren't part of the text."
+        "must match the file, indentation included, and be found once, so give enough lines "
+        "around the change; or set replace_all to change every match (e.g. to rename "
+        "something). Read the file first, and copy old_text from it without read_file's line "
+        "numbers. Write line breaks as \\n: the file's own line ends are kept. If there's no "
+        "exact match, typographic quotes, dashes and spaces, spaces at line ends, and "
+        "indentation that is off by the same amount on every line are forgiven."
     ),
     parameters={
         "type": "object",
@@ -773,6 +807,9 @@ EDIT_FILE = _tool(
         "new_string": "new_text",
         "replace": "new_text",
         "replacement": "new_text",
+        "oldstring": "old_text",
+        "newstring": "new_text",
+        "replaceall": "replace_all",
         "all": "replace_all",
     },
     needs_approval=True,

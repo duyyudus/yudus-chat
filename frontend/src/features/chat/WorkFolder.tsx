@@ -111,7 +111,8 @@ export function FolderField() {
             )}
           </div>
           <p className="text-text-faint">
-            Python runs here, and the model is told it works on the files in it.
+            The model can read, search and change the files in it (changes ask first), and Python
+            runs here.
           </p>
         </>
       )}

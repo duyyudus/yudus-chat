@@ -4,6 +4,18 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-21: A forgiving edit_file
+
+- `edit_file` finds old_text even when the model copied it loosely: typographic quotes, dashes and spaces, spaces at line ends, indentation off by the same amount on every line, and `read_file`'s line numbers left in. Windows line ends match plain ones. When nothing matches, the error shows the closest lines. How it works is in [BRIEF.md](BRIEF.md#file-tools-toolsfilespy); the code is `tools/edit_match.py`.
+- Ported from opencode's current edit tool (`packages/core/src/tool/plugin/edit.ts`; the repo moved to anomalyco/opencode), with its MIT notice. It has three tiers and guesses nothing. The indentation and line-number tiers are added here, for local models.
+- Failed file cards say "Couldn't edit" (they said "Edited"). The folder field's hint mentions the file tools.
+
+**Surprises**
+- The live model's own edits matched exactly every time; the loose tiers only ran when it was told to copy badly.
+- Told to send old_text with no indentation at all, nothing matched: the lines are indented 4 and 8 spaces, and only an even shift is forgiven. The error now says where the lines are and shows their indentation; the model then retried correctly on its own.
+
+Not tested: the desktop build. Checked in dev in a browser tab against the live model, on a file with Windows line ends.
+
 ## 2026-12-21: File tools
 
 - In chats with a folder the model gets `list_files`, `read_file`, `search_files`, `write_file` and `edit_file` (`tools/files.py`). Reading runs by itself; writing asks. They show under "Files" in the composer's Tools menu, and as one switch in Settings. How they behave is in [BRIEF.md](BRIEF.md#file-tools-toolsfilespy).
