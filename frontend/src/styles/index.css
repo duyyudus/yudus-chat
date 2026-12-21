@@ -161,6 +161,18 @@ button:disabled {
 .tool-code :where([data-streamdown="code-block"]) {
   margin: 0;
 }
+/* A file in the preview pane: the whole file, not a 400px box (streamdown's inline cap). */
+.preview-text :where(pre, pre code, [data-streamdown="code-block"]) {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.preview-text [data-streamdown="code-block-body"] {
+  max-height: none !important;
+}
+.preview-text :where([data-streamdown="code-block"]) {
+  margin: 0;
+}
 .reply :where(table) {
   font-family: var(--font-sans);
   font-size: 14px;

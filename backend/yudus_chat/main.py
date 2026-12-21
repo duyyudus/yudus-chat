@@ -29,7 +29,7 @@ from .data_lock import DataLock
 from .db_backups import Backups
 from .generation import Generations
 from .guard import AccessGuard, is_loopback
-from .routes import backup, chats, endpoints, mcp, settings, tools
+from .routes import backup, chats, endpoints, mcp, preview, settings, tools
 from .tools import default_registry
 from .tools.fetch_page import close_client
 from .tools.mcp_tools import McpManager
@@ -91,6 +91,8 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.data_dir = data_dir
+    # Signs the preview pane's addresses (routes/preview.py).
+    app.state.preview_secret = token or secrets.token_urlsafe(32)
 
     api = APIRouter(prefix="/api")
 
@@ -111,6 +113,8 @@ def create_app(
         # Keep unknown /api paths from falling through to the SPA's index.html.
         raise HTTPException(status_code=404, detail="Not found")
 
+    # Before `api`, whose catch-all would take /api/chats/{id}/preview, and before the SPA.
+    app.include_router(preview.router)
     app.include_router(api)
 
     if static_dir is not None and (static_dir / "index.html").is_file():

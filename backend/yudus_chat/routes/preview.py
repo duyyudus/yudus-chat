@@ -1,0 +1,215 @@
+"""The preview pane's files: what a chat's folder holds, served so the app can show it.
+
+`GET /api/chats/{id}/preview?path=` says what a file is (its address, kind, size and time), and
+the pane asks again every second or so to see whether it changed. The file itself comes from
+`GET /preview/{chat id}/{key}/{path}`, outside `/api` so pages in the folder can link to each
+other (`style.css`, `img/logo.png`) as they would on disk.
+
+HTML the model wrote must never run as the app: its scripts could call `/api` with the user's
+cookie. So each file is sent with `Content-Security-Policy: sandbox allow-scripts …`, which gives
+the page an opaque origin (`null`) even when opened in a tab of its own, and the pane's iframe is
+sandboxed the same way. A request from such a page carries `Origin: null`, which `guard.py`
+refuses everywhere but here. The key in the address is an HMAC of the chat id with a secret of
+this run (the access token when there is one), so only the app, and pages it served, know it;
+`guard.py` lets `/preview/` through without the token cookie, which a sandboxed frame doesn't
+send.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import mimetypes
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse
+
+from ..tools.files import FileToolError, Folder
+
+router = APIRouter()
+
+PREFIX = "/preview/"
+# What a page may do: run scripts, submit forms (a POST to /api carries `Origin: null` and is
+# refused), show alerts. Not: same origin, top navigation, popups, downloads.
+SANDBOX = "allow-scripts allow-forms allow-modals"
+
+# Windows' registry can map .js to text/plain, which browsers refuse for module scripts.
+TYPES = {
+    ".html": "text/html",
+    ".htm": "text/html",
+    ".js": "text/javascript",
+    ".mjs": "text/javascript",
+    ".css": "text/css",
+    ".json": "application/json",
+    ".svg": "image/svg+xml",
+    ".wasm": "application/wasm",
+    ".md": "text/markdown",
+    ".txt": "text/plain",
+    ".csv": "text/csv",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".avif": "image/avif",
+    ".ico": "image/x-icon",
+    ".bmp": "image/bmp",
+}
+TEXT_TYPES = ("text/", "application/json", "application/javascript", "application/xml")
+
+HTML = {".html", ".htm"}
+IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico", ".bmp"}
+MARKDOWN = {".md", ".markdown"}
+MAX_TEXT = 2_000_000  # bytes the pane shows as text or Markdown
+
+
+def key(secret: str, chat_id: str) -> str:
+    return hmac.new(secret.encode(), chat_id.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def _secret(request: Request) -> str:
+    return request.app.state.preview_secret
+
+
+def content_type(path: Path) -> str:
+    ext = path.suffix.lower()
+    found = TYPES.get(ext) or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    if found.startswith(TEXT_TYPES) and "charset" not in found:
+        found += "; charset=utf-8"
+    return found
+
+
+def _is_binary(path: Path) -> bool:
+    with path.open("rb") as f:
+        return b"\0" in f.read(8192)
+
+
+def kind(path: Path, size: int) -> str:
+    """How the pane shows a file: html, image, markdown, text, or other (not shown)."""
+    ext = path.suffix.lower()
+    if ext in HTML:
+        return "html"
+    if ext in IMAGES:
+        return "image"
+    if size > MAX_TEXT:
+        return "other"
+    if ext in MARKDOWN:
+        return "markdown"
+    ctype = TYPES.get(ext) or mimetypes.guess_type(path.name)[0] or ""
+    if ctype.startswith(TEXT_TYPES) or not _is_binary(path):
+        return "text"
+    return "other"
+
+
+# What an HTML page is checked against for changes: files beside it and below, this deep / many.
+NEAR_DEPTH = 2
+NEAR_FILES = 500
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv"}
+
+
+def newest(folder: Path, depth: int = NEAR_DEPTH, budget: list[int] | None = None) -> int:
+    """The newest modification time (ns) of the files in a folder and its subfolders, so a page
+    reloads when its CSS or scripts change too. Stops after NEAR_FILES files."""
+    budget = budget if budget is not None else [NEAR_FILES]
+    latest = 0
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return 0
+    for entry in entries:
+        if budget[0] <= 0:
+            break
+        try:
+            if entry.is_file(follow_symlinks=False):
+                budget[0] -= 1
+                latest = max(latest, entry.stat(follow_symlinks=False).st_mtime_ns)
+            elif depth > 0 and entry.is_dir(follow_symlinks=False) and entry.name not in SKIP_DIRS:
+                latest = max(latest, newest(Path(entry.path), depth - 1, budget))
+        except OSError:
+            continue
+    return latest
+
+
+def _info(path: Path) -> tuple[str, int, int]:
+    """Kind, size and the time that says it changed."""
+    st = path.stat()
+    k = kind(path, st.st_size)
+    mtime = max(st.st_mtime_ns, newest(path.parent)) if k == "html" else st.st_mtime_ns
+    return k, st.st_size, mtime
+
+
+@dataclass(slots=True)
+class Found:
+    folder: Folder
+    path: Path
+
+
+def _resolve(work_dir: str, data_dir: Path | None, raw: str) -> Found:
+    """The file `raw` names in the folder (a folder's index.html), or HTTPException 404."""
+    root = Path(os.path.realpath(work_dir))
+    if not root.is_dir():
+        raise HTTPException(404, f"The chat's folder {work_dir} isn't there anymore")
+    folder = Folder(root, Path(os.path.realpath(data_dir)) if data_dir else None)
+    try:
+        path = folder.resolve(raw)
+    except FileToolError as exc:
+        raise HTTPException(404, str(exc)) from None
+    if path.is_dir():
+        index = path / "index.html"
+        if not index.is_file():
+            raise HTTPException(404, f"{folder.rel(path)} is a folder")
+        path = index
+    if not path.is_file():
+        raise HTTPException(404, f"{raw} isn't in the chat's folder")
+    return Found(folder, path)
+
+
+async def _locate(request: Request, chat_id: str, raw: str) -> Found:
+    found = await request.app.state.chats.find(chat_id)
+    if found is None:
+        raise HTTPException(404, "Chat not found")
+    _, chat = found
+    if not chat.work_dir or chat.temporary:
+        raise HTTPException(404, "This chat has no folder")
+    return await asyncio.to_thread(_resolve, chat.work_dir, request.app.state.data_dir, raw)
+
+
+@router.get("/api/chats/{chat_id}/preview")
+async def preview_info(request: Request, chat_id: str, path: str) -> dict[str, Any]:
+    """What a file in the chat's folder is, and where the pane loads it from."""
+    found = await _locate(request, chat_id, path)
+    k, size, mtime = await asyncio.to_thread(_info, found.path)
+    rel = found.folder.rel(found.path)
+    return {
+        "path": rel,
+        "url": f"{PREFIX}{chat_id}/{key(_secret(request), chat_id)}/{quote(rel)}",
+        "kind": k,
+        "size": size,
+        "mtime": mtime,
+    }
+
+
+@router.get(PREFIX + "{chat_id}/{token}/{path:path}", include_in_schema=False)
+async def preview_file(request: Request, chat_id: str, token: str, path: str) -> FileResponse:
+    if not hmac.compare_digest(token, key(_secret(request), chat_id)):
+        raise HTTPException(404, "Not found")
+    found = await _locate(request, chat_id, path or ".")
+    return FileResponse(
+        found.path,
+        media_type=content_type(found.path),
+        headers={
+            "Content-Security-Policy": f"sandbox {SANDBOX}",
+            "X-Content-Type-Options": "nosniff",
+            # Module scripts and fetch() from the sandboxed page are cross-origin requests.
+            "Access-Control-Allow-Origin": "*",
+            # Links the page follows mustn't carry the key away.
+            "Referrer-Policy": "no-referrer",
+            "Cache-Control": "no-store",
+        },
+    )

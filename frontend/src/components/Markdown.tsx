@@ -1,9 +1,15 @@
 import { code } from "@streamdown/code";
 import { createMathPlugin } from "@streamdown/math";
-import { memo, type AnchorHTMLAttributes, type ImgHTMLAttributes } from "react";
+import {
+  memo,
+  type AnchorHTMLAttributes,
+  type HTMLAttributes,
+  type ImgHTMLAttributes,
+} from "react";
 // `streamdown/core` leaves out rehype-raw: raw HTML in model output is shown as text.
 import { Streamdown } from "streamdown/core";
 import "katex/dist/katex.min.css";
+import { looksLikeFile, useFileLink } from "@/features/preview/store";
 import { linkCitations, type Sources } from "@/lib/citations";
 import { normalizeMathDelimiters } from "@/lib/mathDelimiters";
 import { remarkMathSyntax } from "@/lib/mathSyntax";
@@ -37,7 +43,36 @@ function Image({ src, alt, title }: ImgHTMLAttributes<HTMLImageElement>) {
   return <img src={src} alt={alt} title={title} className="my-4 max-w-full rounded-lg" />;
 }
 
-const components = { a: Link, img: Image };
+/** Inline code; a file name (`site/index.html`) in a chat with a folder opens in the preview. */
+function InlineCode({ className, children }: HTMLAttributes<HTMLElement>) {
+  const open = useFileLink();
+  const style = `rounded bg-muted px-1.5 py-0.5 font-mono text-sm ${className ?? ""}`;
+  const text = typeof children === "string" ? children : "";
+  if (!open || !looksLikeFile(text)) {
+    return (
+      <code className={style} data-streamdown="inline-code">
+        {children}
+      </code>
+    );
+  }
+  return (
+    <code
+      role="link"
+      tabIndex={0}
+      title={`Preview ${text}`}
+      onClick={() => open(text.trim())}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") open(text.trim());
+      }}
+      className={`${style} cursor-pointer underline decoration-text-faint decoration-dotted underline-offset-4 hover:text-link hover:decoration-current`}
+      data-streamdown="inline-code"
+    >
+      {children}
+    </code>
+  );
+}
+
+const components = { a: Link, img: Image, inlineCode: InlineCode };
 
 interface Props {
   children: string;

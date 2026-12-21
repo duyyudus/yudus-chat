@@ -2,17 +2,9 @@
 
 Open work only. Delete an item when it is done; [LOG.md](LOG.md) takes it from there. Check new features against the scope in [BRIEF.md](BRIEF.md#1-scope) first.
 
-## Next: a preview pane
-
-A pane beside the chat that shows a file from the chat's folder: HTML rendered, images, Markdown and text as they are. It opens from a file name in a card or reply, reloads when the file changes, and works the same in the window and in a browser tab.
-
-- Agent HTML must never run with the app's origin, or its scripts could call `/api` with the user's cookie. Serve it in an iframe with `sandbox="allow-scripts"` and no `allow-same-origin` (its origin is then `null`, which `guard.py` refuses), or from a port of its own.
-- Relative links (CSS, scripts, images) must still load from the folder.
-- Keep the pane's frame separate from what it shows, so a browser view can take its place later.
-
-Work in a folder is otherwise built (2026-12-21): how it works is in [BRIEF.md](BRIEF.md), what each step found in [LOG.md](LOG.md).
-
 ## Work in a folder: later
+
+Work in a folder is built (2026-12-21), the preview pane included: how it works is in [BRIEF.md](BRIEF.md), what each step found in [LOG.md](LOG.md).
 
 ### If wanted
 
@@ -25,6 +17,7 @@ Work in a folder is otherwise built (2026-12-21): how it works is in [BRIEF.md](
 - What happens to a branch's changes when the user switches to another version of a reply: nothing for now (the files are as they are; the other version's undo button still works). Offer undo on switching?
 - Files the model must not touch inside the folder beyond `.git` (written by nothing now): `.env`, keys. Refuse them, or ask every time even when the chat allows writing?
 - Should `edit_file` refuse a file the model hasn't read in this reply, or that changed since it read it?
+- The preview pane opens only from a file name in a reply or a card. Is a way to open any file of the folder wanted (a path box, or a file list)?
 
 ## To verify
 
@@ -39,6 +32,7 @@ Built and covered by tests, with no record of a try against the real thing:
 ## To fix or watch
 
 - **Search engines.** On 2026-12-19 ddgs's DuckDuckGo endpoint, Mojeek and Startpage all answered with a bot check, so tier 1 uses Yahoo and our own DuckDuckGo Lite and Bing engines (`tools/ddgs_engines.py`), with Firefox fingerprints pinned; tier 2 keeps ddgs's engines as fallback. Run `uv run pytest -m live` now and then, and update `ddgs` when engines break. The live test passes as long as one search engine works. Drop `tools/yahoo.py` once ddgs fixes its Yahoo engine (its issues 499, 503 and 506).
+- **Chat header overflows at 768px with the sidebar open**: the page scrolls sideways by about 100px. Seen while testing the preview pane; it happens without the pane too.
 - **Log noise on Windows.** Sites that reset connections log harmless `ConnectionResetError`s from asyncio.
 
 ## To decide

@@ -114,6 +114,18 @@ export const ChecklistIcon = (p: IconProps) => (
     <path d="M11 6h10M11 12h10M11 18h10" />
   </Icon>
 );
+export const EyeIcon = (p: IconProps) => (
+  <Icon strokeWidth={1.8} {...p}>
+    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+    <circle cx="12" cy="12" r="3" />
+  </Icon>
+);
+export const ExternalIcon = (p: IconProps) => (
+  <Icon strokeWidth={1.8} {...p}>
+    <path d="M14 4h6v6M20 4l-9 9" />
+    <path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />
+  </Icon>
+);
 export const UndoIcon = (p: IconProps) => (
   <Icon strokeWidth={1.8} {...p}>
     <path d="M9 14 4 9l5-5" />

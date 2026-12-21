@@ -4,6 +4,22 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-21: The preview pane
+
+- A pane on the right shows a file of the chat's folder: HTML pages run, images, Markdown rendered, code highlighted. A file name in a reply, or the eye button on a file card, opens it, and it reloads when the file (or for a page, its CSS and scripts) changes.
+- Pages the model wrote run sandboxed, with an origin of their own: they can load their own files but not the app's API, cookies or storage. Files are served from a keyed address outside `/api`, so relative links work.
+
+**Surprises**
+- The in-app browser used for testing refuses every iframe with a `sandbox` attribute (`ERR_BLOCKED_BY_CLIENT`), even `allow-scripts` alone, while the same frame without it loads. It's that browser's rule. HTML was checked in headless Chrome instead, with a probe page, both on its own and inside a frame sandboxed like the pane's: origin `null`, `/api` refused, cookies, storage and the parent window blocked, its own CSS loaded; the model's click-counter page showed with its styles.
+- At first the pane took its full 560px and left the chat 220px wide. It now gives way, down to 320px, before the chat gets narrower than 420px.
+- streamdown caps a code block at 400px with an inline style, so a file showed in a small box inside the pane. The pane lifts the cap.
+- A file changed outside the app (appended from a shell) showed in the pane within about a second.
+
+- In the desktop window (WebView2) the pane works as in a browser: the probe page showed the same results, the model's page ran (its button counted clicks), and editing a file on disk reloaded the pane. The window's `pywebview` bridge isn't in the page. WebView2 does give the frame `chrome.webview`, the channel pywebview's calls travel on, and pywebview's handler doesn't check which frame a message came from. But a message posted from the sandboxed frame never reached it (neither a printed `console` call nor an alert box): WebView2 raises the window's message event for the top-level page only.
+- Dragging the pane's edge resizes it, up to where the chat would be narrower than 420px; double-clicking resets it to 560px. The width is kept.
+
+Not tested: "open in a new tab" from the desktop window (it goes to the system browser, like other `target=_blank` links); a token on the LAN in a real browser (covered by tests).
+
 ## 2026-12-21: A task list
 
 - In a folder, the model can keep a task list with `todo_write` (opencode's `todowrite`, ported with its notice). The latest list is pinned above the message box with what's done and what's in progress, and each update is a card in the reply.

@@ -75,10 +75,10 @@ backend/yudus_chat/
   folder_prompt.py    the system prompt for a chat in a folder
   folder_context.py   the folder's file tree and instruction files, for that prompt
   tools/              registry, web_search, fetch_page, run_python, draw, files, todo, mcp_tools
-  routes/             the HTTP API
+  routes/             the HTTP API; preview.py serves the folder's files to the preview pane
 frontend/src/
   app/                shell, shortcuts, appearance
-  features/           chat, composer, sidebar, settings
+  features/           chat, composer, sidebar, settings, preview
   lib/                API, SSE, citations, files, desktop bridge…
 packaging/            PyInstaller spec, icon         scripts/dev.py   dev mode
 docs/mockup/          the original design            tests/           pytest
@@ -124,6 +124,7 @@ JSON under `/api`; the generated reference is at `/api/docs`.
 | `POST /chats/{id}/messages`, `POST /chats/{id}/regenerate` | **SSE**: send / write another version (`once`: another model for this reply only) |
 | `GET /chats/{id}/stream`, `POST /chats/{id}/stop` | **SSE**: re-attach to a running reply, from its start (204 if none); cancel it |
 | `POST /chats/{id}/tool-approval` | `{call_id, approve, always?}` |
+| `GET /chats/{id}/preview?path=` | A file of the chat's folder for the preview pane: `path`, `url`, `kind` (html, image, markdown, text, other), `size`, `mtime` |
 | `GET/POST /chats/{id}/messages/{message_id}/undo` | What undoing a reply's file changes does (`replies`, `files`); do it (`{replies}`: the list the user saw, or 409) |
 | `POST /chats/{id}/attachments`, `GET …/{attachment_id}` | Upload (base64 JSON), then send by id; serve a file |
 | `GET /chats/{id}/tool-images/{file}` | An image a tool returned |
@@ -267,6 +268,7 @@ Three screens: conversation, new chat, settings (Endpoints, Models, Tools, Chat 
 - **Sidebar:** pinned chats, then by date; search in titles and text; `⋯` menu and select mode. A dot marks chats that are writing, waiting for approval or have an unseen reply.
 - **Messages:** reasoning, text and tool cards in order; two or more tool calls with no text or reasoning between them (across rounds too) share one closed line, "Used N tools", that opens to show each card; it opens by itself while a call waits for Run, and the calls' images stay shown below it while closed; copy as Markdown or plain text (tables tab-separated), regenerate (also with another model), versions, stats. `[n]` links to its search result.
 - **Working folder:** a button in the header. On the new-chat screen it says "Work in folder" and opens the folder dialog in the desktop window, or the chat settings in a browser tab, where the path is pasted; once set it shows the folder's name and opens the chat settings. Hidden for temporary chats; turning one on clears the folder. "Continue in a new chat" keeps the folder.
+- **Preview pane** (`features/preview/`, `routes/preview.py`): a pane on the right that shows one file of the chat's folder. A file name in inline code in a reply (`site/index.html`) and the eye button on a file card open it. HTML runs in a sandboxed frame; images show as images; Markdown is rendered; other text is highlighted (plain past 300,000 characters). Files over 2 MB, and binary ones, only get "open in a new tab". The pane asks every 1.5 s, while the window is visible, whether the file changed (for a page, any file beside or up to two folders below it, at most 500), and reloads when it did; the header also has Reload, open in a new tab, and close. It is dragged wider or narrower (double-click resets), gives way to keep the chat 420px wide, and covers the chat in windows narrower than 1024px. The frame and what it shows are separate components (`PaneFrame`, `PreviewBody`), so a browser view can take the body's place later.
 - **Composer:** attachments (button, drop, paste), Web search, Tools, Think, Send / Stop. 10 files per message; images to 20 MB, scaled to 2048 px in the browser; UTF-8 text to 2 MB; PDFs to 20 MB, as text only (`pdf.py`): the text is extracted when the file is added, and it, not the PDF, is what is stored. The model gets up to 200,000 characters per file. The composer shows each file's rough token count and warns when the files won't fit the context.
 - **Background replies:** when the window isn't in front, the tab title says so, a system notification is shown if turned on, and the desktop window flashes its taskbar button.
 - **Shortcuts** are in `app/shortcuts.ts`; Ctrl+/ lists them.
@@ -307,6 +309,7 @@ Source Serif 4 for replies (or sans, a setting), Inter for the interface, JetBra
 - **Other websites** (`guard.py`, in front of everything): a request from another `Origin` gets 403. Without a token, `Host` must be a loopback name (else 421), which stops DNS rebinding; otherwise any web page could reach MCP commands and `run_python`.
 - **LAN:** a host beyond loopback needs `--token`. The `/?token=…` link sets an HttpOnly, SameSite=Strict cookie; scripts send `Authorization: Bearer`. With a token every request needs it, loopback included.
 - API keys (endpoints, search services) are in SQLite in the user data folder, and so also in its copies. They never go back to the frontend.
+- **The preview pane's pages** (`routes/preview.py`): HTML the model wrote must never run as the app, or its scripts could call `/api` with the user's cookie. Files are served from `/preview/{chat id}/{key}/{path}`, outside `/api`, so a page's relative links work. Each response has `Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals` (an opaque origin even when opened in its own tab), `nosniff`, `no-referrer` and `Access-Control-Allow-Origin: *`, and the pane's iframe has the same sandbox. A sandboxed page's requests carry `Origin: null`, which `guard.py` allows only under `/preview/`. The key is an HMAC of the chat id with the access token (or a secret made at each start), so the guard lets `/preview/` through without the token cookie, which a sandboxed frame doesn't send. Paths resolve as the file tools' do: inside the folder, links followed, not in the app's data folder.
 - Replies are rendered without raw HTML. Links get `rel="noopener noreferrer"`. Attachments are served with `nosniff` and a sandbox CSP.
 - Fetched text is marked as untrusted data, in each result and in the system prompt.
 - Logs have warnings and a few status lines, never conversations. The windowed build writes them to `yudus-chat.log`.

@@ -28,6 +28,8 @@ import { FolderChip } from "./WorkFolder";
 import { ModelPicker } from "./ModelPicker";
 import { AskAboutSelection } from "./SideQuestion";
 import { useChat, useSelection } from "./store";
+import { PreviewPane } from "@/features/preview/PreviewPane";
+import { FileLinkContext, usePreview } from "@/features/preview/store";
 import { TaskPanel } from "./TaskList";
 import { ChatComposer, Thread } from "./Thread";
 import { pathTo } from "./tree";
@@ -356,6 +358,13 @@ export function ChatView() {
   const current = findModel(data, selection?.endpointId, selection?.modelId);
   const path = useMemo(() => pathTo(messages, leafId), [messages, leafId]);
   const isTemp = chat ? chat.temporary : temporary;
+  // A saved chat with a folder: file names in it open in the preview pane.
+  const folderChat = chat && chat.work_dir && !chat.temporary ? chat.id : null;
+  const showFile = usePreview((s) => s.show);
+  const openFile = useMemo(
+    () => (folderChat ? (file: string) => showFile(folderChat, file) : null),
+    [folderChat, showFile],
+  );
 
   const empty = path.length === 0;
   const { scrollRef, onScroll, atBottom, jump, stick } = useFollowScroll(path, chat?.id ?? null);
@@ -462,27 +471,32 @@ export function ChatView() {
   }
 
   return (
-    <main className="relative flex min-w-0 flex-1 flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-4 shadow-[inset_0_-1px_0_var(--color-surface)]">
-        {!sidebarOpen && (
-          <button
-            type="button"
-            aria-label="Open sidebar"
-            onClick={toggleSidebar}
-            className="flex size-9 items-center justify-center rounded-lg text-text-muted hover:bg-surface"
-          >
-            <SidebarIcon size={18} />
-          </button>
-        )}
-        <ModelPicker />
-        {used !== null && !empty && <ContextMeter used={used} size={model?.context_len ?? null} />}
-        <HeaderActions
-          onSettings={() => setSettingsOpen(!settingsOpen)}
-          settingsOpen={settingsOpen}
-        />
-      </header>
-      {settingsOpen && <ChatSettingsPanel onClose={() => setSettingsOpen(false)} />}
-      {body}
-    </main>
+    <FileLinkContext.Provider value={openFile}>
+      <main className="relative flex min-w-0 flex-1 flex-col lg:min-w-[420px]">
+        <header className="flex h-14 shrink-0 items-center gap-2 px-4 shadow-[inset_0_-1px_0_var(--color-surface)]">
+          {!sidebarOpen && (
+            <button
+              type="button"
+              aria-label="Open sidebar"
+              onClick={toggleSidebar}
+              className="flex size-9 items-center justify-center rounded-lg text-text-muted hover:bg-surface"
+            >
+              <SidebarIcon size={18} />
+            </button>
+          )}
+          <ModelPicker />
+          {used !== null && !empty && (
+            <ContextMeter used={used} size={model?.context_len ?? null} />
+          )}
+          <HeaderActions
+            onSettings={() => setSettingsOpen(!settingsOpen)}
+            settingsOpen={settingsOpen}
+          />
+        </header>
+        {settingsOpen && <ChatSettingsPanel onClose={() => setSettingsOpen(false)} />}
+        {body}
+      </main>
+      <PreviewPane chatId={folderChat} />
+    </FileLinkContext.Provider>
   );
 }

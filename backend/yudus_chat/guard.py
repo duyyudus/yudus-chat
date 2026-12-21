@@ -11,6 +11,10 @@ Two threats, two checks:
   browser signs in once by opening `/?token=…`, which sets an HttpOnly, SameSite=Strict cookie;
   scripts can send `Authorization: Bearer …` instead. Names on the LAN vary (IP, hostname), so
   with a token the `Host` check is left to the token: a rebinding page never has the cookie.
+
+One exception: `/preview/…` (routes/preview.py) serves a chat folder's files to the preview
+pane. A key in the address stands in for the token there, and `Origin: null` (the sandboxed
+pages it serves) is let through, but only there.
 """
 
 from __future__ import annotations
@@ -71,6 +75,9 @@ class AccessGuard:
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
         host = headers.get("host", "")
         is_api = scope["path"] == "/api" or scope["path"].startswith("/api/")
+        # Files of a chat's folder for the preview pane (routes/preview.py): the key in the
+        # address stands in for the token, and their pages are sandboxed (`Origin: null`).
+        is_preview = scope["path"].startswith("/preview/")
 
         if not self.token and not _is_local_name(_hostname(host)):
             await _deny(
@@ -83,11 +90,11 @@ class AccessGuard:
             return
 
         origin = headers.get("origin")
-        if origin is not None and not self._origin_ok(origin, host):
+        if origin is not None and not self._origin_ok(origin, host, is_preview):
             await _deny(send, scope, 403, "Requests from other sites aren't allowed.", is_api)
             return
 
-        if self.token:
+        if self.token and not is_preview:
             query = dict(parse_qsl(scope.get("query_string", b"").decode("latin-1")))
             if not is_api and "token" in query:
                 await self._sign_in(scope, send, query)
@@ -105,7 +112,9 @@ class AccessGuard:
 
         await self.app(scope, receive, send)
 
-    def _origin_ok(self, origin: str, host: str) -> bool:
+    def _origin_ok(self, origin: str, host: str, preview: bool = False) -> bool:
+        if preview and origin == "null":
+            return True
         parts = urlsplit(origin)
         if parts.scheme not in ("http", "https") or not parts.netloc:
             return False  # includes "null" (sandboxed frames, file://)

@@ -3,6 +3,7 @@ import {
   ChecklistIcon,
   ChevronDownIcon,
   CodeIcon,
+  EyeIcon,
   FolderIcon,
   GlobeIcon,
   PageIcon,
@@ -13,6 +14,7 @@ import {
 } from "@/components/icons";
 import { Markdown } from "@/components/Markdown";
 import { useThisChat, type ToolCall } from "./store";
+import { useFileLink } from "@/features/preview/store";
 import { TodoItems } from "./TaskList";
 import { doneCount, type Todo } from "./todos";
 import { ToolImages, type ToolImage } from "./ToolImages";
@@ -426,6 +428,7 @@ export function FileToolCard({ call }: { call: ToolCall }) {
   // A diff starts closed, also while waiting: the header's counts say how big it is.
   const open = opened ?? (waiting && diff === undefined);
   const { label, verb, Icon } = FILE_TOOLS[call.name]!;
+  const showFile = useFileLink();
   const title = waiting
     ? `Wants to ${verb}`
     : call.status === "error"
@@ -493,34 +496,54 @@ export function FileToolCard({ call }: { call: ToolCall }) {
       : call.name === "edit_file"
         ? `Make this change to ${path}?`
         : undefined;
+  // A file it read or wrote can be opened in the preview pane (chats with a folder).
+  const canShow =
+    !!showFile &&
+    ["read_file", "write_file", "edit_file"].includes(call.name) &&
+    call.status === "done" &&
+    call.ok !== false &&
+    path !== ".";
   return (
     <div className={`${card} ${waiting ? "border-accent/60" : ""}`}>
-      <button
-        type="button"
-        onClick={() => body && setOpen(!open)}
-        aria-expanded={body ? open : undefined}
-        className={`${row} ${body ? "hover:bg-surface/40" : "cursor-default"}`}
-      >
-        <Icon size={16} className="shrink-0 text-accent" />
-        <span className="shrink-0">{title}</span>
-        <span className="min-w-0 truncate font-mono text-[12.5px] text-text-muted">{target}</span>
-        {binary ? (
-          <span className="shrink-0 text-[12px] text-danger">replaces a binary file</span>
-        ) : diff !== undefined && (added || removed) ? (
-          <span className="shrink-0 font-mono text-[12px]">
-            <span className="text-online">+{added}</span>{" "}
-            <span className="text-danger">−{removed}</span>
-          </span>
-        ) : null}
-        <Status call={call} />
-        {body && (
-          <ChevronDownIcon
-            size={12}
-            strokeWidth={2.4}
-            className={`shrink-0 text-text-muted ${open ? "rotate-180" : ""}`}
-          />
+      <div className="flex items-center">
+        <button
+          type="button"
+          onClick={() => body && setOpen(!open)}
+          aria-expanded={body ? open : undefined}
+          className={`${row} min-w-0 flex-1 ${body ? "hover:bg-surface/40" : "cursor-default"}`}
+        >
+          <Icon size={16} className="shrink-0 text-accent" />
+          <span className="shrink-0">{title}</span>
+          <span className="min-w-0 truncate font-mono text-[12.5px] text-text-muted">{target}</span>
+          {binary ? (
+            <span className="shrink-0 text-[12px] text-danger">replaces a binary file</span>
+          ) : diff !== undefined && (added || removed) ? (
+            <span className="shrink-0 font-mono text-[12px]">
+              <span className="text-online">+{added}</span>{" "}
+              <span className="text-danger">−{removed}</span>
+            </span>
+          ) : null}
+          <Status call={call} />
+          {body && (
+            <ChevronDownIcon
+              size={12}
+              strokeWidth={2.4}
+              className={`shrink-0 text-text-muted ${open ? "rotate-180" : ""}`}
+            />
+          )}
+        </button>
+        {canShow && (
+          <button
+            type="button"
+            aria-label={`Preview ${path}`}
+            title="Preview"
+            onClick={() => showFile(path)}
+            className="mr-2 flex size-7 shrink-0 items-center justify-center rounded-md text-text-muted hover:bg-surface-2 hover:text-text"
+          >
+            <EyeIcon size={15} />
+          </button>
         )}
-      </button>
+      </div>
       {open && body && <div className="flex flex-col gap-2.5 px-3.5 pb-3">{body}</div>}
       <ApprovalBar call={call} what={call.name} question={question} />
     </div>
