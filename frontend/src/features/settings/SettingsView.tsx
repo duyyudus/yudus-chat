@@ -429,7 +429,7 @@ function EndpointCard({ entry }: { entry: EndpointModels }) {
         <StatusDot status={status} />
         <input
           aria-label="Endpoint name"
-          title="Click to rename. Leave it empty to name it after the server and address."
+          data-tip="Click to rename. Leave it empty to name it after the server and address."
           placeholder="Automatic"
           value={nameDraft ?? ep.name}
           onChange={(e) => setNameDraft(e.target.value)}
@@ -437,7 +437,10 @@ function EndpointCard({ entry }: { entry: EndpointModels }) {
           onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
           className="min-w-0 rounded-md bg-transparent px-1 text-[14.5px] font-semibold outline-none [field-sizing:content] placeholder:text-text-faint hover:bg-surface-2 focus:bg-bg"
         />
-        <span className="min-w-0 truncate text-xs text-text-faint" title={entry.error ?? undefined}>
+        <span
+          className="min-w-0 truncate text-xs text-text-faint"
+          data-tip={entry.error ?? undefined}
+        >
           {statusLine(entry)}
         </span>
         <div className="ml-auto flex items-center gap-2">

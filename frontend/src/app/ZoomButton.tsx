@@ -38,7 +38,7 @@ export function ZoomButton() {
     <button
       type="button"
       aria-label={`Zoom ${percent}%, reset to 100%`}
-      title={`Reset zoom to 100% (${MOD}+0)`}
+      data-tip={`Reset zoom to 100% (${MOD}+0)`}
       onClick={() => void resetZoom().then(setZoom, () => {})}
       className="h-8 shrink-0 rounded-lg px-2 text-[12px] text-text-muted tabular-nums hover:bg-surface hover:text-text"
     >

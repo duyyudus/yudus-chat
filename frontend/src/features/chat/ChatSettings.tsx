@@ -208,7 +208,7 @@ export function ChatSettingsPanel({ onClose }: { onClose: () => void }) {
                 <button
                   type="button"
                   aria-label={`Ask before running ${name}`}
-                  title="Ask before each run again"
+                  data-tip="Ask before each run again"
                   onClick={() =>
                     void save({ allow_tools: chat.allow_tools.filter((n) => n !== name) })
                   }

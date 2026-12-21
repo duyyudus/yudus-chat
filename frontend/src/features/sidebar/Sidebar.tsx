@@ -248,7 +248,7 @@ export function Sidebar() {
           <button
             type="button"
             aria-label="Keyboard shortcuts"
-            title={`Keyboard shortcuts (${MOD}+/)`}
+            data-tip={`Keyboard shortcuts (${MOD}+/)`}
             onClick={() => useUi.getState().setShortcutsOpen(true)}
             className="flex size-9 items-center justify-center rounded-lg text-text-faint hover:bg-surface hover:text-text"
           >
@@ -274,7 +274,7 @@ function ReplyDot({ chat, unseen }: { chat: ChatSummary; unseen: boolean }) {
     <span
       role="img"
       aria-label={label}
-      title={label}
+      data-tip={label}
       className={`ml-auto size-2 shrink-0 rounded-full ${color}`}
     />
   );
@@ -349,7 +349,7 @@ function ChatRow({
         onClick={onClick}
         aria-current={active ? "page" : undefined}
         aria-pressed={selecting ? checked : undefined}
-        title={chat.title}
+        data-tip={chat.title}
         className="flex h-full min-w-0 flex-1 items-center gap-2.5 px-2 text-left text-[14px] text-text-soft"
       >
         {selecting && (

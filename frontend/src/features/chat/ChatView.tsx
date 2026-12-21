@@ -163,7 +163,7 @@ function ContextMeter({ used, size }: { used: number; size: number | null }) {
   return (
     <div
       className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] text-text-muted tabular-nums"
-      title={
+      data-tip={
         size
           ? `Context: ${used.toLocaleString()} of ${size.toLocaleString()} tokens (${Math.round(frac * 100)}%)`
           : `Context: ${used.toLocaleString()} tokens`
@@ -229,7 +229,7 @@ function HeaderActions({
           type="button"
           aria-pressed={temporary}
           onClick={() => setTemporary(!temporary)}
-          title="Temporary chats are never saved and don't appear in the sidebar"
+          data-tip="Temporary chats are never saved and don't appear in the sidebar"
           className="flex h-8 items-center gap-1.5 rounded-lg border border-border px-2.5 text-[12.5px] text-text-muted hover:bg-surface aria-[pressed=true]:border-accent aria-[pressed=true]:text-accent"
         >
           <DashedBubbleIcon size={14} />
@@ -244,7 +244,7 @@ function HeaderActions({
           <button
             type="button"
             disabled={streaming}
-            title={keepErr ?? "Save this chat to the sidebar"}
+            data-tip={keepErr ?? "Save this chat to the sidebar"}
             onClick={() => {
               setKeepErr(null);
               keep().catch((e: unknown) => setKeepErr(e instanceof Error ? e.message : String(e)));
@@ -258,7 +258,7 @@ function HeaderActions({
       <button
         type="button"
         aria-label="Chat settings"
-        title="Chat settings"
+        data-tip="Chat settings"
         aria-pressed={settingsOpen}
         onClick={onSettings}
         className={iconBtn}

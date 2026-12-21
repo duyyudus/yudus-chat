@@ -130,7 +130,7 @@ function ToolsMenu({
         <div
           role="menu"
           style={{ maxHeight: room }}
-          className="absolute bottom-[calc(100%+8px)] left-0 z-20 w-[320px] in-data-side:max-w-full overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.4)]"
+          className="absolute bottom-[calc(100%+8px)] left-0 z-20 w-[280px] in-data-side:max-w-full overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.4)]"
         >
           {servers.map((server) => {
             const group = tools.filter((t) => (t.server ?? null) === server);
@@ -157,31 +157,28 @@ function ToolsMenu({
                     type="button"
                     role="menuitemcheckbox"
                     aria-checked={t.on}
+                    data-tip={t.description}
+                    data-tip-side="right"
                     onClick={() => onToggle({ [t.name]: !t.on })}
-                    className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-surface-2"
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-surface-2"
                   >
                     <span
                       aria-hidden="true"
-                      className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border ${
+                      className={`flex size-4 shrink-0 items-center justify-center rounded border ${
                         t.on ? "border-accent bg-accent text-white" : "border-border"
                       }`}
                     >
                       {t.on && <CheckIcon size={11} strokeWidth={3} />}
                     </span>
-                    <span className="min-w-0">
-                      <span className="flex items-center gap-1.5 font-mono text-[12.5px] text-text">
-                        <span className="truncate">
-                          {t.server ? t.name.slice(t.server.length + 2) || t.name : t.name}
+                    <span className="flex min-w-0 items-center gap-1.5 font-mono text-[12.5px] text-text">
+                      <span className="truncate">
+                        {t.server ? t.name.slice(t.server.length + 2) || t.name : t.name}
+                      </span>
+                      {t.asks && (
+                        <span className="shrink-0 rounded border border-border px-1 font-sans text-[10.5px] text-text-muted">
+                          asks first
                         </span>
-                        {t.asks && (
-                          <span className="shrink-0 rounded border border-border px-1 font-sans text-[10.5px] text-text-muted">
-                            asks first
-                          </span>
-                        )}
-                      </span>
-                      <span className="line-clamp-2 block text-[12px] leading-snug text-text-faint">
-                        {t.description}
-                      </span>
+                      )}
                     </span>
                   </button>
                 ))}
@@ -411,7 +408,7 @@ export function Composer({
         <button
           type="button"
           aria-label="Attach files"
-          title={
+          data-tip={
             vision === false
               ? "Attach PDFs or text files (this model doesn't take images)"
               : "Attach images, PDFs or text files (or drop / paste them)"
@@ -427,7 +424,7 @@ export function Composer({
             aria-pressed={webOn}
             disabled={!!toolsOffReason}
             onClick={() => onToggleTools(Object.fromEntries(webTools.map((t) => [t.name, !webOn])))}
-            title={
+            data-tip={
               toolsOffReason ??
               (webOn ? "Web search is on for this chat" : "Turn on web search for this chat")
             }
@@ -444,7 +441,7 @@ export function Composer({
           <button
             type="button"
             onClick={() => onThink(THINK_NEXT[think])}
-            title={THINK_TITLE[think]}
+            data-tip={THINK_TITLE[think]}
             aria-label={`Thinking: ${think}`}
             className={`${pill} ${think === "on" ? pillOn : pillOff}`}
           >
@@ -461,7 +458,7 @@ export function Composer({
             type="button"
             onClick={onStop}
             aria-label="Stop generating"
-            title="Stop"
+            data-tip="Stop"
             className="ml-auto flex size-9 items-center justify-center rounded-[10px] bg-text text-bg hover:opacity-90"
           >
             <StopIcon />
@@ -471,7 +468,7 @@ export function Composer({
             type="submit"
             disabled={!canSend}
             aria-label="Send"
-            title="Send (Enter)"
+            data-tip="Send (Enter)"
             className="ml-auto flex size-9 items-center justify-center rounded-[10px] bg-accent text-white hover:brightness-110 disabled:opacity-40"
           >
             <ArrowUpIcon size={16} />

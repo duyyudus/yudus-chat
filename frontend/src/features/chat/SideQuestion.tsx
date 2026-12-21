@@ -221,7 +221,7 @@ function Popup({ side, shown }: { side: Side; shown: boolean }) {
         <button
           type="button"
           aria-label="Side question settings"
-          title="System prompt and sampling"
+          data-tip="System prompt and sampling"
           aria-pressed={settingsOpen}
           onClick={() => setSettingsOpen(!settingsOpen)}
           className="ml-auto flex size-8 shrink-0 items-center justify-center rounded-lg text-text-muted hover:bg-surface-2 hover:text-text"
@@ -231,7 +231,7 @@ function Popup({ side, shown }: { side: Side; shown: boolean }) {
         <button
           type="button"
           aria-label="Close side question"
-          title="Close (Esc)"
+          data-tip="Close (Esc)"
           onClick={dismiss}
           className="flex size-8 shrink-0 items-center justify-center rounded-lg text-text-muted hover:bg-surface-2 hover:text-text"
         >

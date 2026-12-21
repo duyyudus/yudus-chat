@@ -1,6 +1,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { ConfirmDialog } from "@/components/Dialog";
+import { TooltipLayer } from "@/components/Tooltip";
 import { ChatView } from "@/features/chat/ChatView";
 import { SidePopups } from "@/features/chat/SideQuestion";
 import { useChatListNews } from "@/features/chat/notify";
@@ -40,6 +41,7 @@ function Shell() {
       <SidePopups />
       <ConfirmDialog />
       <ShortcutsDialog />
+      <TooltipLayer />
     </div>
   );
 }

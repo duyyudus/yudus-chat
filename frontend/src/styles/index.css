@@ -173,6 +173,17 @@ button:disabled {
   background: var(--color-text-faint);
   animation: typing 1s ease-in-out infinite;
 }
+.tooltip {
+  animation: tooltip-in 120ms ease-out;
+}
+
+@keyframes tooltip-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
 @keyframes typing {
   0%,
   100% {

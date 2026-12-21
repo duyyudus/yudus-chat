@@ -90,7 +90,7 @@ function CopyButton({
     <button
       type="button"
       aria-label={label}
-      title={title}
+      data-tip={title}
       onClick={() => {
         copyText(plain ? toPlainText(text) : text).then(
           () => {
@@ -128,7 +128,7 @@ export function Attachments({
             href={url(a)}
             target="_blank"
             rel="noopener noreferrer"
-            title={a.name}
+            data-tip={a.name}
             className="block overflow-hidden rounded-xl border border-border"
           >
             <img
@@ -243,7 +243,7 @@ export function UserBubble({ message, branch, canEdit, onEdit }: UserProps) {
         <button
           type="button"
           aria-label="Edit message"
-          title="Edit"
+          data-tip="Edit"
           data-edit-message
           disabled={!canEdit}
           onClick={() => {
@@ -413,7 +413,7 @@ function RegenerateWith({
       <button
         type="button"
         aria-label="Regenerate with another model"
-        title="Regenerate with another model"
+        data-tip="Regenerate with another model"
         aria-haspopup="listbox"
         aria-expanded={!!open}
         disabled={disabled}
@@ -543,7 +543,7 @@ export function AssistantReply({
           <BranchNav branch={branch} />
           {stats.length > 0 && <span className="ml-1.5">{stats.join(" · ")}</span>}
           {message.model && (
-            <span className="ml-auto truncate pl-3 text-text-faint/80" title="Model">
+            <span className="ml-auto truncate pl-3 text-text-faint/80" data-tip="Model">
               {message.model}
             </span>
           )}

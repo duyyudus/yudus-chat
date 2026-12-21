@@ -186,7 +186,7 @@ function ServerCard({
         <span className="ml-auto flex items-center gap-1">
           <button
             type="button"
-            title="Reconnect and list its tools again"
+            data-tip="Reconnect and list its tools again"
             aria-label={`Restart ${s.name}`}
             disabled={busy || !s.enabled || !globalOn}
             onClick={() => void run(() => restartMcpServer(s.id))}
@@ -199,7 +199,7 @@ function ServerCard({
           </button>
           <button
             type="button"
-            title="Remove server"
+            data-tip="Remove server"
             aria-label={`Remove ${s.name}`}
             onClick={() => void run(() => deleteMcpServer(s.id))}
             className="flex size-7 items-center justify-center rounded-md text-text-muted hover:bg-surface-2 hover:text-danger"
@@ -213,7 +213,7 @@ function ServerCard({
           />
         </span>
       </div>
-      <div className="truncate font-mono text-[12px] text-text-faint" title={where ?? ""}>
+      <div className="truncate font-mono text-[12px] text-text-faint" data-tip={where ?? ""}>
         {where}
       </div>
       {s.error && (
@@ -232,7 +232,10 @@ function ServerCard({
               <div className="min-w-0 flex-1">
                 <div className="font-mono text-[12.5px] text-text">{t.name}</div>
                 {t.description && (
-                  <div className="line-clamp-1 text-[12px] text-text-faint" title={t.description}>
+                  <div
+                    className="line-clamp-1 text-[12px] text-text-faint"
+                    data-tip={t.description}
+                  >
                     {t.description}
                   </div>
                 )}

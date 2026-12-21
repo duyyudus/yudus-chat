@@ -57,14 +57,14 @@ function Viewer({ src, name, onClose }: { src: string; name: string; onClose: ()
     >
       <img src={src} alt={name} className="max-h-full max-w-full rounded-lg bg-white" />
       <div className="absolute top-3 right-3 flex gap-2">
-        <a href={src} download={name} aria-label="Save image" title="Save image" className={btn}>
+        <a href={src} download={name} aria-label="Save image" data-tip="Save image" className={btn}>
           <DownloadIcon size={17} />
         </a>
         <button
           ref={closeRef}
           type="button"
           aria-label="Close image"
-          title="Close"
+          data-tip="Close"
           onClick={onClose}
           className={btn}
         >
@@ -88,7 +88,7 @@ export function ToolImages({ images }: { images: ToolImage[] }) {
           key={i}
           type="button"
           onClick={() => setOpen(i)}
-          title="Enlarge"
+          data-tip="Enlarge"
           className="max-w-full cursor-zoom-in overflow-hidden rounded-xl border border-surface-2 bg-white"
         >
           {/* White: charts saved with a transparent background have dark text. */}

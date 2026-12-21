@@ -141,7 +141,7 @@ export function WebSearchCard({ call }: { call: ToolCall }) {
                 href={r.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                title={r.snippet || r.title}
+                data-tip={r.snippet || r.title}
                 className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-[13px] text-text no-underline hover:bg-surface"
               >
                 <span className="flex size-5 shrink-0 items-center justify-center rounded-[5px] bg-surface-2 text-[11px] text-text-soft">
@@ -175,7 +175,7 @@ export function FetchPageCard({ call }: { call: ToolCall }) {
           href={url}
           target="_blank"
           rel="noopener noreferrer"
-          title={(call.meta?.title as string | undefined) || url}
+          data-tip={(call.meta?.title as string | undefined) || url}
           className="min-w-0 truncate font-mono text-[12.5px]"
         >
           {label}
@@ -210,7 +210,7 @@ function ApprovalBar({ call, what }: { call: ToolCall; what: string }) {
       <button
         type="button"
         onClick={() => void answer(call.id, true, true)}
-        title="Run this tool without asking for the rest of this chat"
+        data-tip="Run this tool without asking for the rest of this chat"
         className={`${btn} border border-border text-text-soft hover:bg-surface-2`}
       >
         Always allow in this chat
