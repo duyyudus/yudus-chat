@@ -105,6 +105,8 @@ export interface Draft {
   system_prompt: string | null;
   params: Params;
   tools: ToolSwitches | null;
+  /** The folder to work in (checked already); a temporary chat can't have one. */
+  work_dir?: string | null;
 }
 
 export interface ChatState {
@@ -137,7 +139,7 @@ export interface ChatState {
   update: (
     patch: Pick<
       ChatPatch,
-      "title" | "system_prompt" | "params" | "tools" | "allow_tools" | "pinned"
+      "title" | "system_prompt" | "params" | "tools" | "allow_tools" | "pinned" | "work_dir"
     >,
   ) => Promise<void>;
   keep: () => Promise<void>;
@@ -591,6 +593,7 @@ const chatState =
         ...(draft.system_prompt !== null ? { system_prompt: draft.system_prompt } : {}),
         ...(Object.keys(draft.params).length ? { params: draft.params } : {}),
         ...(draft.tools ? { tools: draft.tools } : {}),
+        ...(draft.work_dir && !temporary && !about ? { work_dir: draft.work_dir } : {}),
       });
       if (closed) {
         discard(chat);
@@ -650,7 +653,9 @@ const chatState =
       },
 
       setTemporary(on) {
-        if (!get().chat) set({ temporary: on });
+        // A temporary chat keeps nothing on disk, so it can't work in a folder.
+        if (!get().chat)
+          set((s) => ({ temporary: on, draft: on ? { ...s.draft, work_dir: null } : s.draft }));
       },
 
       async send(text, selection, files = []) {
@@ -826,7 +831,9 @@ const chatState =
                 patch.system_prompt !== undefined ? patch.system_prompt : s.draft.system_prompt,
               params: patch.params !== undefined ? (patch.params ?? {}) : s.draft.params,
               tools: patch.tools !== undefined ? patch.tools : s.draft.tools,
+              work_dir: patch.work_dir !== undefined ? patch.work_dir : s.draft.work_dir,
             },
+            ...(patch.work_dir ? { temporary: false } : {}),
           }));
           return;
         }

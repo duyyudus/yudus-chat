@@ -3,6 +3,7 @@ import { XIcon } from "@/components/icons";
 import type { Params } from "@/lib/api";
 import { useSettings } from "./actions";
 import { useThisChat } from "./store";
+import { FolderField } from "./WorkFolder";
 
 type SamplingKey = Exclude<keyof Params, "think">;
 
@@ -158,6 +159,8 @@ export function ChatSettingsPanel({ onClose }: { onClose: () => void }) {
       <p className="mt-0.5 text-[12.5px] text-text-faint">
         For this chat only. Empty fields use the defaults from Settings.
       </p>
+
+      <FolderField />
 
       <label className="mt-4 flex flex-col gap-1.5 text-[12.5px] text-text-muted">
         <span className="flex items-center justify-between">

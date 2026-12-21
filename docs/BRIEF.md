@@ -13,9 +13,10 @@ A minimal UI for local LLMs served over OpenAI-compatible APIs (llama.cpp, LM St
 - Local chat history: search, rename, pin, branches, temporary chats, deletion that really deletes.
 - System prompt and sampling per app, model and chat; image, PDF and text-file attachments.
 - A desktop window or a browser tab, from the same code.
+- Work in a folder: a saved chat can be given one folder on the computer, where `run_python` works (§7).
 
 **Planned** (designed in [BACKLOG.md](BACKLOG.md#next-work-in-a-folder), not built yet)
-- Work in a folder: a chat can be given one folder on the computer, and file tools that read, search and change files only inside it, with approvals, diffs and undo per reply.
+- File tools for the chat's folder that read, search and change files only inside it, with approvals, diffs and undo per reply.
 - A preview pane beside the chat that shows HTML and other files from that folder.
 
 **Non-goals** (these keep it small)
@@ -69,6 +70,7 @@ backend/yudus_chat/
   *_store.py          endpoints, models, MCP servers, settings
   generation.py       running replies, request building, titles
   agent_loop.py       model ↔ tools loop, approvals
+  work_dir.py         checking a chat's working folder
   side.py, summary.py side questions, "Continue in a new chat"
   llm/                client (streaming), discovery (models), reasoning (<think>)
   tools/              registry, web_search, fetch_page, run_python, mcp_tools
@@ -88,6 +90,7 @@ The schema is in `db.py` (`MIGRATIONS`, versioned by `PRAGMA user_version`; appe
 - **Messages are a tree.** The conversation is the path from the root to `chats.active_leaf_id`. Regenerate adds a sibling reply, editing adds a sibling user message, and `‹ n / m ›` changes the active leaf.
 - **A reply is one assistant message**, however many tool rounds it takes. Each round that ended in tool calls is kept in `tool_calls_json` as `{content, reasoning, think_ms, calls}`; the last round's text is the message's content. Going back to the model, rounds become `assistant(tool_calls)` + `tool` messages. This keeps the tree and regenerate simple.
 - **Chat folders** (`chat_files.py`). Each saved chat has `<data dir>/chats/<chat id>`: `uploads/` (attached files, under their own names; a PDF's text as `name.pdf.txt`), `tool-images/` (images tools returned) and whatever `run_python` writes, which works there. The database has the names. Only made when there is something to put in it. Files from before this are moved out of the database at startup, each written before its row changes.
+- **Working folder** (`chats.work_dir`, `work_dir.py`): the absolute, resolved path of a folder the user picked for the chat, or null. Saved chats only: a temporary or side chat can't have one, since nothing of them is meant to stay on disk. A path must be a folder that exists and isn't in the data folder. It is in an export but not taken from an import, since a backup could come from anywhere.
 - **Per-browser choices** (theme, reply font and size, notifications, last model) live in the browser's localStorage, not in the database. The theme is applied before the first paint.
 
 ### Temporary chats
@@ -110,11 +113,12 @@ JSON under `/api`; the generated reference is at `/api/docs`.
 | Path | Purpose |
 |---|---|
 | `GET /health` | Status and version |
+| `POST /folders/check` | `{path}` → the folder as a chat would store it, or 422 saying why not |
 | `GET/POST /endpoints`, `PATCH/DELETE /endpoints/{id}` | Endpoints. The API key is never returned (`has_api_key`) |
 | `POST /endpoints/{id}/test`, `POST /endpoints/scan` | Latency and model count; probe localhost's usual ports |
 | `GET /models?refresh=1`, `PUT /models/{endpoint_id}/{model_id}` | Models with overrides merged (cached 60 s); save an override |
 | `GET /chats?q=`, `POST /chats` | List / search saved chats (with `generating`, `needs_approval`); create (`temporary`, `side`) |
-| `GET/PATCH/DELETE /chats/{id}` | Read with its message tree, update, delete |
+| `GET/PATCH/DELETE /chats/{id}` | Read with its message tree, update (`work_dir`: null or "" for none), delete |
 | `POST /chats/{id}/keep`, `POST /chats/delete`, `DELETE /chats` | Save a temporary chat; delete several; delete all |
 | `POST /chats/{id}/messages`, `POST /chats/{id}/regenerate` | **SSE**: send / write another version (`once`: another model for this reply only) |
 | `GET /chats/{id}/stream`, `POST /chats/{id}/stop` | **SSE**: re-attach to a running reply, from its start (204 if none); cancel it |
@@ -217,7 +221,8 @@ Plain OpenAI function definitions in a registry (`tools/registry.py`). Results a
 ### run_python
 - **Not a sandbox:** it runs with the user's rights, so it is off by default and asks before every run.
 - Its own venv (`<data dir>/python-env`, made on first use), none of the app's environment, a time limit of 30 min (setting, up to a day) and 20,000 characters per output stream. The last expression is printed, as in the REPL. Stop kills the process tree. The limit is only there for code that hangs; after it, the model still gets what was printed.
-- It works in the chat's folder, so files stay for later runs and attachments are in `uploads/`. One run at a time per chat. Its home and temp folders are new each time and deleted. In a temporary chat the working folder is too, with the attachments copied in.
+- It works in the chat's working folder if it has one; the model is told its path, that the files are the user's, and where the attachments are (the chat's own `uploads/`). Otherwise it works in the chat's own folder, so files stay for later runs and attachments are in `uploads/`. One run at a time per folder. If the working folder is gone, it says so instead of running.
+- Images are looked for in the working directory before and after the run; in a picked folder, folders starting with `.` or `_`, `node_modules` and venvs are skipped, and the search stops after 20,000 files. Its home and temp folders are new each time and deleted. In a temporary chat the working folder is too, with the attachments copied in.
 - **Images:** matplotlib figures, and image files the snippet writes or changes in its folder, are kept with the call (`meta.images`, at most 8 of 3 MB) and shown below its card. `plt.show()` is replaced, since there is no window to show; figures never shown are picked up at the end. The model is told their names but doesn't see them.
 - **Packages:** the standard library, plus what the model names in `packages`: installed into the venv before the code runs, under the same approval (the card lists them), and kept for all chats. The venv has no pip when uv made it, so code can't install by itself. Settings installs extras too. It also shows the venv's folder, and Reset deletes the venv and makes it again with just the packages listed there.
 - The packaged app is not a Python, so it needs Python 3 or uv on the computer.
@@ -234,6 +239,7 @@ Three screens: conversation, new chat, settings (Endpoints, Models, Tools, Chat 
 
 - **Sidebar:** pinned chats, then by date; search in titles and text; `⋯` menu and select mode. A dot marks chats that are writing, waiting for approval or have an unseen reply.
 - **Messages:** reasoning, text and tool cards in order; two or more tool calls with no text or reasoning between them (across rounds too) share one closed line, "Used N tools", that opens to show each card; it opens by itself while a call waits for Run, and the calls' images stay shown below it while closed; copy as Markdown or plain text (tables tab-separated), regenerate (also with another model), versions, stats. `[n]` links to its search result.
+- **Working folder:** a button in the header. On the new-chat screen it says "Work in folder" and opens the folder dialog in the desktop window, or the chat settings in a browser tab, where the path is pasted; once set it shows the folder's name and opens the chat settings. Hidden for temporary chats; turning one on clears the folder. "Continue in a new chat" keeps the folder.
 - **Composer:** attachments (button, drop, paste), Web search, Tools, Think, Send / Stop. 10 files per message; images to 20 MB, scaled to 2048 px in the browser; UTF-8 text to 2 MB; PDFs to 20 MB, as text only (`pdf.py`): the text is extracted when the file is added, and it, not the PDF, is what is stored. The model gets up to 200,000 characters per file. The composer shows each file's rough token count and warns when the files won't fit the context.
 - **Background replies:** when the window isn't in front, the tab title says so, a system notification is shown if turned on, and the desktop window flashes its taskbar button.
 - **Shortcuts** are in `app/shortcuts.ts`; Ctrl+/ lists them.
@@ -263,7 +269,7 @@ Source Serif 4 for replies (or sans, a setting), Inter for the interface, JetBra
 `--app` runs the backend in a thread of the same process and loads it over HTTP, like a tab.
 
 - If an app already has the data folder, the window uses its server. When that app closes, `BackendKeeper` starts a server here, on the same port if possible, because localStorage belongs to the address.
-- The JS bridge (`lib/desktop.ts`) is for save dialogs, the taskbar flash and the zoom level (shown in the header when it isn't 100%; click to reset; Windows only). Backups are streamed to the chosen file by the backend.
+- The JS bridge (`lib/desktop.ts`) is for save and folder dialogs, the taskbar flash and the zoom level (shown in the header when it isn't 100%; click to reset; Windows only). Backups are streamed to the chosen file by the backend.
 - Links to other sites open in the system browser.
 - Size, position and maximized are kept in `<data dir>/window.json`; a position off every screen is dropped.
 - On Linux the scripts use browser mode: the window needs GTK or Qt bindings, which uv doesn't install.

@@ -22,6 +22,7 @@ from typing import Any
 import httpx
 
 from .agent_loop import DEFAULT_MAX_ROUNDS, Approvals, ReplyState, round_messages, run_loop
+from .chat_files import UPLOADS
 from .chat_store import (
     Attachment,
     Chat,
@@ -106,7 +107,6 @@ PYTHON_GUIDANCE = (
     "Each run starts fresh (variables aren't kept between runs); print what you need to see. "
     "If the code needs packages from PyPI, name them in `packages` and they are installed first; "
     "pip doesn't work from inside the code. "
-    "Files attached to the chat are in the folder uploads/ of the working directory. "
     "To show the user a chart, draw it with matplotlib and call plt.show(): it appears in the "
     "chat by itself, so don't link to it or embed it in your answer. You don't see the image."
 )
@@ -118,13 +118,29 @@ DRAW_GUIDANCE = (
 )
 
 
+PYTHON_UPLOADS = "Files attached to the chat are in the folder uploads/ of the working directory."
+
 PYTHON_FILES = (
     "Files you save in the working directory stay for later runs in this chat: save data that "
     "was slow to get, and read it again instead of fetching it twice."
 )
 
+WORK_DIR_GUIDANCE = (
+    "You are working in the folder {path} on the user's computer, which the user chose for "
+    "this chat. run_python starts there, so relative paths are inside it. It holds the user's "
+    "own files: read them freely, but change, move or delete them only when the user's request "
+    "calls for it, and keep what you write in that folder unless asked otherwise."
+)
 
-def tool_guidance(tools: list[Tool], keeps_files: bool = False) -> str:
+
+def tool_guidance(
+    tools: list[Tool],
+    keeps_files: bool = False,
+    work_dir: Path | None = None,
+    uploads: Path | None = None,
+) -> str:
+    """What the system prompt says about the tools. `work_dir` is the chat's folder on the
+    computer, if it has one; `uploads` is where its attachments are then."""
     names = {t.name for t in tools}
     parts = [f"Today's date is {date.today().isoformat()}."]
     if names & {"web_search", "fetch_page"}:
@@ -133,8 +149,14 @@ def tool_guidance(tools: list[Tool], keeps_files: bool = False) -> str:
         parts.append(DRAW_GUIDANCE)
     if "run_python" in names:
         parts.append(PYTHON_GUIDANCE)
-        if keeps_files:
-            parts.append(PYTHON_FILES)
+        if work_dir is not None:
+            parts.append(WORK_DIR_GUIDANCE.format(path=work_dir))
+            if uploads is not None:
+                parts.append(f"Files attached to the chat are in the folder {uploads}.")
+        else:
+            parts.append(PYTHON_UPLOADS)
+            if keeps_files:
+                parts.append(PYTHON_FILES)
     return " ".join(parts)
 
 
@@ -247,11 +269,13 @@ def build_body(
     model_info: dict[str, Any] | None = None,
     attachments: dict[str, Attachment] | None = None,
     keeps_files: bool = False,
+    work_dir: Path | None = None,
+    uploads: Path | None = None,
 ) -> dict[str, Any]:
     info = model_info or {}
     override = (info.get("override") or {}).get("params") or {}
     system = chat.system_prompt if chat.system_prompt is not None else settings["system_prompt"]
-    guidance = tool_guidance(tools, keeps_files) if tools else ""
+    guidance = tool_guidance(tools, keeps_files, work_dir, uploads) if tools else ""
     body: dict[str, Any] = {
         "model": model,
         "messages": build_messages(
@@ -442,6 +466,7 @@ async def run_reply(
     model_info: dict[str, Any] | None = None,
     files: dict[str, Attachment] | None = None,
     folder: Path | None = None,
+    work_dir: Path | None = None,
 ) -> None:
     """Stream one reply into `reply` (already stored, empty) and save it when it ends.
 
@@ -450,6 +475,7 @@ async def run_reply(
     `model_info` is the model as detected, with the user's override (capabilities, params).
     `files` are attachments in `history` that belong to another chat (side chats).
     `folder` is the chat's folder; None for a temporary chat.
+    `work_dir` is the folder on the computer the chat works in, if it has one (work_dir.py).
     """
     tools = tools or []
     ids = [i for m in history for i in attachment_ids(m.content)]
@@ -464,6 +490,8 @@ async def run_reply(
         model_info=model_info,
         attachments=files,
         keeps_files=folder is not None,
+        work_dir=work_dir,
+        uploads=folder / UPLOADS if folder is not None and work_dir is not None else None,
     )
     override = ((model_info or {}).get("override") or {}).get("params") or {}
     text_tools = bool(override.get("text_tool_calls", settings.get("text_tool_calls")))
@@ -503,6 +531,7 @@ async def run_reply(
                 next_cite=next_citation(history),
                 data_dir=data_dir,
                 folder=folder,
+                work_dir=work_dir,
                 uploads=[] if folder else [(a.name, a.mime, a.data) for a in files.values()],
             ),
             state=state,

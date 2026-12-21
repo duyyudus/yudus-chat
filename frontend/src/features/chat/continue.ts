@@ -52,7 +52,12 @@ export async function continueInNewChat(chat: ChatMeta): Promise<void> {
     useChat.getState().newChat({
       temporary: chat.temporary,
       prefill: continuationText(title, summary),
-      draft: { system_prompt: chat.system_prompt, params: chat.params, tools: chat.tools },
+      draft: {
+        system_prompt: chat.system_prompt,
+        params: chat.params,
+        tools: chat.tools,
+        work_dir: chat.work_dir,
+      },
     });
     useUi.getState().navigate({ view: "chat", chatId: null });
   });

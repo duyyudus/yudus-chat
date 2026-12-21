@@ -135,6 +135,10 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE attachments ADD COLUMN path TEXT;
     """,
+    # The folder on the computer a chat works in ("Work in folder"), as an absolute path.
+    """
+    ALTER TABLE chats ADD COLUMN work_dir TEXT;
+    """,
 ]
 
 

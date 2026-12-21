@@ -4,6 +4,15 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-21: Work in a folder
+
+- A saved chat can be given a folder on the computer (`chats.work_dir`, a migration): "Work in folder" in the header of a new chat, or the chat settings at any time. The desktop window has a folder dialog; a browser tab takes a pasted path, which the backend checks (`POST /folders/check`) before the chat exists.
+- `run_python` works in that folder, and the system prompt names it, says the files are the user's, and gives the attachments' folder. Without a folder nothing changed.
+- Temporary and side chats can't have one. An import drops it; an export keeps it.
+- Decided: a temporary chat can't work in a folder (it was an open question in the backlog).
+
+Not tested: the desktop window's folder dialog; checked in dev in a browser tab with a fake model that runs Python in the folder.
+
 ## 2026-12-21: Adjacent tool calls on one line
 
 - Two or more tool calls in a row, with no text or reasoning between them, now show as one "Used N tools" line with a summary (`web search ×2, page read`), the total time and any failures. It is closed by default and opens to the usual cards. Calls from consecutive rounds join the same line when the later round wrote nothing first. A single call keeps its own card.

@@ -6,7 +6,8 @@ Open work only. Delete an item when it is done; [LOG.md](LOG.md) takes it from t
 
 A chat can be given one folder on the computer, and the model works on the files in it: the "co-work" idea from OpenWork, without its cloud, accounts, teams, marketplace or scheduled tasks. It runs in the app's own tool loop (`agent_loop.py`), not in opencode: why is in [BRIEF.md](BRIEF.md#2-architecture). The models it is meant for have long contexts (around 500k tokens), so a long system prompt is fine when it makes the agent better. Build it in this order; each step is useful alone.
 
-1. **A folder per chat.** "Work in folder…" when starting a chat (and in the chat's settings) picks a folder; the header shows it. Without one, nothing changes. Stored on the chat (a migration). `run_python` works in the picked folder instead of the chat's own folder; attachments and tools' images stay in the chat's folder. No settings page.
+A chat can have a folder already, and `run_python` works there (2026-12-21, see [LOG.md](LOG.md)). What's left:
+
 2. **File tools**, on whenever the chat has a folder: `list_files` (tree, with `.gitignore` respected), `read_file` (line ranges, numbered lines), `search_files` (text or regex, and glob for names), `write_file` and `edit_file` (replace an exact passage). Every path is resolved, links included, and refused if it leads outside the folder. Reading runs by itself; writing asks, with "Always allow in this chat" as for other tools.
 3. **An edit tool that forgives.** Local models copy text loosely. Port opencode's approach: try an exact match, then matches that forgive whitespace, indentation and line endings, and fail with a clear message (and the closest passage) when the match is missing or not unique. Copy opencode's tool descriptions and agent system prompt as a starting point, with its MIT notice, and tune them for local models.
 4. **Diffs in approvals and cards.** A write waiting for Run shows the diff; the card shows it afterwards, collapsed.
@@ -23,9 +24,9 @@ A chat can be given one folder on the computer, and the model works on the files
 
 ### To decide before building
 
-- Can a temporary chat have a folder? The folder's files outlive the chat; the undo copies would have to stay in memory.
 - What happens to a branch's changes when the user switches to another version of a reply: nothing (the files are as they are), or offer undo?
 - Files the model must not touch even inside the folder (`.git`, `.env`, keys): refuse them, or ask every time?
+- A folder that contains the app's data folder (the home folder, say) is allowed now. The file tools should still refuse paths inside the data folder.
 
 ## To verify
 

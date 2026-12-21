@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -26,6 +27,7 @@ from ..generation import (
 )
 from ..llm.client import UpstreamError
 from ..pdf import MAX_PDF_BYTES, extract_pdf
+from ..work_dir import FolderError, check_folder
 from .endpoints import model_info
 
 router = APIRouter()
@@ -50,6 +52,8 @@ class ChatCreate(BaseModel):
     params: dict[str, Any] | None = None
     # Tool name → on/off for this chat; tools not listed use their default.
     tools: dict[str, bool] | None = None
+    # The folder on the computer the chat works in (saved chats only).
+    work_dir: str | None = Field(default=None, max_length=4096)
 
 
 class ChatPatch(BaseModel):
@@ -65,6 +69,12 @@ class ChatPatch(BaseModel):
     allow_tools: list[str] | None = Field(default=None, max_length=1000)
     active_leaf_id: str | None = None
     pinned: bool | None = None
+    # null or "" stops working in a folder.
+    work_dir: str | None = Field(default=None, max_length=4096)
+
+
+class FolderIn(BaseModel):
+    path: str = Field(max_length=4096)
 
 
 class SendMessage(BaseModel):
@@ -132,6 +142,13 @@ def _check_params(params: dict[str, Any] | None) -> dict[str, Any] | None:
     return params
 
 
+def _work_dir(request: Request, path: str) -> str:
+    try:
+        return check_folder(path, request.app.state.data_dir)
+    except FolderError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
 def _chats(request: Request) -> Chats:
     return request.app.state.chats
 
@@ -190,6 +207,12 @@ async def create_chat(request: Request, body: ChatCreate) -> dict[str, Any]:
     fields = body.model_dump(exclude={"temporary", "side"}, exclude_none=True)
     if "params" in fields:
         fields["params"] = _check_params(fields["params"])
+    if body.work_dir:
+        if body.temporary or body.side:
+            raise HTTPException(422, "A temporary chat can't work in a folder")
+        fields["work_dir"] = _work_dir(request, body.work_dir)
+    else:
+        fields.pop("work_dir", None)
     if body.side:
         store, main = await _find(request, body.side.chat_id)
         if main.side:
@@ -202,6 +225,12 @@ async def create_chat(request: Request, body: ChatCreate) -> dict[str, Any]:
     return {**chat.to_json(), "messages": [], "generating": False}
 
 
+@router.post("/folders/check")
+async def check_work_dir(request: Request, body: FolderIn) -> dict[str, str]:
+    """The folder as a chat would store it, or 422 saying why it can't be one."""
+    return {"path": _work_dir(request, body.path)}
+
+
 @router.get("/chats/{chat_id}")
 async def get_chat(request: Request, chat_id: str) -> dict[str, Any]:
     store, chat = await _find(request, chat_id)
@@ -210,8 +239,15 @@ async def get_chat(request: Request, chat_id: str) -> dict[str, Any]:
 
 @router.patch("/chats/{chat_id}")
 async def update_chat(request: Request, chat_id: str, body: ChatPatch) -> dict[str, Any]:
-    store, _ = await _find(request, chat_id)
+    store, found = await _find(request, chat_id)
     fields = body.model_dump(exclude_unset=True)
+    if "work_dir" in fields:
+        if not fields["work_dir"]:
+            fields["work_dir"] = None
+        elif found.temporary:
+            raise HTTPException(422, "A temporary chat can't work in a folder")
+        else:
+            fields["work_dir"] = _work_dir(request, fields["work_dir"])
     if "title" in fields:
         title = (fields["title"] or "").strip()
         if not title:
@@ -466,6 +502,7 @@ async def _start_reply(
             model_info=info,
             files=files,
             folder=chat_files.folder(chat.id) if chat_files and not chat.temporary else None,
+            work_dir=Path(chat.work_dir) if chat.work_dir and not chat.temporary else None,
         )
 
     return _stream(_gens(request).start(gen, run))

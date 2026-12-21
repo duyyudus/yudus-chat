@@ -275,6 +275,8 @@ export interface ChatMeta {
   allow_tools: string[];
   active_leaf_id: string | null;
   pinned: boolean;
+  /** The folder on the computer the chat works in; saved chats only. */
+  work_dir: string | null;
   temporary: boolean;
   created_at: string;
   updated_at: string;
@@ -297,6 +299,8 @@ export interface ChatPatch {
   allow_tools?: string[] | null;
   active_leaf_id?: string;
   pinned?: boolean;
+  /** null stops working in a folder. */
+  work_dir?: string | null;
 }
 
 export type ToolSwitches = Record<string, boolean>;
@@ -402,8 +406,10 @@ export const createChat = (
     side?: { chat_id: string; message_id: string; quote: string };
     endpoint_id?: string;
     model_id?: string;
-  } & Pick<ChatPatch, "system_prompt" | "params" | "tools">,
+  } & Pick<ChatPatch, "system_prompt" | "params" | "tools" | "work_dir">,
 ) => apiPost<ChatFull>("/chats", input);
+/** The folder as a chat would store it (full, resolved path); fails saying why it can't be one. */
+export const checkFolder = (path: string) => apiPost<{ path: string }>("/folders/check", { path });
 export const getChat = (id: string) => apiGet<ChatFull>(`/chats/${id}`);
 export const updateChat = (id: string, patch: ChatPatch) =>
   apiPatch<ChatMeta>(`/chats/${id}`, patch);

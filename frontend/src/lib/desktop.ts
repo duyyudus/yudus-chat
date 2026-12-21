@@ -1,5 +1,5 @@
 /**
- * The desktop window (pywebview) adds `window.pywebview.api`, used for save dialogs,
+ * The desktop window (pywebview) adds `window.pywebview.api`, used for file dialogs,
  * the taskbar button and the zoom level.
  * Everything else goes over HTTP, so a browser tab runs the same code without it.
  */
@@ -7,6 +7,7 @@
 interface DesktopApi {
   save_text(filename: string, text: string): Promise<string | null>;
   save_url(filename: string, urlPath: string): Promise<string | null>;
+  pick_folder?(start: string): Promise<string | null>;
   attention?(): Promise<void>;
   zoom?(): Promise<number | null>;
   reset_zoom?(): Promise<number | null>;
@@ -24,6 +25,14 @@ function desktopApi(): DesktopApi | null {
 }
 
 export const isDesktop = () => desktopApi() !== null;
+
+/** Whether a folder dialog is there (the desktop window); a browser tab can't give paths. */
+export const canPickFolder = () => !!desktopApi()?.pick_folder;
+
+/** Ask for a folder, starting at `start`; null if cancelled or there's no dialog. */
+export async function pickFolder(start = ""): Promise<string | null> {
+  return (await desktopApi()?.pick_folder?.(start)) ?? null;
+}
 
 /** Flash the window's taskbar button until it is brought to the front (desktop window only). */
 export function flashTaskbar() {

@@ -115,12 +115,20 @@ def test_files_in_an_older_database_move_to_folders(
 ) -> None:
     data = tmp_path / "data"
     with monkeypatch.context() as m:
-        # As the previous version left it: everything in the database.
-        m.setattr(db, "MIGRATIONS", db.MIGRATIONS[:-1])
+        # As the version before attachments' paths left it: everything in the database.
+        paths = next(
+            i for i, sql in enumerate(db.MIGRATIONS) if "attachments ADD COLUMN path" in sql
+        )
+        m.setattr(db, "MIGRATIONS", db.MIGRATIONS[:paths])
         m.setattr(main, "ChatFiles", lambda d: None)
-        with app(data) as c:
-            chat = c.post("/api/chats", json={}).json()["id"]
+        with app(data):
+            pass
+    chat = "c" * 32
     with closing(sqlite3.connect(data / db.DB_FILENAME)) as c, c:
+        c.execute(
+            "INSERT INTO chats (id, created_at, updated_at) VALUES (?, ?, ?)",
+            (chat, "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00"),
+        )
         for i in ("f1", "f2"):
             c.execute(
                 "INSERT INTO attachments VALUES (?, ?, 'n.csv', 'text/plain', 3, ?, '')",

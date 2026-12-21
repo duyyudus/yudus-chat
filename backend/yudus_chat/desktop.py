@@ -137,7 +137,7 @@ class WindowTracker:
 
 
 class DesktopApi:
-    """Exposed to the page as `window.pywebview.api`. Only save dialogs, the
+    """Exposed to the page as `window.pywebview.api`. Only file dialogs, the
     taskbar and the zoom go through here: everything else stays on HTTP so browser mode is the
     same app."""
 
@@ -179,6 +179,16 @@ class DesktopApi:
         finally:
             tmp.unlink(missing_ok=True)
         return path
+
+    def pick_folder(self, start: str = "") -> str | None:
+        """Ask for a folder (a chat's working folder); returns its path, or None if cancelled."""
+        import webview
+
+        directory = start if isinstance(start, str) and start and Path(start).is_dir() else ""
+        result = self._window.create_file_dialog(webview.FileDialog.FOLDER, directory=directory)
+        if not result:
+            return None
+        return result if isinstance(result, str) else result[0]
 
     def attention(self) -> None:
         """Flash the taskbar button until the window is brought to the front (Windows).

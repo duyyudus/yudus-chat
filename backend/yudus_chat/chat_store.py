@@ -92,6 +92,8 @@ class Chat:
     allow_tools: list[str] = field(default_factory=list)
     active_leaf_id: str | None = None
     pinned: bool = False
+    # The folder on the computer this chat works in (work_dir.py). Saved chats only.
+    work_dir: str | None = None
     temporary: bool = False
     # Set for a side chat (always temporary): see side.py.
     side: SideOf | None = None
@@ -108,6 +110,7 @@ class Chat:
             "allow_tools": self.allow_tools,
             "active_leaf_id": self.active_leaf_id,
             "pinned": self.pinned,
+            "work_dir": self.work_dir,
             "temporary": self.temporary,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
@@ -134,6 +137,7 @@ CHAT_FIELDS = (
     "allow_tools",
     "active_leaf_id",
     "pinned",
+    "work_dir",
 )
 
 # Chat fields stored as JSON, and their columns.
@@ -226,6 +230,7 @@ def _chat_row(r: aiosqlite.Row) -> Chat:
         allow_tools=_loads(r["allow_tools_json"]) or [],
         active_leaf_id=r["active_leaf_id"],
         pinned=bool(r["pinned"]),
+        work_dir=r["work_dir"],
     )
 
 
@@ -298,8 +303,8 @@ class SqliteChats:
     async def _insert_chat(self, chat: Chat) -> None:
         await self.db.execute(
             "INSERT INTO chats (id, title, endpoint_id, model_id, system_prompt, params_json,"
-            " tools_json, allow_tools_json, active_leaf_id, pinned, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " tools_json, allow_tools_json, active_leaf_id, pinned, work_dir, created_at,"
+            " updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 chat.id,
                 chat.title,
@@ -311,6 +316,7 @@ class SqliteChats:
                 _dumps(chat.allow_tools or []),
                 chat.active_leaf_id,
                 chat.pinned,
+                chat.work_dir,
                 chat.created_at,
                 chat.updated_at,
             ),

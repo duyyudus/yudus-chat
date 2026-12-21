@@ -5,8 +5,9 @@ it on in Settings, and it asks before every run by default. What it does limit:
 
 - its own venv in the data dir (created on first use), so packages added by the user or asked
   for by the model (`packages`) can't break the app, and the app's own aren't importable;
-- it works in the chat's folder (chat_files.py), where its files stay for later runs, or for a
-  temporary chat in a temporary one; its home and temp folders are always temporary;
+- it works in the folder the user picked for the chat (work_dir.py), else in the chat's own
+  folder (chat_files.py), where its files stay for later runs, or for a temporary chat in a
+  temporary one; its home and temp folders are always temporary;
 - a minimal environment: none of the app's environment variables (API keys…) are passed on;
 - a time limit (default 30 min: long runs are normal, and the user can stop one)
   and an output cap (20k characters per stream).
@@ -357,13 +358,26 @@ class RunOutput:
     images_left_out: int  # too many or too large
 
 
-def image_files(folder: Path) -> dict[Path, tuple[int, int]]:
-    """The image files in a folder, with their modification time and size."""
+# Folders not looked in for images: caches and installed packages, which can be huge in a
+# folder the user picked (folders starting with "." or "_" are skipped too).
+_SKIP_DIRS = {"node_modules", "venv", "env", "site-packages", "bower_components"}
+# Past this many files, a folder isn't looked through further: images there aren't shown.
+MAX_SCANNED_FILES = 20_000
+
+
+def image_files(folder: Path, chat_folder: bool = True) -> dict[Path, tuple[int, int]]:
+    """The image files in a folder, with their modification time and size.
+
+    In a chat's own folder (`chat_folder`), its attachments and tools' images are left out."""
     found: dict[Path, tuple[int, int]] = {}
+    seen = 0
     for root, dirs, files in os.walk(folder):
-        dirs[:] = [d for d in dirs if not d.startswith((".", "_"))]  # caches
-        if Path(root) == folder:
+        dirs[:] = [d for d in dirs if not d.startswith((".", "_")) and d not in _SKIP_DIRS]
+        if chat_folder and Path(root) == folder:
             dirs[:] = [d for d in dirs if d not in (UPLOADS, TOOL_IMAGES)]
+        seen += len(files)
+        if seen > MAX_SCANNED_FILES:
+            break
         for name in files:
             path = Path(root, name)
             if path.suffix.lower() in IMAGE_TYPES and path.is_file() and not path.is_symlink():
@@ -416,17 +430,20 @@ def _run_snippet(
     started: list[subprocess.Popen[bytes]],
     folder: Path | None,
     uploads: list[tuple[str, str, bytes]],
+    work_dir: Path | None = None,
 ) -> RunOutput:
     home = tempfile.mkdtemp(prefix="yudus-py-")
     try:
         code_path = Path(home, "snippet.py")
         result_path = Path(home, ".result")
         figures = Path(home, "figures")
-        workdir = folder or Path(home, "work")
-        workdir.mkdir(parents=True, exist_ok=True)
-        for name, mime, data in uploads:
-            write_upload(workdir / UPLOADS, name, mime, data)
-        before = image_files(workdir)
+        own = work_dir is None
+        workdir = work_dir or folder or Path(home, "work")
+        if own:
+            workdir.mkdir(parents=True, exist_ok=True)
+            for name, mime, data in uploads:
+                write_upload(workdir / UPLOADS, name, mime, data)
+        before = image_files(workdir, own)
         code_path.write_text(code, encoding="utf-8")
         # -u: what it printed before being stopped isn't lost in a buffer.
         proc = subprocess.Popen(
@@ -492,7 +509,8 @@ def _run_snippet(
         left_out = 0
         if not timed_out:  # else a file may be half written
             with contextlib.suppress(OSError):
-                new = {p: s for p, s in image_files(workdir).items() if before.get(p) != s}
+                now = image_files(workdir, own)
+                new = {p: s for p, s in now.items() if before.get(p) != s}
                 images, left_out = read_images({**new, **image_files(figures)})
         return RunOutput(
             stdout,
@@ -516,15 +534,17 @@ async def run_code(
     cap: int = OUTPUT_CAP,
     folder: Path | None = None,
     uploads: list[tuple[str, str, bytes]] | None = None,
+    work_dir: Path | None = None,
 ) -> RunOutput:
     """Run `code`, stopping it after `limit` seconds.
 
-    It works in `folder`, or else in a temporary folder with `uploads` in it.
+    It works in `work_dir` (a folder the user picked), else in `folder` (the chat's own), or
+    else in a temporary folder with `uploads` in it.
     """
     started: list[subprocess.Popen[bytes]] = []
     try:
         return await asyncio.to_thread(
-            _run_snippet, python, code, limit, cap, started, folder, uploads or []
+            _run_snippet, python, code, limit, cap, started, folder, uploads or [], work_dir
         )
     except asyncio.CancelledError:
         # Stopped by the user: the thread ends once the process is gone.
@@ -574,7 +594,15 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     if isinstance(wanted, list):
         wanted = "\n".join(str(p) for p in wanted)
     packages = parse_packages(str(wanted))
-    lock = _folder_locks.setdefault(ctx.folder, asyncio.Lock()) if ctx.folder else asyncio.Lock()
+    if ctx.work_dir is not None and not ctx.work_dir.is_dir():
+        return ToolResult(
+            f"Error: the chat's folder {ctx.work_dir} isn't there anymore, so the code didn't run. "
+            "Tell the user: they can pick it again in the chat's settings.",
+            summary="The chat's folder is gone",
+            ok=False,
+        )
+    where = ctx.work_dir or ctx.folder
+    lock = _folder_locks.setdefault(where, asyncio.Lock()) if where else asyncio.Lock()
     async with lock:
         if packages:
             if ctx.data_dir is None:
@@ -593,7 +621,14 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         # No await between ensure_env and this, so a reset can't slip in.
         _active += 1
         try:
-            o = await run_code(python, code, limit=timeout, folder=ctx.folder, uploads=ctx.uploads)
+            o = await run_code(
+                python,
+                code,
+                limit=timeout,
+                folder=ctx.folder,
+                uploads=ctx.uploads,
+                work_dir=ctx.work_dir,
+            )
         finally:
             _active -= 1
     ms = round((time.perf_counter() - t0) * 1000)

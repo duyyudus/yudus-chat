@@ -24,6 +24,7 @@ import {
   useSettings,
 } from "./actions";
 import { ChatSettingsPanel } from "./ChatSettings";
+import { FolderChip } from "./WorkFolder";
 import { ModelPicker } from "./ModelPicker";
 import { AskAboutSelection } from "./SideQuestion";
 import { useChat, useSelection } from "./store";
@@ -224,6 +225,7 @@ function HeaderActions({
   return (
     <div className="ml-auto flex items-center gap-1.5">
       <ZoomButton />
+      <FolderChip onSettings={() => !settingsOpen && onSettings()} isNew={!chat && !hasMessages} />
       {!chat && !hasMessages && (
         <button
           type="button"

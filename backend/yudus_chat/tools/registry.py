@@ -50,6 +50,9 @@ class ToolContext:
     # disk, so their files are here instead: (name, MIME type, data).
     folder: Path | None = None
     uploads: list[tuple[str, str, bytes]] = field(default_factory=list)
+    # The folder on the computer the chat works in ("Work in folder"), if it has one. Tools
+    # that work on files work there; images still go to `folder`.
+    work_dir: Path | None = None
 
 
 class ArgumentError(ValueError):
