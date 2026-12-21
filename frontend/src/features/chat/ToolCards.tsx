@@ -391,11 +391,37 @@ const FILE_TOOLS: Record<
   edit_file: { label: "Edited", verb: "edit", kind: "file edit", Icon: PencilIcon },
 };
 
+/** A unified diff: added lines green, removed red, hunk headers faint. */
+export function DiffView({ diff }: { diff: string }) {
+  return (
+    <div className="max-h-96 overflow-auto rounded-lg bg-sidebar py-2 font-mono text-[12px] leading-relaxed">
+      {diff.split("\n").map((line, i) => {
+        const kind = line.startsWith("@@")
+          ? "text-text-faint"
+          : line.startsWith("+")
+            ? "bg-online/12 text-text"
+            : line.startsWith("-")
+              ? "bg-danger/12 text-text"
+              : line.startsWith("…")
+                ? "text-text-faint italic"
+                : "text-text-soft";
+        return (
+          <div key={i} className={`px-3 whitespace-pre-wrap ${kind}`}>
+            {line || " "}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /** A file tool: what it worked on in the header; what it wrote, or what it found, inside. */
 export function FileToolCard({ call }: { call: ToolCall }) {
   const waiting = call.status === "needs_approval";
+  const diff = call.meta?.diff as string | undefined;
   const [opened, setOpen] = useState<boolean | null>(null);
-  const open = opened ?? waiting;
+  // A diff starts closed, also while waiting: the header's counts say how big it is.
+  const open = opened ?? (waiting && diff === undefined);
   const { label, verb, Icon } = FILE_TOOLS[call.name]!;
   const title = waiting
     ? `Wants to ${verb}`
@@ -412,8 +438,16 @@ export function FileToolCard({ call }: { call: ToolCall }) {
       ? [query && `“${query}”`, glob, path !== "." && `in ${path}`].filter(Boolean).join(" ")
       : path;
   const preview = call.meta?.preview as string | undefined;
+  const added = call.meta?.added as number | undefined;
+  const removed = call.meta?.removed as number | undefined;
   let body: React.ReactNode = null;
-  if (call.name === "write_file") {
+  if (diff !== undefined) {
+    body = diff ? (
+      <DiffView diff={diff} />
+    ) : (
+      <p className="text-[12.5px] text-text-faint">The file stays as it is.</p>
+    );
+  } else if (call.name === "write_file") {
     body = (
       <div>
         <div className={smallLabel}>Content</div>
@@ -455,6 +489,12 @@ export function FileToolCard({ call }: { call: ToolCall }) {
         <Icon size={16} className="shrink-0 text-accent" />
         <span className="shrink-0">{title}</span>
         <span className="min-w-0 truncate font-mono text-[12.5px] text-text-muted">{target}</span>
+        {diff !== undefined && (added || removed) ? (
+          <span className="shrink-0 font-mono text-[12px]">
+            <span className="text-online">+{added}</span>{" "}
+            <span className="text-danger">−{removed}</span>
+          </span>
+        ) : null}
         <Status call={call} />
         {body && (
           <ChevronDownIcon

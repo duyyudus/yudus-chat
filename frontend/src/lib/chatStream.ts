@@ -35,6 +35,8 @@ export type ChatEvent =
       status: "running" | "needs_approval";
       /** With needs_approval: the arguments as the tool will get them. */
       arguments?: unknown;
+      /** With needs_approval: what the tool would do (a file change's diff). */
+      meta?: Record<string, unknown>;
       started_at?: number;
     }
   | {

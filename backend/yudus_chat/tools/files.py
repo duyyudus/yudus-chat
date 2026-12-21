@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import difflib
 import os
 import re
 from collections.abc import Iterator
@@ -526,37 +527,102 @@ def _check_writable(folder: Folder, path: Path) -> None:
         raise FileToolError("Files inside .git aren't changed by these tools.")
 
 
-def write(folder: Folder, path: Path, content: str) -> tuple[str, dict[str, Any]]:
+# A diff longer than this is cut, with a note of what's left out.
+MAX_DIFF_LINES = 400
+MAX_DIFF_CHARS = 40_000
+
+
+def file_diff(before: str | None, after: str) -> dict[str, Any]:
+    """A unified diff (3 lines of context, no file header) and its counts, for the card.
+    `before` is None for a new file. Line ends don't count: the file's own are kept."""
+    old = [] if before is None else before.replace("\r\n", "\n").splitlines()
+    new = after.replace("\r\n", "\n").splitlines()
+    lines = list(difflib.unified_diff(old, new, lineterm="", n=3))[2:]  # drop ---/+++
+    added = sum(1 for x in lines if x.startswith("+"))
+    removed = sum(1 for x in lines if x.startswith("-"))
+    shown, size = [], 0
+    for x in lines:
+        if len(shown) >= MAX_DIFF_LINES or size + len(x) > MAX_DIFF_CHARS:
+            shown.append(f"… {len(lines) - len(shown)} more lines of the diff not shown")
+            break
+        shown.append(x)
+        size += len(x) + 1
+    return {"diff": "\n".join(shown), "added": added, "removed": removed}
+
+
+@dataclass(slots=True)
+class Planned:
+    """A change worked out but not written: what the tool would write, and what it says."""
+
+    path: Path
+    data: bytes
+    text: str  # the result for the model
+    meta: dict[str, Any]
+
+
+def _current_text(path: Path) -> str | None:
+    """A file's text, or None if it isn't there or isn't UTF-8 text."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if _is_binary(data[:8192]):
+        return None
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return None
+
+
+def plan_write(folder: Folder, path: Path, content: str) -> Planned:
     _check_writable(folder, path)
     rel = folder.rel(path)
     created = not path.exists()
-    path.parent.mkdir(parents=True, exist_ok=True)
     data = content.encode("utf-8")
-    path.write_bytes(data)
     lines = content.count("\n") + (1 if content and not content.endswith("\n") else 0)
     verb = "Created" if created else "Replaced"
     meta = {"path": rel, "created": created, "lines": lines, "bytes": len(data)}
-    return f"{verb} {rel} ({lines} line{'s' if lines != 1 else ''}).", meta
+    before = None if created else _current_text(path)
+    if not created and before is None:
+        meta["replaces_binary"] = True
+    meta.update(file_diff(before, content))
+    text = f"{verb} {rel} ({lines} line{'s' if lines != 1 else ''})."
+    return Planned(path, data, text, meta)
 
 
-async def write_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+def write(folder: Folder, path: Path, content: str) -> tuple[str, dict[str, Any]]:
+    planned = plan_write(folder, path, content)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(planned.data)
+    return planned.text, planned.meta
+
+
+def _write_args(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path, str]:
     folder = Folder.of(ctx)
     path = folder.resolve(args.get("path"))
     content = args.get("content")
     if not isinstance(content, str):
         raise FileToolError("Give the file's whole text as content.")
+    return folder, path, content
+
+
+async def write_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    folder, path, content = _write_args(args, ctx)
     async with _file_locks.setdefault(_lock_key(path), asyncio.Lock()):
         text, meta = await asyncio.to_thread(write, folder, path, content)
     return ToolResult(text, summary="Created" if meta["created"] else "Replaced", meta=meta)
+
+
+async def preview_write(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    folder, path, content = _write_args(args, ctx)
+    return (await asyncio.to_thread(plan_write, folder, path, content)).meta
 
 
 def _line_of(text: str, index: int) -> int:
     return text.count("\n", 0, index) + 1
 
 
-def edit(
-    folder: Folder, path: Path, old: str, new: str, replace_all: bool
-) -> tuple[str, dict[str, Any]]:
+def plan_edit(folder: Folder, path: Path, old: str, new: str, replace_all: bool) -> Planned:
     _check_writable(folder, path)
     rel = folder.rel(path)
     if not path.is_file():
@@ -609,12 +675,22 @@ def edit(
             f"The edit leaves {rel} as it is. Line ends follow the file; to change them, "
             "make old_text and new_text differ only in \\r."
         )
-    path.write_bytes((b"\xef\xbb\xbf" if bom else b"") + changed.encode("utf-8"))
+    data = (b"\xef\xbb\xbf" if bom else b"") + changed.encode("utf-8")
     first = _line_of(text, found.matches[0].start)
     n = count if replace_all else 1
     meta = {"path": rel, "replacements": n, "line": first, "match": found.how}
+    meta.update(file_diff(text, changed))
     where = f"line {first}" if n == 1 else f"{n} places, first at line {first}"
-    return f"Edited {rel}: replaced the text at {where}{_loose(found.how)}.", meta
+    result = f"Edited {rel}: replaced the text at {where}{_loose(found.how)}."
+    return Planned(path, data, result, meta)
+
+
+def edit(
+    folder: Folder, path: Path, old: str, new: str, replace_all: bool
+) -> tuple[str, dict[str, Any]]:
+    planned = plan_edit(folder, path, old, new, replace_all)
+    path.write_bytes(planned.data)
+    return planned.text, planned.meta
 
 
 _LOOSE = {
@@ -633,18 +709,26 @@ def _loose(how: str) -> str:
     return f" (old_text matched with {', and '.join(parts)})" if parts else ""
 
 
-async def edit_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+def _edit_args(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path, str, str, bool]:
     folder = Folder.of(ctx)
     path = folder.resolve(args.get("path"))
     old, new = args.get("old_text"), args.get("new_text")
     if not isinstance(old, str) or not isinstance(new, str):
         raise FileToolError("Give old_text (the exact text to replace) and new_text.")
+    return folder, path, old, new, bool(args.get("replace_all"))
+
+
+async def edit_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    folder, path, old, new, replace_all = _edit_args(args, ctx)
     async with _file_locks.setdefault(_lock_key(path), asyncio.Lock()):
-        text, meta = await asyncio.to_thread(
-            edit, folder, path, old, new, bool(args.get("replace_all"))
-        )
+        text, meta = await asyncio.to_thread(edit, folder, path, old, new, replace_all)
     n = meta["replacements"]
     return ToolResult(text, summary=f"{n} change{'s' if n != 1 else ''}", meta=meta)
+
+
+async def preview_edit(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    folder, path, old, new, replace_all = _edit_args(args, ctx)
+    return (await asyncio.to_thread(plan_edit, folder, path, old, new, replace_all)).meta
 
 
 # --- specs -----------------------------------------------------------------------------
@@ -765,6 +849,7 @@ WRITE_FILE = _tool(
         "required": ["path", "content"],
     },
     run=write_file,
+    preview=preview_write,
     aliases={
         **_PATH_ALIASES,
         "text": "content",
@@ -798,6 +883,7 @@ EDIT_FILE = _tool(
         "required": ["path", "old_text", "new_text"],
     },
     run=edit_file,
+    preview=preview_edit,
     aliases={
         **_PATH_ALIASES,
         "old": "old_text",

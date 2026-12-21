@@ -8,7 +8,9 @@ message per call, as the OpenAI API expects.
 
 Events, beyond the plain streaming ones:
     tool_call    {round, call_id, name, arguments, think_ms}  # first call of a round closes it
-    tool_status  {call_id, status: "running" | "needs_approval", started_at?}  # ms, when running
+    tool_status  {call_id, status: "running" | "needs_approval", started_at?, arguments?, meta?}
+                 # started_at in ms, when running; arguments and meta (the tool's preview,
+                 # such as a diff) with needs_approval
     tool_result  {call_id, ok, status, summary, meta, duration_ms, cached}
 
 Tools that ask first (run_python, MCP tools by default) pause their call with
@@ -312,15 +314,19 @@ async def run_loop(
             "tool_status", {"call_id": call_id, "status": "running", "started_at": started_at}
         )
 
-    async def approve(call_id: str, tool: Tool, args: dict[str, Any]) -> bool:
+    async def approve(
+        call_id: str, tool: Tool, args: dict[str, Any], preview: dict[str, Any]
+    ) -> bool:
         if approvals.is_allowed(tool.name):
             return True
         entry = entries.get(call_id)
         if entry is not None:
-            # The card shows the arguments as the tool will get them.
-            entry.update(arguments=args, status="needs_approval")
+            # The card shows the arguments as the tool will get them, and what the tool's
+            # preview found (a file change's diff) until the result replaces it.
+            entry.update(arguments=args, status="needs_approval", meta=preview)
         await emit(
-            "tool_status", {"call_id": call_id, "status": "needs_approval", "arguments": args}
+            "tool_status",
+            {"call_id": call_id, "status": "needs_approval", "arguments": args, "meta": preview},
         )
         ok = await approvals.wait(call_id, tool.name)
         if ok:

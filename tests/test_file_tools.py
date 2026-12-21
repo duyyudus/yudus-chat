@@ -250,6 +250,9 @@ async def test_edit_replaces_one_exact_match(project: Path) -> None:
         "replacements": 1,
         "line": 2,
         "match": "exact",
+        "diff": "@@ -1,2 +1,2 @@\n def main():\n-    print('hi')\n+    print('bye')",
+        "added": 1,
+        "removed": 1,
     }
     assert (project / "src" / "app" / "main.py").read_text() == "def main():\n    print('bye')\n"
     r = await call("edit_file", project, path="src/app/main.py", old="nope", new="x")
@@ -341,6 +344,46 @@ def test_editing_a_file_through_a_reply(
     assert "edit_file" in request["messages"][0]["content"]
     statuses = [(d["call_id"], d["status"]) for e, d in box["events"] if e == "tool_status"]
     assert ("c2", "needs_approval") in statuses and ("c1", "needs_approval") not in statuses
+    # The question comes with the change's diff, and the card keeps it afterwards.
+    [asked] = [
+        d for e, d in box["events"] if e == "tool_status" and d["status"] == "needs_approval"
+    ]
+    assert asked["meta"]["diff"] == "@@ -1 +1 @@\n-colour\n+color"
+    [result] = [d for e, d in box["events"] if e == "tool_result" and d["call_id"] == "c2"]
+    assert (result["meta"]["added"], result["meta"]["removed"]) == (1, 1)
+
+    # An edit that can't be made fails at once: nobody is asked to allow it.
+    bad = {"path": "notes.txt", "old_text": "colour", "new_text": "x"}
+    llm.reply(*call_chunks(("c3", "edit_file", bad)))
+    llm.say("It's spelled that way already.")
+    t, box = send_in_background(client, chat["id"], "again")
+    t.join(10)
+    assert (tmp_path / "notes.txt").read_text() == "color\n"
+    asked = [(d["call_id"], d["status"]) for e, d in box["events"] if e == "tool_status"]
+    assert ("c3", "needs_approval") not in asked
+    [result] = [d for e, d in box["events"] if e == "tool_result" and d["call_id"] == "c3"]
+    assert result["status"] == "error" and "wasn't found" in result["summary"]
+
+
+def test_diffs_of_writes(project: Path) -> None:
+    folder = ft.Folder(project, None)
+    new = ft.plan_write(folder, project / "new.txt", "a\nb\n")
+    assert new.meta["diff"] == "@@ -0,0 +1,2 @@\n+a\n+b" and new.meta["added"] == 2
+    assert not (project / "new.txt").exists()  # planning writes nothing
+
+    same = ft.plan_write(folder, project / "README.md", "# Project\n")
+    assert (same.meta["diff"], same.meta["added"], same.meta["removed"]) == ("", 0, 0)
+
+    (project / "logo.png").write_bytes(b"\x89PNG\x00\x00")
+    binary = ft.plan_write(folder, project / "logo.png", "text\n")
+    assert binary.meta["replaces_binary"] and binary.meta["diff"] == "@@ -0,0 +1 @@\n+text"
+
+
+def test_long_diffs_are_cut() -> None:
+    d = ft.file_diff(None, "".join(f"line {i}\n" for i in range(1000)))
+    shown = d["diff"].splitlines()
+    assert d["added"] == 1000 and len(shown) == ft.MAX_DIFF_LINES + 1
+    assert shown[-1] == f"… {1001 - ft.MAX_DIFF_LINES} more lines of the diff not shown"
 
 
 # --- links -----------------------------------------------------------------------------

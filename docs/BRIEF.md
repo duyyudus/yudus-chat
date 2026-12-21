@@ -16,7 +16,7 @@ A minimal UI for local LLMs served over OpenAI-compatible APIs (llama.cpp, LM St
 - Work in a folder: a saved chat can be given one folder on the computer. File tools list, read, search, write and edit files only inside it, and `run_python` works there (§7).
 
 **Planned** (designed in [BACKLOG.md](BACKLOG.md#next-work-in-a-folder), not built yet)
-- Diffs in approvals and undo per reply for the file tools.
+- Undo per reply for the file tools.
 - A preview pane beside the chat that shows HTML and other files from that folder.
 
 **Non-goals** (these keep it small)
@@ -202,7 +202,7 @@ Select text, then "Ask side question": a movable popup with a chat of its own. I
 
 Plain OpenAI function definitions in a registry (`tools/registry.py`). Results are cut at 12,000 characters (setting), except the file tools', which keep to limits of their own. Tools are switched app-wide in Settings and per chat in the composer.
 
-**Approval.** A tool that asks pauses its call (`needs_approval`) until Run or Skip; other calls keep going, and its time limit starts after the answer. "Always allow in this chat" is stored per chat and can be revoked in the chat's settings. Search, page reading and reading files run by themselves; `run_python`, writing files and MCP tools ask by default.
+**Approval.** A tool that asks pauses its call (`needs_approval`) until Run or Skip; other calls keep going, and its time limit starts after the answer. "Always allow in this chat" is stored per chat and can be revoked in the chat's settings. A tool can have a `preview` that works out what the call would do without doing it; it runs before the question, its result goes with it (`tool_status.meta`) for the card, and if it fails the call fails at once, without asking. Search, page reading and reading files run by themselves; `run_python`, writing files and MCP tools ask by default.
 
 ### web_search
 - Each engine is asked separately, in two tiers of 7 s: `duckduckgo_lite, yahoo, bing`, then `duckduckgo, mojeek, startpage` if there are too few results, with Yahoo asked again if it was empty. Merged without duplicates, cached 10 minutes.
@@ -246,7 +246,8 @@ Plain OpenAI function definitions in a registry (`tools/registry.py`). Results a
 - Indentation that is off by different amounts on different lines isn't guessed, since in Python a wrong guess changes what the code does: the tool says where the lines are and shows them with their indentation. When nothing matches, it shows the closest lines (where most of old_text's lines are, numbered as `read_file` numbers them), or says new_text is in the file already.
 - The tiers up to trailing spaces, the line-end handling and the closest-lines hint are ported from opencode's edit tool (MIT, notice in the file); the indentation and line-number tiers are this app's.
 - Listing and searching skip what `.gitignore` files exclude (each folder's own, deepest first) and `.git`, `node_modules`, venvs and caches, unless asked for that folder by path; they stop after 50,000 files. Changes to one file wait for each other, since a round's calls run in parallel.
-- Cards show the path, and the content or the passage and its replacement while a change waits for Run; listings and searches keep a preview of what the model got.
+- **Diffs.** `write_file` and `edit_file` work out the change before writing (`plan_write`, `plan_edit`), so their preview is the same code as the run. The diff (unified, 3 lines of context, line ends ignored; cut at 400 lines or 40,000 characters) and its counts are in the call's meta, never sent to the model. The card shows it collapsed, while the change waits for Run and afterwards, with +added −removed in its header; a click opens it. A change that can't be made (old_text not found, a folder, `.git`) fails before anyone is asked. Between the question and the run the file may change; what is written is worked out again then, and the card ends up showing that.
+- Listings and searches keep a preview of what the model got.
 
 ### MCP
 - stdio and streamable HTTP servers, each connected once and kept running. Config can be pasted as `{"mcpServers": {…}}`. One switch for all (off by default), one per server.

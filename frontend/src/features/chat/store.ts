@@ -491,6 +491,7 @@ const chatState =
                   status: ev.status,
                   startedAt: ev.started_at,
                   ...(ev.arguments !== undefined ? { arguments: ev.arguments } : {}),
+                  ...(ev.meta !== undefined ? { meta: ev.meta } : {}),
                 }));
               }
               break;

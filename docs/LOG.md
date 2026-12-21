@@ -4,6 +4,14 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-21: Diffs in approvals
+
+- A change by `write_file` or `edit_file` that waits for Run shows its diff in the card, collapsed: +added −removed in the header, and a click opens it (added lines green, removed red, 3 lines of context). Afterwards the card keeps the diff of what was written.
+- Tools can have a `preview`, run before the question. An edit that can't be made now fails without asking; before, the user was asked to allow an edit that then failed.
+- The diff is in the call's meta (`tool_status` gets `meta`), so it costs the model nothing.
+
+Not tested: the light theme (the app's own theme setting kept the page dark); the desktop build.
+
 ## 2026-12-21: One folder prompt for every model
 
 - The folder prompt is merged from all of opencode's agent prompts, not only the one it gives Muse models: about 1,200 words in seven sections. New in it: a question gets an answer, not a change; a request gets done in full, with the smallest change and nothing unasked (tests, docs); don't invent requirements; fix a mistake when the user points it out, and weigh a challenge on its merits; fit and reuse the code around a change, readable code, check that a library is there; existing tests rather than new ones; nothing destructive with Python or git unless asked; a short final answer that leads with the outcome, with path:line and any assumptions.

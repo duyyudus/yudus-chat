@@ -160,7 +160,12 @@ describe("chat store", () => {
               c.enqueue(ev("tool_call", call));
               const args = { code: "1+1" };
               c.enqueue(
-                ev("tool_status", { call_id: "t1", status: "needs_approval", arguments: args }),
+                ev("tool_status", {
+                  call_id: "t1",
+                  status: "needs_approval",
+                  arguments: args,
+                  meta: { diff: "+x" },
+                }),
               );
               await gate;
               c.enqueue(ev("tool_status", { call_id: "t1", status: "running" }));
@@ -185,6 +190,7 @@ describe("chat store", () => {
       expect(path()[1]?.rounds[0]?.calls[0]).toMatchObject({
         status: "needs_approval",
         arguments: { code: "1+1" },
+        meta: { diff: "+x" },
       }),
     );
     await state().answerTool("t1", true, true);

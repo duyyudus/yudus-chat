@@ -66,6 +66,9 @@ class Tool:
     description: str
     parameters: dict[str, Any]
     run: Callable[[dict[str, Any], ToolContext], Awaitable[ToolResult]]
+    # Works out what a call that asks first would do, without doing it (a file change's diff).
+    # Its dict goes to the card with the question; if it fails, the call fails without asking.
+    preview: Callable[[dict[str, Any], ToolContext], Awaitable[dict[str, Any]]] | None = None
     # alias (lowercase) → parameter name
     aliases: dict[str, str] = field(default_factory=dict)
     timeout: float | None = 30.0  # seconds; None: the tool has limits of its own
@@ -233,7 +236,8 @@ class CallOutcome:
 
 
 # Asked before a tool that needs approval runs: (call id, tool, arguments) → run it?
-Approve = Callable[[str, "Tool", dict[str, Any]], Awaitable[bool]]
+# (call_id, tool, arguments, what the tool's preview found) → whether to run it.
+Approve = Callable[[str, "Tool", dict[str, Any], dict[str, Any]], Awaitable[bool]]
 
 SKIPPED_TEXT = (
     "The user chose not to run this tool call. Don't call it again with the same arguments; "
@@ -330,7 +334,17 @@ class CallRunner:
         if tool.cache and key in self._cache:
             return done(self._cache[key], args, cached=True)
         if tool.needs_approval and self.approve is not None:
-            if not await self.approve(call_id, tool, args):
+            preview: dict[str, Any] = {}
+            if tool.preview is not None:
+                # A change that can't be made fails now, rather than after the user allowed it.
+                try:
+                    preview = await asyncio.wait_for(tool.preview(args, self.ctx), 30)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    error = ToolResult(f"Error: {exc}", summary=str(exc)[:200], ok=False)
+                    return done(error, args)
+            if not await self.approve(call_id, tool, args, preview):
                 skipped = ToolResult(SKIPPED_TEXT, summary="Skipped", ok=False)
                 return done(skipped, args, skipped=True)
             # Time spent waiting for the user isn't the tool's run time.
