@@ -158,7 +158,9 @@ def tool_guidance(
                 parts.append(PYTHON_FILES)
     text = " ".join(parts)
     if in_folder and work_dir is not None:
-        text += "\n\n" + folder_prompt(work_dir, files, python, uploads, folder_context)
+        text += "\n\n" + folder_prompt(
+            work_dir, files, python, uploads, folder_context, todo="todo_write" in names
+        )
     return text
 
 

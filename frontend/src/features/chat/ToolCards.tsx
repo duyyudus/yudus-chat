@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  ChecklistIcon,
   ChevronDownIcon,
   CodeIcon,
   FolderIcon,
@@ -12,6 +13,8 @@ import {
 } from "@/components/icons";
 import { Markdown } from "@/components/Markdown";
 import { useThisChat, type ToolCall } from "./store";
+import { TodoItems } from "./TaskList";
+import { doneCount, type Todo } from "./todos";
 import { ToolImages, type ToolImage } from "./ToolImages";
 
 export interface SearchResult {
@@ -524,7 +527,47 @@ export function FileToolCard({ call }: { call: ToolCall }) {
   );
 }
 
+/** The model's task list as it sent it: counts in the header, the items inside. */
+function TodoCard({ call }: { call: ToolCall }) {
+  const [open, setOpen] = useState(false);
+  const todos = (call.meta?.todos as Todo[] | undefined) ?? null;
+  return (
+    <div className={card}>
+      <button
+        type="button"
+        onClick={() => todos && setOpen(!open)}
+        aria-expanded={todos ? open : undefined}
+        className={`${row} ${todos ? "hover:bg-surface/40" : "cursor-default"}`}
+      >
+        <ChecklistIcon size={16} className="shrink-0 text-accent" />
+        <span className="shrink-0">
+          {todos && todos.length === 0 ? "Cleared the task list" : "Task list"}
+        </span>
+        {todos && todos.length > 0 && (
+          <span className="min-w-0 truncate text-text-muted">
+            {doneCount(todos)} of {todos.length} done
+          </span>
+        )}
+        <Status call={call} />
+        {todos && todos.length > 0 && (
+          <ChevronDownIcon
+            size={12}
+            strokeWidth={2.4}
+            className={`shrink-0 text-text-muted ${open ? "rotate-180" : ""}`}
+          />
+        )}
+      </button>
+      {open && todos && todos.length > 0 && (
+        <div className="px-3.5 pb-3">
+          <TodoItems todos={todos} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Card({ call }: { call: ToolCall }) {
+  if (call.name === "todo_write") return <TodoCard call={call} />;
   if (call.name === "web_search") return <WebSearchCard call={call} />;
   if (call.name === "fetch_page") return <FetchPageCard call={call} />;
   if (call.name === "run_python") return <PythonCard call={call} />;
@@ -549,6 +592,7 @@ function kindOf(call: ToolCall): string {
   if (call.name === "fetch_page") return "page read";
   if (call.name === "run_python") return "Python run";
   if (call.name === "draw") return "drawing";
+  if (call.name === "todo_write") return "task list";
   if (call.name in FILE_TOOLS) return FILE_TOOLS[call.name]!.kind;
   const split = call.name.indexOf("__");
   return split > 0 ? call.name.slice(split + 2) : call.name;

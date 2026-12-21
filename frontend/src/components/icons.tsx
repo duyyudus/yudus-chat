@@ -106,6 +106,14 @@ export const RetryIcon = (p: IconProps) => (
     <path d="M3 21v-5h5" />
   </Icon>
 );
+export const ChecklistIcon = (p: IconProps) => (
+  <Icon strokeWidth={1.8} {...p}>
+    <path d="m3 6 1.5 1.5L7 5" />
+    <path d="m3 12 1.5 1.5L7 11" />
+    <path d="m3 18 1.5 1.5L7 17" />
+    <path d="M11 6h10M11 12h10M11 18h10" />
+  </Icon>
+);
 export const UndoIcon = (p: IconProps) => (
   <Icon strokeWidth={1.8} {...p}>
     <path d="M9 14 4 9l5-5" />

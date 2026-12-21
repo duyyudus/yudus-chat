@@ -4,6 +4,19 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-21: A task list
+
+- In a folder, the model can keep a task list with `todo_write` (opencode's `todowrite`, ported with its notice). The latest list is pinned above the message box with what's done and what's in progress, and each update is a card in the reply.
+- The list lives in the call that sent it, so it follows the branch shown and needs no table of its own.
+
+**Surprises**
+- With opencode's wording ("use it when a task has 3 or more steps"), the model never used it, even for a numbered five-step request: it went straight to the work. Telling it to write the list first, before the first step, made it write the list at once and mark each step as it went (0, 2, 3 of 5 done).
+- That live run ended with llama.cpp's own error ("does not match the expected peg-native format") after the Python run: the server couldn't parse the model's next turn. Not this app's; the list stayed pinned at 3 of 5, so "continue" picks up from there.
+
+- A list kept over three replies ("do step 1 and stop", "go on, step 2 only", "finish steps 3 and 4"): each reply sent the list on from where the last left it (1, 2, then 4 of 4 done), and the panel showed it between replies and hid once all was done. The light theme reads well: the panel, the cards and their marks.
+
+Not tested: other models.
+
 ## 2026-12-21: Instructions as opencode handles them
 
 - Compared with opencode's current source: it gives no file tree or README (ours stay: the model skipped its exploring call with them), but handles instruction files in three ways ours didn't. Now ours does too:

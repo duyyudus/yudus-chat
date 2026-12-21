@@ -73,6 +73,13 @@ you're not sure, look again; if you were wrong, say what was wrong and correct i
 - Keep to the user's corrections and limits in later turns too, until they lift them. If a \
 request can't be done without breaking one, say so instead."""
 
+# Added to TASK when the model has todo_write.
+TODO = """
+- When a request has three or more steps, or several tasks, start by writing them as a task \
+list with todo_write, before the first step: the user sees it as your plan. Then mark each step \
+in_progress when you start it and completed as soon as it's done, and keep going until every \
+step is done."""
+
 FILES = """\
 # Using the file tools
 - Use the file tools for files, with paths relative to the folder: list_files and \
@@ -141,11 +148,16 @@ length: when you got something wrong, say so and correct it."""
 
 
 def folder_prompt(
-    path: Path, files: bool, python: bool, uploads: Path | None = None, context: str = ""
+    path: Path,
+    files: bool,
+    python: bool,
+    uploads: Path | None = None,
+    context: str = "",
+    todo: bool = False,
 ) -> str:
     """The prompt's sections for a chat in `path`: the file tools' section if it has them,
     checking with Python if it has run_python. `context` (folder_context.py) goes last."""
-    parts = [FOLDER.format(path=path), TASK]
+    parts = [FOLDER.format(path=path), TASK + (TODO if todo else "")]
     if files:
         python_not = (
             " Don't use run_python to read, search or change files when these do the job."

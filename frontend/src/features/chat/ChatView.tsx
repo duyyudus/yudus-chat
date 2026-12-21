@@ -28,6 +28,7 @@ import { FolderChip } from "./WorkFolder";
 import { ModelPicker } from "./ModelPicker";
 import { AskAboutSelection } from "./SideQuestion";
 import { useChat, useSelection } from "./store";
+import { TaskPanel } from "./TaskList";
 import { ChatComposer, Thread } from "./Thread";
 import { pathTo } from "./tree";
 import { useFollowScroll } from "./useFollowScroll";
@@ -452,6 +453,7 @@ export function ChatView() {
               <ArrowDownIcon size={13} /> Jump to latest
             </button>
           )}
+          <TaskPanel path={path} />
           <ContextBar used={used} size={model?.context_len ?? null} onNewChat={() => goNewChat()} />
           <div className="pointer-events-auto">{composer}</div>
         </div>

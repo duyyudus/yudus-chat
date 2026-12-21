@@ -2,16 +2,19 @@
 
 Open work only. Delete an item when it is done; [LOG.md](LOG.md) takes it from there. Check new features against the scope in [BRIEF.md](BRIEF.md#1-scope) first.
 
-## Next: work in a folder
+## Next: a preview pane
 
-A chat can be given one folder on the computer, and the model works on the files in it: the "co-work" idea from OpenWork, without its cloud, accounts, teams, marketplace or scheduled tasks. It runs in the app's own tool loop (`agent_loop.py`), not in opencode: why is in [BRIEF.md](BRIEF.md#2-architecture). The models it is meant for have long contexts (around 500k tokens), so a long system prompt is fine when it makes the agent better. Build it in this order; each step is useful alone.
+A pane beside the chat that shows a file from the chat's folder: HTML rendered, images, Markdown and text as they are. It opens from a file name in a card or reply, reloads when the file changes, and works the same in the window and in a browser tab.
 
-A chat can have a folder, `run_python` works there, and the file tools work on it, with an `edit_file` that forgives loose copies, a system prompt built from opencode's, diffs in approvals, undo per reply and the folder's context in the prompt (2026-12-21, see [LOG.md](LOG.md)). What's left:
+- Agent HTML must never run with the app's origin, or its scripts could call `/api` with the user's cookie. Serve it in an iframe with `sandbox="allow-scripts"` and no `allow-same-origin` (its origin is then `null`, which `guard.py` refuses), or from a port of its own.
+- Relative links (CSS, scripts, images) must still load from the folder.
+- Keep the pane's frame separate from what it shows, so a browser view can take its place later.
 
-7. **A task list.** A `todo` tool the model keeps (items with pending / in progress / done), shown pinned above the composer and saved with the reply. It keeps long tasks on track.
-8. **Preview pane.** A pane beside the chat that shows a file from the folder: HTML rendered, images, Markdown and text as they are. It opens from a file name in a card or reply, reloads when the file changes, and works the same in the window and in a browser tab. Agent HTML must never run with the app's origin, or its scripts could call `/api` with the user's cookie: serve it in an iframe with `sandbox="allow-scripts"` and no `allow-same-origin` (its origin is then `null`, which `guard.py` refuses), or from a port of its own. Relative links (CSS, scripts, images) must still load from the folder. Keep the pane's frame separate from what it shows, so a browser view can take its place later.
+Work in a folder is otherwise built (2026-12-21): how it works is in [BRIEF.md](BRIEF.md), what each step found in [LOG.md](LOG.md).
 
-### Later, if wanted
+## Work in a folder: later
+
+### If wanted
 
 - **A shell tool**: one command at a time in the folder, asking before every run, with output and time limits as for `run_python`. `run_python` covers much of this already.
 - **Skills**: Markdown files of instructions in a folder; the model sees their names and descriptions and reads one when it needs it.
