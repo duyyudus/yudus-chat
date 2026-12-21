@@ -28,7 +28,7 @@ def wanted(name):
 # Packages that load data files or plugins at run time. (pywebview ships its own hook.)
 for pkg in (
     "trafilatura", "justext", "courlan", "htmldate", "dateparser", "tld",
-    "ddgs", "primp", "mcp", "mcp_types", "certifi", "truststore",
+    "ddgs", "primp", "mcp", "mcp_types", "certifi", "truststore", "resvg_py",
 ):
     if importlib.util.find_spec(pkg) is not None:
         d, b, h = collect_all(pkg, filter_submodules=wanted)

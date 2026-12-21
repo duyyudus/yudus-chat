@@ -31,6 +31,9 @@ class ToolResult:
     summary: str = ""  # one line for the tool card
     meta: dict[str, Any] = field(default_factory=dict)  # structured data for the UI
     ok: bool = True
+    # Images for the model to look at (data URLs), sent after this round's results if it takes
+    # images. Not kept with the reply: later turns get the text only.
+    model_images: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)

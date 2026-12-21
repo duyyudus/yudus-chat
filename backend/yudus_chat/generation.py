@@ -112,6 +112,12 @@ PYTHON_GUIDANCE = (
 )
 
 
+DRAW_GUIDANCE = (
+    "For diagrams, infographics, illustrations and other pictures that aren't data charts, "
+    "draw an SVG with the draw tool: it shows in the chat by itself, so don't embed or link it."
+)
+
+
 PYTHON_FILES = (
     "Files you save in the working directory stay for later runs in this chat: save data that "
     "was slow to get, and read it again instead of fetching it twice."
@@ -123,6 +129,8 @@ def tool_guidance(tools: list[Tool], keeps_files: bool = False) -> str:
     parts = [f"Today's date is {date.today().isoformat()}."]
     if names & {"web_search", "fetch_page"}:
         parts.append(WEB_GUIDANCE)
+    if "draw" in names:
+        parts.append(DRAW_GUIDANCE)
     if "run_python" in names:
         parts.append(PYTHON_GUIDANCE)
         if keeps_files:
@@ -507,6 +515,7 @@ async def run_reply(
             ],
             approvals=gen.approvals,
             timeouts=settings.get("timeouts"),
+            vision=bool((model_info or {}).get("vision")),
         )
     except asyncio.CancelledError:
         status, finish_reason = "stopped", "cancelled"

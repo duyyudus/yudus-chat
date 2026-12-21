@@ -905,11 +905,12 @@ def send(client: TestClient, chat_id: str, content: str) -> list[tuple[str, dict
 
 def test_tools_listed_and_toggled(client: TestClient) -> None:
     tools = client.get("/api/tools").json()
-    assert [t["name"] for t in tools] == ["web_search", "fetch_page", "run_python"]
+    assert [t["name"] for t in tools] == ["web_search", "fetch_page", "run_python", "draw"]
     web = tools[:2]
     assert all(t["available"] and t["default_on"] and not t["needs_approval"] for t in web)
     client.put("/api/settings", json={"tools_enabled": {"fetch_page": False}})
-    assert [t["available"] for t in client.get("/api/tools").json()] == [True, False, False]
+    available = [t["available"] for t in client.get("/api/tools").json()]
+    assert available == [True, False, False, True]
     r = client.put("/api/settings", json={"search": {"max_results": 99}})
     assert r.status_code == 422
 
@@ -971,7 +972,8 @@ def test_reply_with_a_tool_round(
     assert events[-2][0] == "done" or events[-1][0] == "done"
 
     first, second = llm.requests[0], llm.requests[1]
-    assert [t["function"]["name"] for t in first["tools"]] == ["web_search", "fetch_page"]
+    names = [t["function"]["name"] for t in first["tools"]]
+    assert names == ["web_search", "fetch_page", "draw"]
     assert "cite them inline" in first["messages"][0]["content"]
     assert "tool_choice" not in first
     tail = second["messages"][-2:]
@@ -1041,20 +1043,23 @@ def test_parallel_duplicate_and_bad_calls(
 def test_chat_tool_switches(client: TestClient, llm: FakeLLM, chat: dict) -> None:
     client.patch(f"/api/chats/{chat['id']}", json={"tools": {"web_search": False}})
     send(client, chat["id"], "hi")
-    assert [t["function"]["name"] for t in llm.requests[-1]["tools"]] == ["fetch_page"]
+    names = [t["function"]["name"] for t in llm.requests[-1]["tools"]]
+    assert names == ["fetch_page", "draw"]
     client.patch(
-        f"/api/chats/{chat['id']}", json={"tools": {"web_search": False, "fetch_page": False}}
+        f"/api/chats/{chat['id']}",
+        json={"tools": {"web_search": False, "fetch_page": False, "draw": False}},
     )
     send(client, chat["id"], "hi")
     assert "tools" not in llm.requests[-1]
     assert llm.requests[-1]["messages"][0]["role"] == "user"  # no tool guidance either
     client.patch(f"/api/chats/{chat['id']}", json={"tools": None})
     send(client, chat["id"], "hi")
-    assert len(llm.requests[-1]["tools"]) == 2
+    assert len(llm.requests[-1]["tools"]) == 3
     # Off app-wide wins over the chat.
     client.put("/api/settings", json={"tools_enabled": {"web_search": False}})
     send(client, chat["id"], "hi")
-    assert [t["function"]["name"] for t in llm.requests[-1]["tools"]] == ["fetch_page"]
+    names = [t["function"]["name"] for t in llm.requests[-1]["tools"]]
+    assert names == ["fetch_page", "draw"]
 
 
 async def test_stop_during_a_tool_saves_the_round() -> None:

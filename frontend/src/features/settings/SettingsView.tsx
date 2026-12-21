@@ -6,6 +6,7 @@ import {
   ChevronLeftIcon,
   CodeIcon,
   GlobeIcon,
+  ImageIcon,
   PageIcon,
   SidebarIcon,
   TrashIcon,
@@ -603,6 +604,7 @@ const TOOL_ICONS: Record<string, typeof GlobeIcon> = {
   web_search: GlobeIcon,
   fetch_page: PageIcon,
   run_python: CodeIcon,
+  draw: ImageIcon,
 };
 
 const TOOL_TEXT: Record<string, string> = {
@@ -610,6 +612,7 @@ const TOOL_TEXT: Record<string, string> = {
     "Metasearch over public engines; returns titles, links and snippets the model can cite.",
   fetch_page:
     "Reads a web page as clean Markdown, or a PDF's text, in pages of about 12k characters. Blocks private and loopback addresses.",
+  draw: "Draws diagrams, infographics and illustrations as SVG. Scripts and outside links are taken out; models that take images see the result.",
   run_python:
     "Runs a snippet in a separate Python process with a time limit and returns its output. Not a sandbox, so it asks before each run.",
 };

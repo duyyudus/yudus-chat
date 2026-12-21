@@ -234,6 +234,23 @@ def trim_tool_results(messages: list[dict[str, Any]]) -> tuple[list[dict[str, An
     return out, count
 
 
+def images_message(images: list[tuple[str, list[str]]]) -> dict[str, Any]:
+    """A user message showing the model what this round's tools drew, `(call id, data URLs)`.
+
+    Most servers take images only in user messages, so they can't go in the tool results.
+    """
+    parts: list[dict[str, Any]] = [
+        {
+            "type": "text",
+            "text": "[Rendered output of the tool calls above, for you to check. "
+            "The user already sees it; this isn't from the user.]",
+        }
+    ]
+    for _, urls in images:
+        parts.extend({"type": "image_url", "image_url": {"url": u}} for u in urls)
+    return {"role": "user", "content": parts}
+
+
 def display_arguments(raw: Any) -> Any:
     try:
         return parse_arguments(raw)
@@ -268,6 +285,7 @@ async def run_loop(
     approvals: Approvals | None = None,
     retry_without: list[str] | None = None,
     timeouts: dict[str, Any] | None = None,
+    vision: bool = False,
 ) -> str:
     """Stream the reply, running tool calls between rounds. Returns the finish reason.
 
@@ -275,11 +293,15 @@ async def run_loop(
     `retry_without`: request keys to drop and try once more if the server rejects the request
     (HTTP 400 / 422) before streaming anything: optional switches some servers refuse.
     `timeouts`: `{first_token, between_tokens}` in seconds, for each model request.
+    `vision`: the model takes images; tools' `model_images` from the last round go to it.
     Raises UpstreamError; cancelling stops the stream and any running tool.
     """
     body = dict(body)
     approvals = approvals or Approvals()
     entries: dict[str, dict[str, Any]] = {}
+    # The last round's images for the model, by call. Only that round's: older ones cost
+    # context and the model has already looked at them.
+    seen: list[tuple[str, list[str]]] = []
 
     async def running(call_id: str) -> None:
         """The call starts now (again, after an approval): the card counts from here."""
@@ -315,6 +337,8 @@ async def run_loop(
         messages = base_messages + round_messages(
             [r.to_json() for r in state.rounds], reasoning=True
         )
+        if seen and vision and not last:
+            messages.append(images_message(seen))
         trimmed = 0
         if trim:
             messages, trimmed = trim_tool_results(messages)
@@ -394,6 +418,8 @@ async def run_loop(
         async def one(entry: dict[str, Any], raw: Any) -> None:
             outcome = await runner.run(entry["id"], entry["name"], raw)
             res = outcome.result
+            if res.model_images:
+                seen.append((entry["id"], res.model_images))
             entry.pop("started_at", None)
             entry.update(
                 arguments=outcome.arguments,
@@ -418,7 +444,9 @@ async def run_loop(
                 },
             )
 
+        seen.clear()
         await asyncio.gather(
             *(one(e, c["arguments"]) for e, c in zip(rnd.calls, calls, strict=True))
         )
+        seen.sort(key=lambda x: [e["id"] for e in rnd.calls].index(x[0]))
         round_no += 1
