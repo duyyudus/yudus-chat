@@ -385,3 +385,76 @@ export function ToolCard({ call }: { call: ToolCall }) {
     </>
   );
 }
+
+/** What a call did, in a few words, for the group's one-line summary. */
+function kindOf(call: ToolCall): string {
+  if (call.name === "web_search") return "web search";
+  if (call.name === "fetch_page") return "page read";
+  if (call.name === "run_python") return "Python run";
+  if (call.name === "draw") return "drawing";
+  const split = call.name.indexOf("__");
+  return split > 0 ? call.name.slice(split + 2) : call.name;
+}
+
+function summaryOf(calls: ToolCall[]): string {
+  const counts = new Map<string, number>();
+  for (const c of calls) counts.set(kindOf(c), (counts.get(kindOf(c)) ?? 0) + 1);
+  return [...counts].map(([k, n]) => (n > 1 ? `${k} ×${n}` : k)).join(", ");
+}
+
+/**
+ * Tool calls with nothing written between them, on one line that opens to show each card.
+ * Closed by default; open while a call waits for the user's Run. Images stay visible below.
+ */
+export function ToolGroup({ calls }: { calls: ToolCall[] }) {
+  const waiting = calls.some((c) => c.status === "needs_approval");
+  const running = calls.find((c) => c.status === "running");
+  const [opened, setOpen] = useState<boolean | null>(null);
+  const open = opened ?? waiting;
+  const failed = calls.filter((c) => c.ok === false).length;
+  const ms = calls.reduce((t, c) => t + (c.cached ? 0 : (c.durationMs ?? 0)), 0);
+  const images = open
+    ? []
+    : calls.flatMap((c) => (c.meta?.images as ToolImage[] | undefined) ?? []);
+  return (
+    <>
+      <div className={`${card} ${waiting ? "border-accent/60" : ""}`}>
+        <button
+          type="button"
+          onClick={() => setOpen(!open)}
+          aria-expanded={open}
+          className={`${row} hover:bg-surface/40`}
+        >
+          <WrenchIcon size={16} className="shrink-0 text-accent" />
+          <span className="shrink-0">
+            {running ? "Using" : "Used"} {calls.length} tools
+          </span>
+          <span className="min-w-0 truncate text-text-muted">{summaryOf(calls)}</span>
+          {waiting ? (
+            <span className="ml-auto shrink-0 pl-2 text-xs text-accent-soft">Waiting for you</span>
+          ) : running ? (
+            <Running startedAt={running.startedAt} />
+          ) : (
+            <span className="ml-auto shrink-0 pl-2 text-xs text-text-faint">
+              {failed > 0 && <span className="text-danger">{failed} failed · </span>}
+              {ms > 0 && seconds(ms)}
+            </span>
+          )}
+          <ChevronDownIcon
+            size={12}
+            strokeWidth={2.4}
+            className={`shrink-0 text-text-muted ${open ? "rotate-180" : ""}`}
+          />
+        </button>
+        {open && (
+          <div className="flex flex-col gap-2 border-t border-surface-2 bg-surface/20 p-2">
+            {calls.map((c) => (
+              <ToolCard key={c.id} call={c} />
+            ))}
+          </div>
+        )}
+      </div>
+      {images.length > 0 && <ToolImages images={images} />}
+    </>
+  );
+}

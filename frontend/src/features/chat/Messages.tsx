@@ -28,9 +28,10 @@ import {
   type Attached,
   type Msg,
   type Round,
+  type ToolCall,
   type Selection,
 } from "./store";
-import { ToolCard } from "./ToolCards";
+import { ToolCard, ToolGroup } from "./ToolCards";
 
 const iconBtn =
   "flex size-8 items-center justify-center rounded-lg text-text-faint hover:bg-surface hover:text-text disabled:pointer-events-none disabled:opacity-40";
@@ -311,7 +312,24 @@ function Reasoning({ text, thinkMs, thinkStartedAt, live }: ReasoningProps) {
   );
 }
 
-function RoundView({ round, sources }: { round: Round; sources?: Sources }) {
+/** A round's text, then the calls up to the next text: adjacent rounds with nothing written between them share one run. */
+interface Segment {
+  round: Round;
+  calls: ToolCall[];
+}
+
+function segmentsOf(rounds: Round[]): Segment[] {
+  const out: Segment[] = [];
+  for (const r of rounds) {
+    const prev = out[out.length - 1];
+    if (prev && !r.reasoning && !r.content.trim()) prev.calls = [...prev.calls, ...r.calls];
+    else out.push({ round: r, calls: r.calls });
+  }
+  return out;
+}
+
+function RoundView({ segment, sources }: { segment: Segment; sources?: Sources }) {
+  const { round, calls } = segment;
   return (
     <>
       {round.reasoning && (
@@ -322,9 +340,11 @@ function RoundView({ round, sources }: { round: Round; sources?: Sources }) {
           <Markdown sources={sources}>{round.content}</Markdown>
         </div>
       )}
-      {round.calls.map((c) => (
-        <ToolCard key={c.id} call={c} />
-      ))}
+      {calls.length === 1 ? (
+        <ToolCard call={calls[0]!} />
+      ) : (
+        calls.length > 1 && <ToolGroup calls={calls} />
+      )}
     </>
   );
 }
@@ -488,8 +508,8 @@ export function AssistantReply({
 
   return (
     <article className="flex flex-col gap-3" aria-busy={streaming}>
-      {message.rounds.map((r, i) => (
-        <RoundView key={i} round={r} sources={sources} />
+      {segmentsOf(message.rounds).map((seg, i) => (
+        <RoundView key={i} segment={seg} sources={sources} />
       ))}
       {message.reasoning && (
         <Reasoning

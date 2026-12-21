@@ -4,6 +4,13 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-21: Adjacent tool calls on one line
+
+- Two or more tool calls in a row, with no text or reasoning between them, now show as one "Used N tools" line with a summary (`web search ×2, page read`), the total time and any failures. It is closed by default and opens to the usual cards. Calls from consecutive rounds join the same line when the later round wrote nothing first. A single call keeps its own card.
+- The line opens by itself while a call waits for Run, and images (draw, matplotlib, MCP) stay shown below it while it is closed.
+
+Not tested: the desktop build; checked in dev with a fake model making three draw calls over two rounds.
+
 ## 2026-12-19: Dollar amounts aren't maths
 
 - Two prices in one paragraph no longer turn the text between them into a formula. `lib/mathSyntax.ts` wraps the `$…$` tokenizer with Pandoc's rule (no space just inside either `$`, no digit after the closing one); `$ x $`, padded on both sides, still works. The view and "Copy as plain text" share it.
