@@ -2,7 +2,7 @@
 
 What the app is, how it works now, and why. Update it in the same commit as the behaviour it describes. What changed and when is in [LOG.md](LOG.md); what is left to do is in [BACKLOG.md](BACKLOG.md); running, building and checking are in the [README](../README.md).
 
-A minimal, chat-only UI for local LLMs served over OpenAI-compatible APIs (llama.cpp, LM Studio, Ollama, vLLM, TabbyAPI…). It does chat, tool calling and web search that needs no key, and nothing else.
+A minimal UI for local LLMs served over OpenAI-compatible APIs (llama.cpp, LM Studio, Ollama, vLLM, TabbyAPI…). It does chat, tool calling and web search that needs no key. Next, it is to work on files in a folder the user picks ("work in a folder", planned in [BACKLOG.md](BACKLOG.md#next-work-in-a-folder)), and nothing else.
 
 ## 1. Scope
 
@@ -14,14 +14,20 @@ A minimal, chat-only UI for local LLMs served over OpenAI-compatible APIs (llama
 - System prompt and sampling per app, model and chat; image, PDF and text-file attachments.
 - A desktop window or a browser tab, from the same code.
 
+**Planned** (designed in [BACKLOG.md](BACKLOG.md#next-work-in-a-folder), not built yet)
+- Work in a folder: a chat can be given one folder on the computer, and file tools that read, search and change files only inside it, with approvals, diffs and undo per reply.
+- A preview pane beside the chat that shows HTML and other files from that folder.
+
 **Non-goals** (these keep it small)
 - No memory, personas, knowledge base / RAG or "assistant" features.
 - No special code for cloud providers. They work if they speak the OpenAI API.
 - No launching, downloading or managing LLM servers.
-- No voice, image generation, canvas, agents, browser automation or plugin marketplace.
-- No accounts: a single-user, local app.
+- No voice, image generation, canvas or plugin marketplace.
+- No agents beyond one folder: no background or scheduled tasks, no agents that start other agents, no work across several folders at once.
+- No general browser automation for now. The preview pane is designed so a browser the agent drives can take its place later, if computer use is wanted.
+- No accounts, cloud services or team features: a single-user, local app.
 
-Rule of thumb: if a feature needs its own settings page, it probably doesn't belong.
+Rule of thumb: if a feature needs its own settings page, it probably doesn't belong. Work in a folder is chosen per chat, not on a settings page.
 
 ## 2. Architecture
 
@@ -46,6 +52,8 @@ Browser or window (React SPA) ──HTTP/SSE──▶ Python backend (FastAPI) �
 | MCP | the official `mcp` SDK | stdio and streamable HTTP built in |
 
 Deliberately not used: `assistant-ui` (far more than needed), LangChain or any agent framework, an ORM.
+
+Also not used: opencode (or OpenWork, which is built on it) as the engine for working in a folder. It would bring a second tool loop, a second history next to the message tree (branches and regenerate), its own approvals, and a Node or Bun program in the build. Instead the app's own loop gets file tools, and takes what makes opencode's agent work well, which is MIT-licensed: its system prompt, its tool descriptions and the way its edit tool matches text. Keep its licence notice with anything copied.
 
 The frontend talks to the backend over HTTP and SSE only. pywebview's JS bridge is used just for what a page can't do (§9), so browser mode stays the same app.
 
