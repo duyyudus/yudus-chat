@@ -127,6 +127,87 @@ def evaluate(
     return [found.get((_ASKED, i, 1)) for i in range(1, len(formulas) + 1)]
 
 
+def as_result(v: Any) -> Any:
+    """A saved result as `calculate` gives it: dates as numbers."""
+    out = _Calculator.plain(v)
+    return v if out is Unknown else out
+
+
+def depending(
+    sheets: dict[str, dict[Cell, Any]], changed: set[tuple[str, int, int]], seconds: float = 5
+) -> set[tuple[str, int, int]] | None:
+    """The formulas whose results can differ once these cells changed: those that use them, those
+    that use those, and those it can't tell for. None if it takes too long."""
+    deadline = time.monotonic() + seconds
+    names = {n.lower(): n for n in sheets}
+    single: dict[tuple[str, int, int], list[tuple[str, int, int]]] = {}
+    wide: dict[str, list[tuple[Ref, tuple[str, int, int]]]] = {}
+    out: set[tuple[str, int, int]] = set()
+    for sheet, cells in sheets.items():
+        for (r, c), v in cells.items():
+            if not isinstance(v, Formula):
+                continue
+            if time.monotonic() > deadline:
+                return None
+            at = (sheet, r, c)
+            if at in changed:
+                out.add(at)
+            try:
+                refs = list(_references(_Parser(v).parse()))
+            except Exception:
+                out.add(at)
+                continue
+            for ref in refs:
+                on = names.get(ref.sheet) if ref.sheet else sheet
+                if on is None:
+                    continue
+                if (ref.r2 - ref.r1 + 1) * (ref.c2 - ref.c1 + 1) <= 50:
+                    for i in range(ref.r1, ref.r2 + 1):
+                        for k in range(ref.c1, ref.c2 + 1):
+                            single.setdefault((on, i, k), []).append(at)
+                else:
+                    wide.setdefault(on, []).append((ref, at))
+    todo = list(changed | out)
+    while todo:
+        if time.monotonic() > deadline:
+            return None
+        sheet, r, c = todo.pop()
+        users = single.get((sheet, r, c), []) + [
+            at for ref, at in wide.get(sheet, []) if ref.r1 <= r <= ref.r2 and ref.c1 <= c <= ref.c2
+        ]
+        for at in users:
+            if at not in out:
+                out.add(at)
+                todo.append(at)
+    return out
+
+
+def references(formula: str) -> list[Ref]:
+    """The cells a formula names; none if it can't be read."""
+    try:
+        return list(_references(_Parser(formula).parse()))
+    except Exception:
+        return []
+
+
+# What these give depends on more than the cells they name.
+_UNSTEADY = {"INDIRECT", "OFFSET", "TODAY", "NOW", "RAND", "RANDBETWEEN", "RANDARRAY", "CELL"}
+
+
+def _references(node: Any) -> Iterator[Ref]:
+    if node[0] == "ref":
+        yield Ref(*node[1:])
+    elif node[0] == "call":
+        if node[1] in _UNSTEADY:
+            raise Unknown
+        for a in node[2]:
+            yield from _references(a)
+    elif node[0] in ("op", "neg", "percent"):
+        for a in node[1:]:
+            if isinstance(a, tuple):
+                yield from _references(a)
+
+
 def has_references(formula: str) -> bool:
     """Whether a formula uses cells."""
     from openpyxl.formula import Tokenizer

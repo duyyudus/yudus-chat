@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from . import (
     calculate,
+    document,
     draw,
     fetch_page,
     files,
@@ -15,6 +16,7 @@ from . import (
     todo,
     web_search,
     workbook,
+    workbook_edit,
 )
 from .registry import Registry
 
@@ -30,6 +32,8 @@ def default_registry() -> Registry:
             calculate.TOOL,
             *files.TOOLS,
             workbook.TOOL,
+            workbook_edit.TOOL,
+            document.TOOL,
             todo.TOOL,
             question.TOOL,
             task.TOOL,

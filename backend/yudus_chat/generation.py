@@ -144,6 +144,8 @@ FILE_TOOLS = {
     "write_file",
     "edit_file",
     "write_workbook",
+    "edit_workbook",
+    "write_document",
 }
 
 

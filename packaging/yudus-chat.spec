@@ -28,7 +28,7 @@ def wanted(name):
 # Packages that load data files or plugins at run time. (pywebview ships its own hook.)
 for pkg in (
     "trafilatura", "justext", "courlan", "htmldate", "dateparser", "tld",
-    "ddgs", "primp", "mcp", "mcp_types", "certifi", "truststore", "resvg_py",
+    "ddgs", "primp", "mcp", "mcp_types", "certifi", "truststore", "resvg_py", "docx",
 ):
     if importlib.util.find_spec(pkg) is not None:
         d, b, h = collect_all(pkg, filter_submodules=wanted)
@@ -49,7 +49,7 @@ a = Analysis(
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
-    excludes=["PIL", "docx", "pptx", "tkinter", "matplotlib", "IPython", "pytest", "respx", "PyQt5", "PyQt6", "PySide6"],
+    excludes=["PIL", "pptx", "tkinter", "matplotlib", "IPython", "pytest", "respx", "PyQt5", "PyQt6", "PySide6"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

@@ -18,6 +18,7 @@ import {
 import { Markdown } from "@/components/Markdown";
 import { useThisChat, type ToolCall } from "./store";
 import { useFileLink } from "@/features/preview/store";
+import { FILE_WRITERS } from "./derive";
 import { QuestionCard } from "./QuestionCard";
 import { TaskCard } from "./TaskCard";
 import { TodoItems } from "./TaskList";
@@ -507,6 +508,8 @@ const FILE_TOOLS: Record<
   search_files: { label: "Searched", verb: "search", kind: "file search", Icon: SearchIcon },
   write_file: { label: "Wrote", verb: "write", kind: "file write", Icon: PencilIcon },
   write_workbook: { label: "Wrote", verb: "write", kind: "file write", Icon: PencilIcon },
+  edit_workbook: { label: "Edited", verb: "edit", kind: "file edit", Icon: PencilIcon },
+  write_document: { label: "Wrote", verb: "write", kind: "file write", Icon: PencilIcon },
   edit_file: { label: "Edited", verb: "edit", kind: "file edit", Icon: PencilIcon },
 };
 
@@ -578,6 +581,12 @@ export function FileToolCard({ call }: { call: ToolCall }) {
             given here are lost.
           </p>
         )}
+        {call.meta?.replaces_document === true && (
+          <p className="text-[12.5px] text-danger">
+            {path} is there already. This replaces all of it: its own formatting, pictures and
+            comments are lost.
+          </p>
+        )}
         {diff ? (
           <DiffView diff={diff} />
         ) : (
@@ -610,16 +619,15 @@ export function FileToolCard({ call }: { call: ToolCall }) {
   } else if (preview) {
     body = <pre className={pre}>{preview}</pre>;
   }
-  const question =
-    call.name === "write_file" || call.name === "write_workbook"
-      ? `Write ${path}?`
-      : call.name === "edit_file"
-        ? `Make this change to ${path}?`
-        : undefined;
+  const question = ["write_file", "write_workbook", "write_document"].includes(call.name)
+    ? `Write ${path}?`
+    : call.name === "edit_file" || call.name === "edit_workbook"
+      ? `Make this change to ${path}?`
+      : undefined;
   // A file it read or wrote can be opened in the preview pane (chats with a folder).
   const canShow =
     !!showFile &&
-    ["read_file", "write_file", "edit_file", "write_workbook"].includes(call.name) &&
+    (call.name === "read_file" || FILE_WRITERS.includes(call.name)) &&
     call.status === "done" &&
     call.ok !== false &&
     path !== ".";

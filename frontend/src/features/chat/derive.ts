@@ -57,11 +57,18 @@ export function waitLabel(
   return { label: `Waiting for the model · ${time}`, hint: seconds >= WAIT_HINT_AFTER };
 }
 
+/** The tools that change files in the chat's folder (and show a diff). */
+export const FILE_WRITERS = [
+  "write_file",
+  "edit_file",
+  "write_workbook",
+  "edit_workbook",
+  "write_document",
+];
+
 /** Whether a reply changed files in the chat's folder (so it may have something to undo). */
 export function changesFiles(m: Msg): boolean {
   return m.rounds.some((r) =>
-    r.calls.some(
-      (c) => ["write_file", "edit_file", "write_workbook"].includes(c.name) && c.status === "done",
-    ),
+    r.calls.some((c) => FILE_WRITERS.includes(c.name) && c.status === "done"),
   );
 }

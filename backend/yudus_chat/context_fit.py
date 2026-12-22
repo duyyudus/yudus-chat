@@ -32,7 +32,13 @@ MIN_RESULT = 2 * len(TRIMMED_RESULT)  # shorter ones aren't worth it
 # Instructions, the user's answers, and reports that took a helper long to write.
 KEEP_TOOLS = {"skill", "question", "task"}
 # Tools whose long arguments are a file's text, so they can be read there.
-FILE_TEXT_TOOLS = {"write_file", "edit_file", "write_workbook"}
+FILE_TEXT_TOOLS = {
+    "write_file",
+    "edit_file",
+    "write_workbook",
+    "edit_workbook",
+    "write_document",
+}
 MIN_TEXT = 2 * len(LEFT_OUT_TEXT)
 
 START = 0.8  # share of the context at which results are left out…

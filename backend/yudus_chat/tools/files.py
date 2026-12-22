@@ -707,9 +707,12 @@ def _check_whole(*texts: str) -> None:
 def _check_kind(path: Path) -> None:
     suffix = path.suffix.lower()
     if suffix in documents.KINDS or suffix in documents.OLD_KINDS:
-        how = (
-            "To make a workbook, use write_workbook. Otherwise use" if suffix == ".xlsx" else "Use"
-        )
+        how = {
+            ".xlsx": "To make a workbook, use write_workbook; to change one, edit_workbook. "
+            "Otherwise use",
+            ".xlsm": "To change it, use edit_workbook. Otherwise use",
+            ".docx": "To make a document, use write_document. To change one, use",
+        }.get(suffix, "Use")
         raise FileToolError(
             f"This tool only makes text files, and a {suffix} file isn't text. {how} run_python or "
             "a command with a library for that format, or tell the user it isn't possible."

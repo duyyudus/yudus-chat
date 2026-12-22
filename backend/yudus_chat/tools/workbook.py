@@ -34,7 +34,7 @@ MAX_RESULTS = 60  # said in the tool's answer
 
 _DATE = re.compile(r"\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d)?)?")
 _PERCENT = re.compile(r"-?\d{1,15}(?:\.(\d{1,10}))?%")
-_BAD_TITLE = re.compile(r"[\[\]:*?/\\]")
+BAD_TITLE = re.compile(r"[\[\]:*?/\\]")
 # Where a number format goes: B, B:D, 7, B7 or B7:N7.
 _PLACE = re.compile(r"([A-Z]{0,3})(\d{0,7})(?::([A-Z]{0,3})(\d{0,7}))?")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
@@ -168,7 +168,7 @@ def _sheets(raw: Any) -> list[dict[str, Any]]:
     names: set[str] = set()
     for i, s in enumerate(raw, 1):
         name = str(s.get("name") or f"Sheet{i}").strip()
-        if len(name) > 31 or _BAD_TITLE.search(name) or name[0] == "'" or name[-1] == "'":
+        if len(name) > 31 or BAD_TITLE.search(name) or name[0] == "'" or name[-1] == "'":
             raise FileToolError(
                 f"{name!r} can't be a sheet's name: at most 31 characters, without []:*?/\\ and "
                 "without ' at either end."
@@ -190,7 +190,7 @@ def _sheets(raw: Any) -> list[dict[str, Any]]:
     return out
 
 
-def _value(v: Any, sheets: set[str], where: str) -> tuple[Any, str | None]:
+def cell_value(v: Any, sheets: set[str], where: str) -> tuple[Any, str | None]:
     """A cell's value and number format."""
     if v is None or isinstance(v, bool | int | float):
         if (isinstance(v, float) and v != v) or v in (float("inf"), float("-inf")):
@@ -255,7 +255,7 @@ def build(sheets: list[dict[str, Any]]) -> Built:
                 if raw is None or raw == "":
                     continue
                 letter = get_column_letter(c)
-                value, number_format = _value(raw, names, f"{s['name']}!{letter}{r}")
+                value, number_format = cell_value(raw, names, f"{s['name']}!{letter}{r}")
                 cell = ws.cell(r, c)
                 formula = isinstance(value, str) and value.startswith("=") and len(value) > 1
                 cell.value = value
@@ -317,13 +317,13 @@ def _with_results(data: bytes, names: list[str], results: dict[Place, Any]) -> b
                     cell = f.getparent()
                     at = (parts[item.filename], *coordinate_to_tuple(cell.get("r")))
                     if at in results:
-                        _put(cell, results[at])
+                        put_result(cell, results[at])
                 raw = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
             new.writestr(item, raw)
     return out.getvalue()
 
 
-def _put(cell: Any, result: Any) -> None:
+def put_result(cell: Any, result: Any) -> None:
     from lxml import etree
 
     kind, value = None, ""
@@ -370,16 +370,16 @@ def _said(built: Built, sheets: int) -> str:
             out += f"; and {len(done) - MAX_RESULTS} more, which read_file shows"
         out += "."
     if errors:
-        out += f"\nCheck: {_few(errors)}."
+        out += f"\nCheck: {few(errors)}."
     if open_:
         out += (
-            f"\nNot calculated here, only when the file is opened in Excel: {_few(open_)}. Don't "
+            f"\nNot calculated here, only when the file is opened in Excel: {few(open_)}. Don't "
             "tell the user what they give unless you work it out with a tool."
         )
     return out
 
 
-def _few(items: list[str]) -> str:
+def few(items: list[str]) -> str:
     return ", ".join(items[:10]) + (f" and {len(items) - 10} more" if len(items) > 10 else "")
 
 
@@ -398,7 +398,7 @@ def _too_long(sheets: list[dict[str, Any]]) -> str:
     return ""
 
 
-def _text_of(path: Path) -> str | None:
+def text_of(path: Path) -> str | None:
     """What a workbook says now, for the diff; None if it can't be read."""
     try:
         return documents.extract_file(path)
@@ -422,7 +422,7 @@ def plan(folder: Folder, path: Path, sheets: list[dict[str, Any]]) -> Planned:
     if not created:
         meta["replaces_workbook"] = True
     after = documents.extract(path.name, data)
-    meta.update(files.file_diff(None if created else _text_of(path), after))
+    meta.update(files.file_diff(None if created else text_of(path), after))
     what = f"{files._count(len(sheets), 'sheet')}, {files._count(rows, 'row')}"
     text = f"{'Created' if created else 'Replaced'} {rel} ({what})."
     text += _said(built, len(sheets))
@@ -466,8 +466,7 @@ TOOL = Tool(
         "formulas for totals and anything worked out from other cells, so the file stays right "
         "when a number changes; the answer gives their results. Row 1 is the header (bold and "
         "frozen). It writes the whole file: an existing one is replaced, and its formatting, "
-        "charts and other sheets are lost, so don't use it to change a workbook the user made "
-        "unless they agree; write a new file."
+        "charts and other sheets are lost. To change a workbook, use edit_workbook."
     ),
     parameters={
         "type": "object",

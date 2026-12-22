@@ -4,6 +4,20 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-22: Changing workbooks, and making Word files
+
+`edit_workbook` changes cells, inserts rows and adds sheets, and leaves the rest of the file as it is. `write_document` makes a Word file from Markdown. New dependencies: `python-docx` (until now only for the tests) and `markdown-it-py`.
+
+Tried with Muse-Glimmer on a workbook with formulas, number formats, two sheets and a chart: a corrected amount, a new expense (four times), two expenses with a renamed category, a new sheet with totals per person (twice). All were right, and the new expenses went above the total each time. In four of the resulting workbooks LibreOffice calculated the same 56 results. Also an offer letter, a report on the workbook and minutes in Vietnamese, looked at as LibreOffice shows them.
+
+**Surprises**
+- A formula that several cells share is stored in the first of them, so changing that one took it from the others. The formulas are written out first now.
+- Narrow table columns split words in two; each column now gets room for its longest word.
+- The model server went silent once at the start of a tool call, for over six minutes, and the reply just waited. The same request then worked four times.
+- Asked to change a letter, Muse edited the file's XML with a script. It worked, in nine calls; a tool for it is in the backlog.
+
+Not tested: Word and Excel themselves, files saved by them, macOS and Linux.
+
 ## 2026-12-22: A calculate tool
 
 The model can now call the formula calculator by itself, with or without a workbook, instead of doing sums in its head.
