@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hashlib
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .. import checkpoints, endpoint_store, model_store, settings_store, side, skills, summary
@@ -17,7 +20,7 @@ from ..agent_loop import cancel_calls
 from ..browser import find_browser
 from ..chat_files import TOOL_IMAGES, image_type
 from ..chat_store import Attachment, Chat, Chats, Message, SideOf, new_id, now
-from ..documents import MAX_DOCUMENT_BYTES, DocumentError, extract
+from ..documents import MAX_DOCUMENT_BYTES, DocumentError, extract, is_scan, kind_of
 from ..generation import (
     THINK_MODES,
     Generation,
@@ -118,7 +121,9 @@ class ToolApproval(BaseModel):
 # Images models can take; anything else must be a UTF-8 text file.
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
-MAX_TEXT_BYTES = 2 * 1024 * 1024
+MAX_TEXT_BYTES = 20 * 1024 * 1024
+# A document's text is kept up to this, still more than a model is sent (TEXT_FILE_LIMIT).
+MAX_DOCUMENT_CHARS = 500_000
 
 
 class AttachmentIn(BaseModel):
@@ -354,7 +359,7 @@ def _attachment_mime(name: str, mime: str, data: bytes) -> str:
     if mime.startswith("image/"):
         raise HTTPException(415, "Images must be PNG, JPEG, WebP or GIF")
     if len(data) > MAX_TEXT_BYTES:
-        raise HTTPException(413, "Text files can be up to 2 MB")
+        raise HTTPException(413, "Text files can be up to 20 MB")
     try:
         data.decode("utf-8")
     except UnicodeDecodeError:
@@ -371,35 +376,61 @@ def _decode(data: str) -> bytes:
         raise HTTPException(422, "data must be base64") from None
 
 
-@router.post("/document-text")
-async def document_text(body: DocumentIn) -> dict[str, str]:
-    """The text of a PDF, Word, Excel or PowerPoint file. The composer asks for it when one is
-    attached, then uploads the text as the attachment, so problems and the text's length show
-    before the message is sent."""
-    data = _decode(body.data)
+# Texts of documents just added to a message, by hash: they are uploaded when it is sent.
+_texts: OrderedDict[str, str] = OrderedDict()
+
+
+async def _document_text(name: str, data: bytes) -> str:
+    """A document's text; "" for a scan."""
     if len(data) > MAX_DOCUMENT_BYTES:
         raise HTTPException(413, "Documents can be up to 20 MB")
-    try:
-        text = await asyncio.to_thread(extract, body.name, data)
-    except DocumentError as exc:
-        raise HTTPException(422, str(exc)) from None
-    # Always fits a text attachment, and is still more than the model is sent (TEXT_FILE_LIMIT).
-    return {"text": text[: MAX_TEXT_BYTES // 4]}
+    key = f"{kind_of(name)}:{hashlib.sha256(data).hexdigest()}"
+    text = _texts.pop(key, None)
+    if text is None:
+        try:
+            text = await asyncio.to_thread(extract, name, data)
+        except DocumentError as exc:
+            if not is_scan(name, exc):
+                raise HTTPException(422, str(exc)) from None
+            text = ""
+    _texts[key] = text = text[:MAX_DOCUMENT_CHARS]
+    while len(_texts) > 10:
+        _texts.popitem(last=False)
+    return text
+
+
+@router.post("/document-text")
+async def document_text(body: DocumentIn) -> dict[str, Any]:
+    """The text of a PDF, Word, Excel or PowerPoint file. The composer asks for it when one is
+    attached, so problems and the text's length show before the message is sent."""
+    text = await _document_text(body.name, _decode(body.data))
+    return {"text": text, "scan": not text}
+
+
+def _is_document(name: str, data: bytes) -> bool:
+    """By its first bytes too: a text file may be called anything."""
+    kind = kind_of(name)
+    if kind == "pdf":
+        return b"%PDF-" in data[:1024]
+    return kind is not None and data.startswith((b"PK", b"\xd0\xcf\x11\xe0"))
 
 
 @router.post("/chats/{chat_id}/attachments", status_code=201)
 async def upload_attachment(request: Request, chat_id: str, body: AttachmentIn) -> dict[str, Any]:
-    """Store a file for the next message. Images: PNG, JPEG, WebP, GIF. Else UTF-8 text."""
+    """Store a file for the next message. Images: PNG, JPEG, WebP, GIF. PDF and Office files,
+    kept with their text. Else UTF-8 text."""
     store, _ = await _find(request, chat_id)
-    data = _decode(body.data)
+    data, name = _decode(body.data), body.name.strip()
+    document = data if _is_document(name, data) else None
     a = Attachment(
         id=new_id(),
         chat_id=chat_id,
-        name=body.name.strip(),
-        mime=_attachment_mime(body.name, body.mime, data),
+        name=name,
+        mime="text/plain" if document else _attachment_mime(name, body.mime, data),
         size=len(data),
-        data=data,
+        data=(await _document_text(name, data)).encode() if document else data,
         created_at=now(),
+        document=document,
     )
     await store.add_attachment(a)
     return a.meta()
@@ -412,10 +443,36 @@ async def get_attachment(request: Request, chat_id: str, attachment_id: str) -> 
     if not found:
         raise HTTPException(404, "Attachment not found")
     a = found[0]
+    if a.document is not None and not a.data:  # a scan has no text to show
+        return Response(
+            a.document,
+            media_type="application/octet-stream",
+            headers={
+                **FILE_HEADERS,
+                "Content-Disposition": f"attachment; filename*=UTF-8''{quote(a.name)}",
+            },
+        )
     return Response(
         a.data,
         media_type=a.mime if a.is_image else "text/plain; charset=utf-8",
         headers=FILE_HEADERS,
+    )
+
+
+@router.get("/chats/{chat_id}/made-files")
+async def get_made_file(request: Request, chat_id: str, path: str) -> FileResponse:
+    """A file run_python made in a chat without a folder (`meta.files[].path` of its call), as it
+    is now: a later run may have changed it."""
+    await _find(request, chat_id)
+    files = _chats(request).files
+    found = await asyncio.to_thread(files.made, chat_id, path) if files else None
+    if found is None:
+        raise HTTPException(404, "This file isn't there anymore")
+    return FileResponse(
+        found,
+        media_type="application/octet-stream",
+        filename=found.name,
+        headers={**FILE_HEADERS, "Cache-Control": "no-store"},
     )
 
 

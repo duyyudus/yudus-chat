@@ -64,8 +64,13 @@ async def export_all(request: Request) -> JSONResponse:
                         "size": a.size,
                         "created_at": a.created_at,
                         "data": base64.b64encode(a.data).decode(),
+                        **(
+                            {"document": base64.b64encode(a.document).decode()}
+                            if a.document is not None
+                            else {}
+                        ),
                     }
-                    for a in await chats.saved.attachments(chat.id)
+                    for a in await chats.saved.attachments(chat.id, documents=True)
                 ],
             }
         )
@@ -264,14 +269,20 @@ async def import_all(request: Request) -> dict[str, Any]:
             attachments = []
             for a in _list(c, "attachments"):
                 raw = base64.b64decode(str(a.get("data") or ""), validate=True)
+                document = (
+                    base64.b64decode(str(a["document"]), validate=True)
+                    if a.get("document")
+                    else None
+                )
                 attachments.append(
                     Attachment(
                         id=str(a["id"]),
                         chat_id=chat_id,
                         name=str(a.get("name") or "file"),
                         mime=str(a.get("mime") or "text/plain"),
-                        size=len(raw),
+                        size=len(raw if document is None else document),
                         data=raw,
+                        document=document,
                         created_at=str(a.get("created_at") or chat.created_at),
                     )
                 )

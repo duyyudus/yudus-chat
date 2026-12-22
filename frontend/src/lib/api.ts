@@ -610,11 +610,21 @@ export const restartMcpServer = (id: string) => apiPost<McpServer>(`/mcp-servers
 export const toolImageUrl = (chatId: string, file: string) =>
   `/api/chats/${chatId}/tool-images/${file}`;
 
+/** A file run_python made in a chat without a working folder. */
+export const madeFileUrl = (chatId: string, path: string) =>
+  // The desktop window refuses addresses with two dots in a row, which a name may have.
+  `/api/chats/${chatId}/made-files?path=${encodeURIComponent(path).replaceAll("..", "%2E%2E")}`;
+export const madeFile = async (chatId: string, path: string): Promise<Blob> => {
+  const res = await fetch(madeFileUrl(chatId, path));
+  if (!res.ok) throw await errorFrom(res);
+  return res.blob();
+};
+
 export const attachmentUrl = (chatId: string, id: string) =>
   `/api/chats/${chatId}/attachments/${id}`;
-/** The text of a PDF or Office file; `data` is the file in base64. */
+/** The text of a PDF or Office file (none for a scan); `data` is the file in base64. */
 export const documentText = (name: string, data: string) =>
-  apiPost<{ text: string }>("/document-text", { name, data });
+  apiPost<{ text: string; scan?: boolean }>("/document-text", { name, data });
 export const uploadAttachment = (
   chatId: string,
   file: { name: string; mime: string; data: string },

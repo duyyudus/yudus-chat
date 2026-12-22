@@ -632,13 +632,13 @@ const TOOL_TEXT: Record<string, string> = {
   task: "Lets the model send helpers to look things up in the folder and report back, so the chat's context stays free. They only read, and never change anything.",
   draw: "Draws diagrams, infographics and illustrations as SVG. Scripts and outside links are taken out; models that take images see the result.",
   calculate:
-    "Works out Excel formulas, by themselves or on a workbook in the chat's folder, so the model needn't do sums in its head. It only reads, and runs no code.",
+    "Works out Excel formulas, by themselves or on a workbook in the working folder or attached to the chat, so the model needn't do sums in its head. It only reads, and runs no code.",
   run_python:
     "Runs a snippet in a separate Python process with a time limit and returns its output. Not a sandbox, so it asks before each run.",
   skill:
     "Loads a skill's instructions when a request fits it. Only given to the model when there's a skill to load.",
   run_command:
-    "Runs one shell command in the chat's folder (tests, builds, git) with a time limit and returns its output. Only in chats with a folder. Not a sandbox, so it asks before each run, except for git commands that only read.",
+    "Runs one shell command in the chat's working folder (tests, builds, git) with a time limit and returns its output. Only in chats with one. Not a sandbox, so it asks before each run, except for git commands that only read.",
 };
 
 /** The file tools, as one card: they come and go together, and only in chats with a folder. */

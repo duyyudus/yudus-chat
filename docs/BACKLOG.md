@@ -13,7 +13,8 @@ Work in a folder is built (2026-12-21), the preview pane included: how it works 
 - **More of a Word file to change:** headers and footers, notes and comments, new tables and pictures, rows in or out where cells are merged over rows, and changes marked as tracked. Empty table rows aren't in the text the model reads, so it can't take them out.
 - **More of a workbook**: pictures, pivot tables, drop-down lists, print settings, a chart's colors and size. The preview pane shows cells' own fonts and colors, but not charts, theme colors, highlighting by value or widths. `read_file` lists charts, but not how cells look.
 - **Slides as they look** in the preview pane, which shows what is on them, not the layout. It would take LibreOffice or a rendering library.
-- **Attached documents as files**: only their text is stored, so `run_python` can't open an attached workbook, and an attached scan is refused. In a folder both work.
+- **Files that `run_python` makes in a temporary chat**: they are gone after the run, and the model is told so. Keeping them in memory, up to a size, would let the user download them.
+- **Big attached tables**: up to 200,000 characters are sent with every message (a workbook of 9,000 rows is about 100,000 tokens), also when a tool can open the file. The first rows would do then.
 - **Commands that go on in the background** (`run_command`): dev servers and long builds.
 
 ### To decide before building

@@ -64,5 +64,5 @@ async def context(
     store, _ = found
     before = path_to(await store.messages(side.chat_id), side.message_id)
     ids = [i for m in before for i in attachment_ids(m.content)]
-    files = {a.id: a for a in await store.attachments(side.chat_id, ids)} if ids else {}
+    files = {a.id: a for a in await store.attachments(side.chat_id, ids, True)} if ids else {}
     return join_history(before, side.quote, history), files

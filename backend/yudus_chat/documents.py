@@ -93,6 +93,11 @@ def check(name: str, raw: bytes) -> str:
     return kind
 
 
+def is_scan(name: str | Path, exc: DocumentError) -> bool:
+    """Whether `extract` failed because a PDF has only pictures."""
+    return kind_of(name) == "pdf" and "no text" in str(exc)
+
+
 def extract(name: str, raw: bytes) -> str:
     """A document's text. `name` says what kind it is. Raises DocumentError."""
     kind = check(name, raw)

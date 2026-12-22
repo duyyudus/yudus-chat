@@ -1,6 +1,6 @@
 /** Things worked out from messages: text to copy, context used. */
 
-import type { Msg } from "./store";
+import type { Msg, ToolCall } from "./store";
 
 /** Everything the reply wrote, for copying: each round's text and the final text. */
 export function replyText(m: Msg): string {
@@ -57,6 +57,18 @@ export function waitLabel(
   return { label: `Waiting for the model · ${time}`, hint: seconds >= WAIT_HINT_AFTER };
 }
 
+export interface MadeFile {
+  /** In the chat's private folder. */
+  path: string;
+  bytes: number;
+}
+
+/** The files these calls made, each once, as the last call left it. */
+export function madeBy(calls: ToolCall[]): MadeFile[] {
+  const all = calls.flatMap((c) => (c.meta?.files as MadeFile[] | undefined) ?? []);
+  return [...new Map(all.map((f) => [f.path, f])).values()];
+}
+
 /** The tools that change files in the chat's folder (most show a diff). */
 export const FILE_WRITERS = [
   "write_file",
@@ -66,6 +78,7 @@ export const FILE_WRITERS = [
   "format_workbook",
   "write_document",
   "browser_save",
+  "copy_file",
 ];
 
 /** Whether a reply changed files in the chat's folder (so it may have something to undo). */

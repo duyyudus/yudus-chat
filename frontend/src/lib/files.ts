@@ -6,11 +6,13 @@ export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"
 /** Images larger than this on their longest side are scaled down before upload. */
 export const MAX_IMAGE_SIDE = 2048;
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
-export const MAX_TEXT_BYTES = 2 * 1024 * 1024;
+export const MAX_TEXT_BYTES = 20 * 1024 * 1024;
 export const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024;
 /** Read by the backend (documents.py), which says why when it can't, as for the old formats. */
 const DOCUMENT = /\.(pdf|docx?|docm|xlsx?|xlsm|pptx?|pptm)$/i;
 export const MAX_FILES = 10;
+/** Of a scan, the model gets this many pages as pictures (SCAN_PAGES in generation.py). */
+export const SCAN_PAGES = 8;
 /** The model gets this much of a text file (TEXT_FILE_LIMIT in the backend's generation.py). */
 export const TEXT_FILE_LIMIT = 200_000;
 
@@ -25,8 +27,10 @@ export interface PendingFile {
   /** Object URL for image thumbnails. */
   previewUrl?: string;
   isImage: boolean;
-  /** Length of a text file's text, in characters. */
+  /** Length of a text file's or document's text, in characters. */
   chars?: number;
+  /** A PDF without text: the model gets pictures of its pages. */
+  scan?: boolean;
 }
 
 /** About how many tokens the model gets for a text file: roughly 4 characters each. */
@@ -84,8 +88,9 @@ async function scaleDown(file: File): Promise<Blob> {
   return new Promise((resolve) => canvas.toBlob((b) => resolve(b ?? file), type, 0.9));
 }
 
-/** Read a file for upload. Throws FileError with a message for the user. */
-export async function prepareFile(file: File): Promise<PendingFile> {
+/** Read a file for upload. Throws FileError with a message for the user. `vision`: whether the
+ *  model sees images, if that's known. */
+export async function prepareFile(file: File, vision?: boolean | null): Promise<PendingFile> {
   const key = crypto.randomUUID();
   const name = file.name || (file.type.startsWith("image/") ? "pasted-image.png" : "file.txt");
   if (file.type.startsWith("image/")) {
@@ -110,17 +115,29 @@ export async function prepareFile(file: File): Promise<PendingFile> {
     if (file.size > MAX_DOCUMENT_BYTES) {
       throw new FileError(`${name}: documents can be up to 20 MB`);
     }
-    // The text is what gets attached, under the document's name.
-    let text: string;
+    // The model gets the text; the file is kept for its tools.
+    const full = DOCUMENT.test(name) ? name : `${name}.pdf`;
+    const data = toBase64(new Uint8Array(await file.arrayBuffer()));
+    let read: { text: string; scan?: boolean };
     try {
-      const data = toBase64(new Uint8Array(await file.arrayBuffer()));
-      ({ text } = await documentText(DOCUMENT.test(name) ? name : `${name}.pdf`, data));
+      read = await documentText(full, data);
     } catch (e) {
       throw e instanceof ApiError ? new FileError(`${name}: ${e.message}`) : e;
     }
-    return textFile(key, name, new TextEncoder().encode(text), text.length);
+    if (read.scan && vision === false) {
+      throw new FileError(`${name}: a scan without text, and this model doesn't take images`);
+    }
+    return {
+      key,
+      name: full,
+      mime: file.type,
+      size: file.size,
+      data,
+      isImage: false,
+      ...(read.scan ? { scan: true } : { chars: read.text.length }),
+    };
   }
-  if (file.size > MAX_TEXT_BYTES) throw new FileError(`${name}: text files can be up to 2 MB`);
+  if (file.size > MAX_TEXT_BYTES) throw new FileError(`${name}: text files can be up to 20 MB`);
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (!looksLikeText(bytes)) {
     throw new FileError(`${name}: only images, PDF, Word, Excel, PowerPoint and text files can be attached`);

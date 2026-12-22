@@ -17,6 +17,7 @@ import {
   formatBytes,
   MAX_FILES,
   prepareFile,
+  SCAN_PAGES,
   TEXT_FILE_LIMIT,
   type PendingFile,
 } from "@/lib/files";
@@ -307,7 +308,7 @@ export function Composer({
         continue;
       }
       try {
-        ready.push(await prepareFile(f));
+        ready.push(await prepareFile(f, vision));
       } catch (e) {
         setFileErr(e instanceof FileError ? e.message : `${f.name}: couldn't read the file`);
       }
@@ -344,6 +345,9 @@ export function Composer({
     !disabled && !streaming && !reading && (text.trim().length > 0 || files.length > 0);
   const tokens = files.reduce((n, f) => n + fileTokens(f), 0);
   const cut = files.filter((f) => (f.chars ?? 0) > TEXT_FILE_LIMIT).map((f) => f.name);
+  const scans = files.filter((f) => f.scan).map((f) => f.name);
+  // These can open attached files, whole.
+  const opens = tools.some((t) => ["run_python", "run_command"].includes(t.name) && t.on);
   const webTools = tools.filter((t) => WEB_TOOLS.includes(t.name));
   const webOn = webTools.some((t) => t.name === "web_search" && t.on);
 
@@ -485,7 +489,13 @@ export function Composer({
       {cut.length > 0 && (
         <p className="mb-1 text-[12.5px] text-text-muted">
           Only the first {TEXT_FILE_LIMIT.toLocaleString()} characters of {cut.join(", ")} will be
-          sent.
+          sent.{opens && " Tools can open the whole file."}
+        </p>
+      )}
+      {scans.length > 0 && (
+        <p className="mb-1 text-[12.5px] text-text-muted">
+          {scans.join(", ")}: no text, probably a scan. The model gets pictures of up to{" "}
+          {SCAN_PAGES} pages.
         </p>
       )}
       {contextFree !== null && tokens > contextFree && (

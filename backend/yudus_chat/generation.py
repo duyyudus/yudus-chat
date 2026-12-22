@@ -14,17 +14,19 @@ import json
 import logging
 import re
 import time
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 import httpx
 
-from . import skills
+from . import documents, skills
 from .agent_loop import Approvals, ReplyState, round_messages, run_loop
 from .browser import ChatBrowser
-from .chat_files import UPLOADS
+from .chat_files import UPLOADS, safe_name
 from .chat_store import (
     Attachment,
     Chat,
@@ -142,11 +144,15 @@ CALCULATE_GUIDANCE = (
     "you worked out yourself."
 )
 
-PYTHON_UPLOADS = "Files attached to the chat are in the folder uploads/ of the working directory."
+PYTHON_UPLOADS = (
+    "Files attached to the chat are in the folder uploads/ of the working directory. To work "
+    "with one's data, open it there instead of copying numbers from the message."
+)
 
 PYTHON_FILES = (
     "Files you save in the working directory stay for later runs in this chat: save data that "
-    "was slow to get, and read it again instead of fetching it twice."
+    "was slow to get, and read it again instead of fetching it twice. The user gets a Download "
+    "button for files you make there, so when they want a file (a workbook, a CSV), save it there."
 )
 
 FILE_TOOLS = {
@@ -155,6 +161,7 @@ FILE_TOOLS = {
     "search_files",
     "write_file",
     "edit_file",
+    "copy_file",
     "write_workbook",
     "edit_workbook",
     "format_workbook",
@@ -258,21 +265,88 @@ def next_citation(history: list[Message]) -> int:
     return top + 1
 
 
+def name_files(files: list[Attachment]) -> None:
+    """Give each a file name of its own, as write_upload does for stored ones."""
+    taken: set[str] = set()
+    for a in files:
+        base = Path(safe_name(a.name, a.mime if a.document is None else ""))
+        name, n = base.name, 1
+        while name.lower() in taken:
+            n += 1
+            name = f"{base.stem} ({n}){base.suffix}"
+        taken.add(name.lower())
+        a.stored = name
+
+
 # Text files are sent inline; past this many characters they are cut off.
 TEXT_FILE_LIMIT = 200_000
 
 
-def _file_text(a: Attachment) -> str:
-    text = a.data.decode("utf-8", errors="replace")
-    if len(text) > TEXT_FILE_LIMIT:
-        text = text[:TEXT_FILE_LIMIT] + f"\n[File cut off after {TEXT_FILE_LIMIT} characters]"
-    return f'<file name="{a.name}">\n{text}\n</file>'
+# Of an attached scan, this many pages are sent as pictures.
+SCAN_PAGES = 8
+_scans: OrderedDict[str, list[str]] = OrderedDict()  # by the attachment's id
+
+
+def _scan_pages(a: Attachment) -> list[str]:
+    """A scan's first pages as data URLs, remembered for the chat's next replies."""
+    if a.id in _scans:
+        _scans.move_to_end(a.id)
+        return _scans[a.id]
+    pages: list[str] = []
+    try:
+        raw = a.document or b""
+        last = min(len(documents.pdf_sizes(raw)), SCAN_PAGES)
+        for first in range(1, last + 1, documents.MAX_PAGES):
+            some = f"{first}-{min(first + documents.MAX_PAGES - 1, last)}"
+            pages += [
+                "data:image/png;base64," + base64.b64encode(p).decode()
+                for p in documents.pdf_pages(raw, some)[2]
+            ]
+    except documents.DocumentError as exc:
+        log.info("An attached scan couldn't be shown: %s", exc)
+    _scans[a.id] = pages
+    while len(_scans) > 4:
+        _scans.popitem(last=False)
+    return pages
+
+
+@dataclass(slots=True)
+class FilesAt:
+    """Where the model's tools find attached files."""
+
+    folder: str
+    # Only `calculate` can open them, so only workbooks.
+    only_workbooks: bool = False
+
+    def path(self, a: Attachment) -> str:
+        if not a.stored or (self.only_workbooks and documents.kind_of(a.stored) != "xlsx"):
+            return ""
+        return f"{self.folder}/{a.stored}"
+
+
+def _file_text(a: Attachment, where: FilesAt | None = None) -> str:
+    # A character takes up to 4 bytes.
+    text = a.data[: 4 * TEXT_FILE_LIMIT + 4].decode("utf-8", errors="replace")
+    path = where.path(a) if where else ""
+    if a.document is not None and not a.data:
+        text = "[A PDF without text, only pictures: probably a scan."
+        if a.pages:
+            text += f" Its first pages ({len(a.pages)}) follow as pictures."
+        text += "]"
+    elif len(text) > TEXT_FILE_LIMIT:
+        text = text[:TEXT_FILE_LIMIT] + f"\n[File cut off after {TEXT_FILE_LIMIT} characters"
+        text += ". Open it at its path for the rest]" if path else "]"
+    return f'<file name="{a.name}"' + (f' path="{path}"' if path else "") + f">\n{text}\n</file>"
 
 
 def user_content(
-    content: Any, attachments: dict[str, Attachment] | None = None, vision: bool = False
+    content: Any,
+    attachments: dict[str, Attachment] | None = None,
+    vision: bool = False,
+    where: FilesAt | None = None,
 ) -> Any:
     """A user message as the model gets it: files inline, images as `image_url` parts.
+    `where` is where its tools can open the files, if they can.
 
     Images go only to models that take them; others get a short note instead. Without any
     image the parts are joined into one string, which every server accepts.
@@ -305,7 +379,9 @@ def user_content(
                     }
                 )
             else:
-                files.append({"type": "text", "text": _file_text(a)})
+                files.append({"type": "text", "text": _file_text(a, where)})
+                if vision:
+                    files += [{"type": "image_url", "image_url": {"url": u}} for u in a.pages]
         elif p.get("type") == "skill":
             # Picked by the user with `/name` (tools/skill.py).
             files.append({"type": "text", "text": str(p.get("text") or "")})
@@ -340,6 +416,7 @@ def build_messages(
     attachments: dict[str, Attachment] | None = None,
     vision: bool = False,
     notes: dict[str, str] | None = None,
+    files_at: FilesAt | None = None,
 ) -> list[dict[str, Any]]:
     """`notes` go after the text of the user messages they're for (folder_context.py)."""
     out: list[dict[str, Any]] = []
@@ -368,7 +445,7 @@ def build_messages(
             if text:
                 out.append({"role": "assistant", "content": text})
         elif m.role == "user":
-            content = user_content(m.content, attachments, vision)
+            content = user_content(m.content, attachments, vision, files_at)
             note = (notes or {}).get(m.id)
             if note and isinstance(content, str):
                 content = f"{content}\n\n{note}" if content else note
@@ -406,6 +483,12 @@ def build_body(
         if tools and any(t.name == "run_command" for t in tools)
         else None
     )
+    # The folder of the attached files, if a tool can open them there.
+    names, files_at = {t.name for t in tools or []}, None
+    if work_dir is None and names & {"run_python", "calculate"}:
+        files_at = FilesAt(UPLOADS, only_workbooks="run_python" not in names)
+    elif uploads is not None and names & {"run_python", "run_command", "read_file"}:
+        files_at = FilesAt(uploads.as_posix())
     guidance = (
         tool_guidance(tools, keeps_files, work_dir, uploads, folder_context, shell, skills_section)
         if tools
@@ -424,6 +507,7 @@ def build_body(
             attachments=attachments,
             vision=bool(info.get("vision")),
             notes=notes,
+            files_at=files_at,
         ),
     }
     body.update(effective_params(settings["params"], chat.params, override))
@@ -625,8 +709,15 @@ async def run_reply(
     """
     tools = tools or []
     ids = [i for m in history for i in attachment_ids(m.content)]
-    own = await store.attachments(chat.id, ids) if ids else []
+    own = await store.attachments(chat.id, ids, documents=folder is None) if ids else []
     files = {**(files or {}), **{a.id: a for a in own}}
+    if folder is None:
+        # Nothing of a temporary chat is stored: run_python gets the files under these names.
+        name_files(list(files.values()))
+    if (model_info or {}).get("vision"):
+        for a in files.values():
+            if a.document is not None and not a.data:
+                a.pages = await asyncio.to_thread(_scan_pages, a)
     # Kept from the chat's first reply in the folder, so the prompt doesn't change; changes to
     # its instructions go with the user's messages instead.
     context = (
@@ -712,7 +803,9 @@ async def run_reply(
         if folder is not None and work_dir is not None
         else None,
         browser=browser,
-        uploads=[] if folder else [(a.name, a.mime, a.data) for a in files.values()],
+        uploads=[]
+        if folder
+        else [(a.stored, "", a.data if a.document is None else a.document) for a in files.values()],
     )
 
     timeouts, vision = settings.get("timeouts"), bool((model_info or {}).get("vision"))

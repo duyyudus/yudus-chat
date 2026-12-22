@@ -343,7 +343,7 @@ export function BrowserPane({ chatId }: { chatId: string }) {
             <button
               type="button"
               disabled={!f.ready}
-              title="Save it in the chat's folder"
+              title="Save it in the working folder"
               onClick={() => send({ type: "save_file", id: f.id })}
               className="ml-auto shrink-0 rounded-md px-2 py-1 text-accent hover:bg-surface-2 disabled:opacity-50"
             >
@@ -365,7 +365,7 @@ export function BrowserPane({ chatId }: { chatId: string }) {
             role="status"
             className="flex shrink-0 items-center gap-2 bg-surface px-4 py-1.5 text-[12.5px] text-text-soft"
           >
-            <span className="min-w-0 truncate">Saved {saved} in the chat&apos;s folder</span>
+            <span className="min-w-0 truncate">Saved {saved} in the working folder</span>
             <button
               type="button"
               aria-label="Close this note"

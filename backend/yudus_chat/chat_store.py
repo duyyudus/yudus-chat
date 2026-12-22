@@ -155,15 +155,21 @@ JSON_COLUMNS = {
 
 @dataclass(slots=True)
 class Attachment:
-    """A file attached to a user message: an image, or a text file."""
+    """A file attached to a user message: an image, a text file, or a document."""
 
     id: str
     chat_id: str
     name: str
     mime: str
     size: int
-    data: bytes
+    data: bytes  # of a document its text, which is empty for a scan
     created_at: str
+    # A document itself. Stored ones only have it when it's asked for, and scans always.
+    document: bytes | None = None
+    # The file's name in the chat's uploads folder, once stored there.
+    stored: str = ""
+    # A scan's first pages as data URLs, for models that see images (generation.py).
+    pages: list[str] = field(default_factory=list)
 
     @property
     def is_image(self) -> bool:
@@ -434,20 +440,24 @@ class SqliteChats:
             await self.db.commit()
 
     async def _insert_attachment(self, a: Attachment) -> None:
-        path, data = None, a.data
+        path, document, data = None, None, a.data
         if self.files:
-            path = await asyncio.to_thread(
-                write_upload, self.files.uploads(a.chat_id), a.name, a.mime, a.data
-            )
+            folder = self.files.uploads(a.chat_id)
+            path = await asyncio.to_thread(write_upload, folder, a.name, a.mime, a.data)
+            if a.document is not None:
+                document = await asyncio.to_thread(write_upload, folder, a.name, "", a.document)
             data = b""
         await self.db.execute(
-            "INSERT INTO attachments (id, chat_id, name, mime, size, data, path, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (a.id, a.chat_id, a.name, a.mime, a.size, data, path, a.created_at),
+            "INSERT INTO attachments (id, chat_id, name, mime, size, data, path, document,"
+            " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (a.id, a.chat_id, a.name, a.mime, a.size, data, path, document, a.created_at),
         )
 
-    async def attachments(self, chat_id: str, ids: list[str] | None = None) -> list[Attachment]:
-        """The chat's attachments (all, or just `ids`), without those whose file is gone."""
+    async def attachments(
+        self, chat_id: str, ids: list[str] | None = None, documents: bool = False
+    ) -> list[Attachment]:
+        """The chat's attachments (all, or just `ids`), without those whose file is gone.
+        `documents`: with the documents themselves, not only their text."""
         sql, args = "SELECT * FROM attachments WHERE chat_id = ?", [chat_id]
         if ids is not None:
             if not ids:
@@ -458,13 +468,20 @@ class SqliteChats:
             rows = await cur.fetchall()
         out = []
         for r in rows:
-            data = bytes(r["data"])
+            data, document, stored = bytes(r["data"]), None, r["document"] or r["path"] or ""
             if r["path"] and self.files:
+                folder = self.files.uploads(chat_id)
                 try:
-                    path = self.files.uploads(chat_id) / r["path"]
-                    data = await asyncio.to_thread(path.read_bytes)
+                    data = await asyncio.to_thread((folder / r["path"]).read_bytes)
                 except OSError:
                     continue
+                if r["document"] and (documents or not data):
+                    try:
+                        document = await asyncio.to_thread((folder / r["document"]).read_bytes)
+                    except OSError:
+                        if not data:
+                            continue
+                        stored = r["path"]
             out.append(
                 Attachment(
                     id=r["id"],
@@ -474,6 +491,8 @@ class SqliteChats:
                     size=r["size"],
                     data=data,
                     created_at=r["created_at"],
+                    document=document,
+                    stored=stored,
                 )
             )
         return out
@@ -646,7 +665,9 @@ class MemoryChats:
         if entry:
             entry.attachments[a.id] = a
 
-    async def attachments(self, chat_id: str, ids: list[str] | None = None) -> list[Attachment]:
+    async def attachments(
+        self, chat_id: str, ids: list[str] | None = None, documents: bool = False
+    ) -> list[Attachment]:
         entry = self._entry(chat_id)
         if not entry:
             return []

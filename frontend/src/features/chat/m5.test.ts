@@ -132,22 +132,27 @@ describe("attachments", () => {
     expect(contextUsed(path)).toBe(53);
   });
 
-  it("attaches a PDF as its text, and says why when it can't", async () => {
+  it("attaches a PDF itself, and says why when it can't be read", async () => {
     mockFetch({ "POST /api/document-text": () => Response.json({ text: "Grüße, PDF" }) });
     const pdf = new File(["%PDF-1.7"], "paper.pdf", { type: "application/pdf" });
     const f = await prepareFile(pdf);
-    expect(f).toMatchObject({ name: "paper.pdf", mime: "text/plain", chars: 10, size: 12 });
-    expect(f.data).toBe(toBase64(new TextEncoder().encode("Grüße, PDF")));
+    expect(f).toMatchObject({ name: "paper.pdf", chars: 10, size: 8 });
+    expect(f.data).toBe(toBase64(new TextEncoder().encode("%PDF-1.7")));
     expect(fileTokens(f)).toBe(3);
     expect(fileTokens({ ...f, chars: 1_000_000 })).toBe(50_000); // what is sent, not all of it
 
     mockFetch({
-      "POST /api/document-text": () => Response.json({ detail: "It's a scan" }, { status: 422 }),
+      "POST /api/document-text": () => Response.json({ detail: "It's damaged" }, { status: 422 }),
     });
-    await expect(prepareFile(pdf)).rejects.toThrow("paper.pdf: It's a scan");
+    await expect(prepareFile(pdf)).rejects.toThrow("paper.pdf: It's damaged");
     const sheet = new File(["PK"], "sales.xlsx");
     mockFetch({ "POST /api/document-text": () => Response.json({ text: "| 1 |" }) });
-    expect(await prepareFile(sheet)).toMatchObject({ name: "sales.xlsx", mime: "text/plain" });
+    expect(await prepareFile(sheet)).toMatchObject({ name: "sales.xlsx", chars: 5 });
+
+    // A scan goes to models that see images.
+    mockFetch({ "POST /api/document-text": () => Response.json({ text: "", scan: true }) });
+    expect(await prepareFile(pdf, true)).toMatchObject({ name: "paper.pdf", scan: true });
+    await expect(prepareFile(pdf, false)).rejects.toThrow("doesn't take images");
   });
 
   it("edits keep the message's files", async () => {

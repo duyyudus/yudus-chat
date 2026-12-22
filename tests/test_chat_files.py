@@ -5,13 +5,21 @@ import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
+from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
 
+import openpyxl
 import pytest
 from fastapi.testclient import TestClient
 
-from yudus_chat import chat_files, db, main
+from test_tools import make_pdf
+from yudus_chat import chat_files, db, generation, main
 from yudus_chat.chat_files import ChatFiles, safe_name, store_images, write_upload
+from yudus_chat.chat_store import Attachment
+from yudus_chat.generation import user_content
+from yudus_chat.tools import calculate
+from yudus_chat.tools import files as ft
 from yudus_chat.tools import run_python as rp
 from yudus_chat.tools.registry import CallRunner, ToolContext, ToolResult
 
@@ -85,6 +93,118 @@ def test_attachments_are_files_and_go_with_the_chat(client: TestClient, tmp_path
     assert client.get(f"/api/chats/{chats[1]}/attachments/{ids[1]}").status_code == 404
     client.request("DELETE", "/api/chats", json={"confirm": "delete all"}).raise_for_status()
     assert list(root.iterdir()) == []
+
+
+def workbook(*rows: list) -> bytes:
+    book = openpyxl.Workbook()
+    for r in rows:
+        book.active.append(r)
+    out = BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def test_documents_are_kept_with_their_text(client: TestClient, tmp_path: Path) -> None:
+    chat = client.post("/api/chats", json={}).json()["id"]
+    raw = workbook(["Item", "Cost"], ["Tea", 3])
+    ids = [upload(client, chat, "sales.xlsx", raw) for _ in range(2)]
+    folder = tmp_path / "data" / "chats" / chat / "uploads"
+    both = ["sales (2).xlsx", "sales.xlsx", "sales.xlsx (2).txt", "sales.xlsx.txt"]
+    assert names(folder) == sorted(both)
+    assert (folder / "sales (2).xlsx").read_bytes() == raw
+    url = f"/api/chats/{chat}/attachments"
+    assert "Tea" in client.get(f"{url}/{ids[0]}").text  # opened in the browser: its text
+
+    # A scan has no text, so it is given back itself.
+    scan = make_pdf("")
+    r = client.get(f"{url}/{upload(client, chat, 'scan.pdf', scan)}")
+    assert r.content == scan and r.headers["content-disposition"].startswith("attachment")
+    # Named like a document, but plain text; and a broken one.
+    assert client.get(f"{url}/{upload(client, chat, 'notes.pdf', b'just text')}").text
+    data = base64.b64encode(b"PK broken").decode()
+    assert client.post(url, json={"name": "b.xlsx", "data": data}).status_code == 422
+
+    # Export and import keep the documents.
+    backup = client.get("/api/export").json()
+    with app(tmp_path / "other") as other:
+        other.post("/api/import", json=backup).raise_for_status()
+    new = tmp_path / "other" / "chats" / chat / "uploads"
+    assert (new / "sales (2).xlsx").read_bytes() == raw
+    assert (new / "scan.pdf").read_bytes() == scan
+
+
+def test_the_model_is_told_where_attached_files_are(tmp_path: Path) -> None:
+    book = Attachment("1", "c", "a.xlsx", "text/plain", 9, b"| 1 |", "", document=b"PK")
+    book.stored = "a (2).xlsx"
+    content = [book.meta()]
+    assert user_content(content, {"1": book}) == '<file name="a.xlsx">\n| 1 |\n</file>'
+    told = user_content(content, {"1": book}, where=generation.FilesAt("uploads"))
+    assert told.startswith('<file name="a.xlsx" path="uploads/a (2).xlsx">')
+    big = Attachment("2", "c", "b.csv", "text/plain", 9, "é".encode() * 300_000, "", stored="b.csv")
+    cut = user_content([big.meta()], {"2": big}, where=generation.FilesAt("uploads"))
+    assert cut.count("é") == 200_000 and "Open it at its path" in cut
+    books = generation.FilesAt("uploads", only_workbooks=True)  # without run_python
+    assert "path=" in user_content(content, {"1": book}, where=books)
+    assert "path" not in user_content([big.meta()], {"2": big}, where=books)
+    scan = Attachment("3", "c", "s.pdf", "text/plain", 9, b"", "", document=make_pdf(*[""] * 10))
+    scan.pages = generation._scan_pages(scan)
+    assert len(scan.pages) == generation.SCAN_PAGES
+    parts = user_content([scan.meta()], {"3": scan}, vision=True)
+    assert "probably a scan" in parts[0]["text"]
+    assert [p["type"] for p in parts[1:]] == ["image_url"] * 8
+    assert "follow" in user_content([scan.meta()], {"3": scan}, vision=True)[0]["text"]
+
+    # Those of temporary chats get names for run_python.
+    generation.name_files(two := [replace(book, name="A.xlsx"), book, big])
+    assert [a.stored for a in two] == ["A.xlsx", "a (2).xlsx", "b.csv"]
+
+
+async def test_attached_files_are_read_in_place_not_changed(tmp_path: Path) -> None:
+    data, work = tmp_path / "data", tmp_path / "work"
+    uploads = data / "chats" / "c" / "uploads"
+    uploads.mkdir(parents=True)
+    work.mkdir()
+    (uploads / "a.xlsx").write_bytes(raw := workbook(["Tea", 3]))
+    ctx = ToolContext(http=None, settings={}, data_dir=data, folder=uploads.parent, work_dir=work)  # type: ignore[arg-type]
+    at = (uploads / "a.xlsx").as_posix()
+    r = await ft.read_file({"path": at}, ctx)
+    assert "Tea" in r.text and r.meta["path"].endswith("uploads/a.xlsx")
+    r = await calculate.calculate({"path": at, "formulas": ["=B1*2"]}, ctx)
+    assert "6" in r.text
+    with pytest.raises(ft.FileToolError, match="with copy_file"):
+        await ft.write_file({"path": at, "content": "x"}, ctx)
+    # Nothing else in the data folder can be read.
+    for other in (data / "chats" / "c", data / "x.sqlite3", uploads / ".." / "p.txt"):
+        with pytest.raises(ft.FileToolError):
+            await ft.read_file({"path": str(other)}, ctx)
+    assert (uploads / "a.xlsx").read_bytes() == raw
+
+    # A copy can be changed; nothing is replaced.
+    r = await ft.copy_file({"source": at, "path": "new/"}, ctx)
+    assert (work / "new" / "a.xlsx").read_bytes() == raw
+    assert r.meta == {"path": "new/a.xlsx", "source": "a.xlsx (attached)"}
+    with pytest.raises(ft.FileToolError, match="there already"):
+        await ft.copy_file({"source": "new/a.xlsx", "path": "new/a.xlsx"}, ctx)
+    for source, path in ((at, "../out.xlsx"), (str(data / "x.sqlite3"), "x"), ("new", "y")):
+        with pytest.raises(ft.FileToolError):
+            await ft.copy_file({"source": source, "path": path}, ctx)
+    (work / ".env").write_text("A=1")
+    assert ft.COPY_FILE.always_ask is not None
+    assert ft.COPY_FILE.always_ask({"source": ".env", "path": "b.txt"}, ctx)
+    assert not ft.COPY_FILE.always_ask({"source": at, "path": "b.xlsx"}, ctx)
+
+
+async def test_formulas_on_an_attached_workbook_without_a_folder(tmp_path: Path) -> None:
+    raw = workbook(["Tea", 3], ["Milk", 4])
+    (tmp_path / "uploads").mkdir()
+    (tmp_path / "uploads" / "a.xlsx").write_bytes(raw)
+    for kw in ({"folder": tmp_path}, {"uploads": [("a.xlsx", "", raw)]}):
+        ctx = ToolContext(http=None, settings={}, **kw)  # type: ignore[arg-type]
+        r = await calculate.calculate({"path": "uploads/a.xlsx", "formulas": ["=SUM(B:B)"]}, ctx)
+        assert "7" in r.text
+        for other in ("uploads/b.xlsx", "../x.xlsx", "uploads/../../x.xlsx"):
+            with pytest.raises(ft.FileToolError, match=r"uploads/a\.xlsx"):
+                await calculate.calculate({"path": other, "formulas": ["=B1"]}, ctx)
 
 
 def test_temporary_chats_have_a_folder_once_kept(client: TestClient, tmp_path: Path) -> None:
@@ -209,9 +329,40 @@ async def test_python_works_in_the_chat_folder(tmp_path: Path) -> None:
     assert here == ["a.png", "b.png", "uploads/in.csv", "uploads/photo.png"]
 
 
+async def test_files_python_makes_can_be_downloaded(client: TestClient, tmp_path: Path) -> None:
+    chat = client.post("/api/chats", json={}).json()["id"]
+    upload(client, chat, "in.csv")
+    folder = tmp_path / "data" / "chats" / chat
+    ctx = ToolContext(http=None, settings={}, folder=folder)  # type: ignore[arg-type]
+    code = "import os\nos.mkdir('out')\nopen('out/a..b é.csv', 'w').write('1')\nopen('c.png', 'w')"
+    r = await run(code + ".write('x')", ctx)
+    assert r.meta["files"] == [{"path": "out/a..b é.csv", "bytes": 1}]
+    assert "Download button" in r.text and "out/a..b é.csv" in r.text
+    url = f"/api/chats/{chat}/made-files"
+    got = client.get(url, params={"path": "out/a..b é.csv"})
+    assert got.content == b"1" and got.headers["content-disposition"].startswith("attachment")
+    # Only what the run changed; reading makes nothing.
+    r = await run("open('out/a..b é.csv').read()", ctx)
+    assert "files" not in r.meta
+    r = await run("[open(f'{i}.txt', 'w').write('x') for i in range(25)]", ctx)
+    assert len(r.meta["files"]) == rp.MAX_FILES and "5 more" in r.text
+
+    # Not what the app keeps there, and nothing outside.
+    (folder / "folder-context.json").write_text("{}")
+    outside = ["uploads/in.csv", "folder-context.json", "../../yudus-chat.sqlite3", "out", "no.csv"]
+    for path in [*outside, "", str(tmp_path), "out/../uploads/in.csv"]:
+        assert client.get(url, params={"path": path}).status_code == 404, path
+
+    # A folder of the user's has its files in reach already.
+    ctx.work_dir = tmp_path
+    assert "files" not in (await run("open('w.txt', 'w').write('x')", ctx)).meta
+
+
 async def test_python_in_a_temporary_chat_has_its_files(tmp_path: Path) -> None:
     ctx = ToolContext(http=None, settings={}, uploads=[("in.csv", "text/plain", b"1,2")])  # type: ignore[arg-type]
     r = await run("import os\nopen('a.png', 'w').write('x')\nos.listdir('uploads')", ctx)
     assert r.meta["result"] == "['in.csv']"
     assert r.meta["images"][0]["data"] == "eA=="
+    r = await run("open('t.csv', 'w').write('x')", ctx)
+    assert "files" not in r.meta and "they are gone now" in r.text
     assert (await run("import os\nos.path.exists('a.png')", ctx)).meta["result"] == "False"

@@ -31,6 +31,8 @@ log = logging.getLogger("yudus_chat.files")
 FOLDER = "chats"
 UPLOADS = "uploads"
 TOOL_IMAGES = "tool-images"
+# What the app itself keeps in a chat's folder; anything else there was made by run_python.
+OWN_NAMES = {UPLOADS, TOOL_IMAGES, "checkpoints", "folder-context.json"}
 IMAGE_TYPES = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -146,6 +148,18 @@ class ChatFiles:
         if not re.fullmatch(r"[0-9a-f]{32}", chat_id):
             chat_id = hashlib.sha256(chat_id.encode()).hexdigest()[:32]
         return self.root / chat_id
+
+    def made(self, chat_id: str, path: str) -> Path | None:
+        """A file run_python made in the chat's folder, by its path there. None if it isn't one."""
+        root = self.folder(chat_id).resolve()
+        try:
+            real = (root / path).resolve(strict=True)
+            inside = real.relative_to(root)
+        except (OSError, ValueError):
+            return None
+        if not real.is_file() or inside.parts[0].lower() in OWN_NAMES:
+            return None
+        return real
 
     def uploads(self, chat_id: str) -> Path:
         return self.folder(chat_id) / UPLOADS

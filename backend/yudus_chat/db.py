@@ -143,6 +143,11 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE chats ADD COLUMN skills_json TEXT;
     """,
+    # An attached document itself, by its name in the chat's folder; `path` is its text. Null
+    # for other files, and for documents from before this, whose text alone was kept.
+    """
+    ALTER TABLE attachments ADD COLUMN document TEXT;
+    """,
 ]
 
 

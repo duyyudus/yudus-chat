@@ -372,9 +372,12 @@ def test_document_text(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> N
     r = client.post(
         "/api/document-text", json={"name": "a.pdf", "data": b64(make_pdf("Hello", "World"))}
     )
-    assert r.json() == {"text": "[PDF page 1 of 2]\nHello\n\n[PDF page 2 of 2]\nWorld"}
+    text = "[PDF page 1 of 2]\nHello\n\n[PDF page 2 of 2]\nWorld"
+    assert r.json() == {"text": text, "scan": False}
     r = client.post("/api/document-text", json={"name": "a.pdf", "data": b64(make_pdf(""))})
-    assert r.status_code == 422 and "probably a scan" in r.json()["detail"]
+    assert r.json() == {"text": "", "scan": True}
+    r = client.post("/api/document-text", json={"name": "a.pdf", "data": b64(b"%PDF-1.7 no")})
+    assert r.status_code == 422 and "damaged" in r.json()["detail"]
     assert client.post("/api/document-text", json={"name": "a.pdf", "data": "?"}).status_code == 422
     monkeypatch.setattr(chats, "MAX_DOCUMENT_BYTES", 10)
     r = client.post("/api/document-text", json={"name": "a.pdf", "data": b64(make_pdf("Hello"))})

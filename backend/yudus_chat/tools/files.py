@@ -18,9 +18,10 @@ import difflib
 import hashlib
 import os
 import re
+import shutil
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
@@ -28,7 +29,7 @@ from weakref import WeakValueDictionary
 import pathspec
 
 from .. import documents
-from ..chat_files import IMAGE_TYPES
+from ..chat_files import IMAGE_TYPES, UPLOADS
 from ..checkpoints import Checkpoint, file_hash
 from . import document_edit, edit_match
 from .registry import LEFT_OUT_TEXT, Tool, ToolContext, ToolResult
@@ -87,12 +88,17 @@ class Folder:
     data_dir: Path | None
     # Files as the model last saw them: the reply's `ToolContext.files_seen`.
     seen: dict[str, str] = field(default_factory=dict, compare=False)
+    # Where files attached to the chat are: they can be read there, not changed.
+    attached: Path | None = field(default=None, compare=False)
 
     @classmethod
     def of(cls, ctx: ToolContext) -> Folder:
         if ctx.work_dir is None:
             raise FileToolError("This chat has no folder to work in.")
-        return cls.at(ctx.work_dir, ctx.data_dir, ctx.files_seen)
+        folder = cls.at(ctx.work_dir, ctx.data_dir, ctx.files_seen)
+        if ctx.folder is None:
+            return folder
+        return replace(folder, attached=Path(os.path.realpath(ctx.folder / UPLOADS)))
 
     @classmethod
     def at(
@@ -107,11 +113,20 @@ class Folder:
         data = Path(os.path.realpath(data_dir)) if data_dir else None
         return cls(root, data, {} if seen is None else seen)
 
-    def resolve(self, raw: Any) -> Path:
-        """A path the model gave (relative to the folder, or absolute) as a real path in it."""
+    def resolve(self, raw: Any, reading: bool = False) -> Path:
+        """A path the model gave (relative to the folder, or absolute) as a real path in it.
+        For `reading`, a file attached to the chat will do too."""
         text = str(raw or ".").strip().strip('"').strip("'").strip() or "."
         p = Path(text).expanduser()
         real = Path(os.path.realpath(p if p.is_absolute() else self.root / p))
+        if self.attached and self.attached in real.parents:
+            if reading:
+                return real
+            raise FileToolError(
+                f"{real.name} is a file attached to the chat: read_file can read it, but it can't "
+                "be changed where it is. Copy it into the chat's folder with copy_file, and change "
+                "the copy."
+            )
         if not self.inside(real):
             raise FileToolError(
                 f"{text} is outside the chat's folder. Only files in {self.root} can be used; "
@@ -136,6 +151,8 @@ class Folder:
         """How the model sees a path: relative to the folder, with forward slashes."""
         if path == self.root:
             return "."
+        if not self.inside(path):  # attached to the chat
+            return path.as_posix()
         return path.relative_to(self.root).as_posix()
 
 
@@ -361,7 +378,7 @@ def read_text(
             try:
                 text = documents.extract_file(path)
             except documents.DocumentError as exc:
-                if kind == "pdf" and "no text" in str(exc):  # a scan: its pages are pictures
+                if documents.is_scan(path, exc):  # its pages are pictures
                     return _pdf_pages(rel, path, None)
                 raise
         except documents.DocumentError as exc:
@@ -433,7 +450,7 @@ def _numbered(
 
 async def read_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     folder = Folder.of(ctx)
-    path = folder.resolve(args.get("path"))
+    path = folder.resolve(args.get("path"), reading=True)
     offset = int(args.get("offset") or 1)
     limit = max(1, min(int(args.get("limit") or READ_LINES), READ_LINES))
     pages = str(args.get("pages") or "").strip() or None
@@ -803,6 +820,59 @@ async def preview_write(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
     return (await asyncio.to_thread(plan_write, folder, path, content)).meta
 
 
+def _copy_args(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path, Path]:
+    """(folder, the file, where its copy goes). Never over another file."""
+    folder = Folder.of(ctx)
+    source = folder.resolve(args.get("source"), reading=True)
+    if not source.is_file():
+        raise FileToolError(f"There's no file {folder.rel(source)}. Only single files are copied.")
+    wanted = str(args.get("path") or "").strip().strip("\"'").strip()
+    path = folder.resolve(wanted)
+    if wanted.endswith(("/", "\\")) or path.is_dir():
+        path = folder.resolve(path / source.name)
+    if path.exists():
+        raise FileToolError(
+            f"{folder.rel(path)} is there already, and copy_file doesn't replace files. Give "
+            "another path."
+        )
+    _check_writable(folder, path)
+    return folder, source, path
+
+
+def _copy_meta(folder: Folder, source: Path, path: Path) -> dict[str, Any]:
+    named = folder.rel(source) if folder.inside(source) else f"{source.name} (attached)"
+    return {"path": folder.rel(path), "source": named}
+
+
+def _asks_copy(args: dict[str, Any], ctx: ToolContext) -> bool:
+    """A private file always asks, whether it's the one copied or the one made."""
+    folder, source, path = _copy_args(args, ctx)
+    return is_private(path.relative_to(folder.root)) or is_private(source)
+
+
+async def copy_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    folder, source, path = _copy_args(args, ctx)
+
+    def copy() -> None:
+        if ctx.checkpoint is not None:
+            ctx.checkpoint.before(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with source.open("rb") as a, path.open("xb") as b:
+            shutil.copyfileobj(a, b, 1 << 20)
+        if ctx.checkpoint is not None:
+            ctx.checkpoint.after(path)
+
+    async with lock(path):
+        await asyncio.to_thread(copy)
+    meta = _copy_meta(folder, source, path)
+    text = f"Copied {meta['source']} to {meta['path']}. Read it before you change it."
+    return ToolResult(text, summary=_size(path.stat().st_size), meta=meta)
+
+
+async def preview_copy(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    return _copy_meta(*_copy_args(args, ctx))
+
+
 def _line_of(text: str, index: int) -> int:
     return text.count("\n", 0, index) + 1
 
@@ -1137,4 +1207,37 @@ EDIT_FILE = _tool(
     always_ask=is_private_change,
 )
 
-TOOLS = [LIST_FILES, READ_FILE, SEARCH_FILES, WRITE_FILE, EDIT_FILE]
+COPY_FILE = _tool(
+    name="copy_file",
+    title="Copy file",
+    description=(
+        "Copy a file as it is: one in the chat's folder, or one attached to the chat (give the "
+        "path that came with it). Use it to change an attached file, or to keep the original of "
+        "one you change: the copy keeps everything, unlike a file you write again. It never "
+        "replaces a file."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "source": {"type": "string", "description": "The file to copy"},
+            "path": {
+                "type": "string",
+                "description": "Where the copy goes in the chat's folder: a file, or a folder "
+                "ending in / to keep the name",
+            },
+        },
+        "required": ["source", "path"],
+    },
+    run=copy_file,
+    preview=preview_copy,
+    aliases={
+        **dict.fromkeys(("from", "src", "source_path", "from_path"), "source"),
+        **dict.fromkeys(
+            ("to", "dest", "destination", "dst", "to_path", "destination_path", "new_path"), "path"
+        ),
+    },
+    needs_approval=True,
+    always_ask=_asks_copy,
+)
+
+TOOLS = [LIST_FILES, READ_FILE, SEARCH_FILES, WRITE_FILE, EDIT_FILE, COPY_FILE]

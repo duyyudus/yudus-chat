@@ -19,12 +19,13 @@ import {
 import { Markdown } from "@/components/Markdown";
 import { useThisChat, type ToolCall } from "./store";
 import { useFileLink, usePreview } from "@/features/preview/store";
-import { FILE_WRITERS } from "./derive";
+import { FILE_WRITERS, madeBy } from "./derive";
 import { QuestionCard } from "./QuestionCard";
 import { TaskCard } from "./TaskCard";
 import { TodoItems } from "./TaskList";
 import { doneCount, type Todo } from "./todos";
 import { arg, card, row, smallLabel } from "./toolCard";
+import { MadeFiles } from "./MadeFiles";
 import { ToolImages, type ToolImage } from "./ToolImages";
 
 export interface SearchResult {
@@ -622,6 +623,7 @@ const FILE_TOOLS: Record<
   format_workbook: { label: "Formatted", verb: "format", kind: "file edit", Icon: PencilIcon },
   write_document: { label: "Wrote", verb: "write", kind: "file write", Icon: PencilIcon },
   edit_file: { label: "Edited", verb: "edit", kind: "file edit", Icon: PencilIcon },
+  copy_file: { label: "Copied", verb: "copy", kind: "file copy", Icon: PageIcon },
   browser_save: { label: "Saved", verb: "save", kind: "download", Icon: DownloadIcon },
 };
 
@@ -666,7 +668,8 @@ export function FileToolCard({ call }: { call: ToolCall }) {
         ? `Didn't ${verb}`
         : label;
   const saving = call.name === "browser_save";
-  const saved = saving ? ((call.meta?.path as string | undefined) ?? "") : "";
+  const copying = call.name === "copy_file";
+  const saved = saving || copying ? ((call.meta?.path as string | undefined) ?? "") : "";
   const path = saved || arg(call, "path") || ".";
   const query = arg(call, "query");
   const glob = arg(call, "glob");
@@ -734,12 +737,16 @@ export function FileToolCard({ call }: { call: ToolCall }) {
     );
   } else if (preview) {
     body = <pre className={pre}>{preview}</pre>;
+  } else if (copying && call.meta?.source) {
+    body = (
+      <p className="text-[12.5px] break-all text-text-soft">From {String(call.meta.source)}</p>
+    );
   } else if (saving && (call.meta?.source || call.meta?.url)) {
     const from = String(call.meta.source || call.meta.url);
     body = (
       <p className="text-[12.5px] break-all text-text-soft">
         From {from}
-        {waiting && ` to ${(call.meta.into as string) || "the chat's folder"}`}
+        {waiting && ` to ${(call.meta.into as string) || "the working folder"}`}
       </p>
     );
   }
@@ -748,15 +755,19 @@ export function FileToolCard({ call }: { call: ToolCall }) {
     : ["edit_file", "edit_workbook", "format_workbook"].includes(call.name)
       ? `Make this change to ${path}?`
       : saving
-        ? "Save this file in the chat's folder?"
-        : undefined;
+        ? "Save this file in the working folder?"
+        : copying
+          ? "Make this copy?"
+          : undefined;
   // A file it read or wrote can be opened in the preview pane (chats with a folder).
   const canShow =
     !!showFile &&
     (call.name === "read_file" || FILE_WRITERS.includes(call.name)) &&
     call.status === "done" &&
     call.ok !== false &&
-    path !== ".";
+    path !== "." &&
+    // A file attached to the chat isn't in its folder: its path is a full one.
+    !/^([a-z]:)?\//i.test(path);
   return (
     <div className={`${card} ${waiting ? "border-accent/60" : ""}`}>
       <div className="flex items-center">
@@ -906,6 +917,7 @@ export function ToolCard({ call }: { call: ToolCall }) {
     <>
       <Card call={call} />
       {images.length > 0 && <ToolImages images={images} />}
+      <MadeFiles files={madeBy([call])} />
     </>
   );
 }
@@ -987,6 +999,7 @@ export function ToolGroup({ calls }: { calls: ToolCall[] }) {
         )}
       </div>
       {images.length > 0 && <ToolImages images={images} />}
+      {!open && <MadeFiles files={madeBy(calls)} />}
     </>
   );
 }

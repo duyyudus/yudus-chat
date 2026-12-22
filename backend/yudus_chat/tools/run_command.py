@@ -633,7 +633,7 @@ def _where(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path]:
         raise _Refused(
             f"the chat's folder {ctx.work_dir} isn't there anymore, so the command didn't run. "
             "Tell the user: they can pick it again in the chat's settings.",
-            "The chat's folder is gone",
+            "The working folder is gone",
         )
     try:
         folder = Folder.of(ctx)

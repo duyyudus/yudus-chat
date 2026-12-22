@@ -31,12 +31,12 @@ import sys
 import tempfile
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
 
-from ..chat_files import IMAGE_TYPES, TOOL_IMAGES, UPLOADS, write_upload
+from ..chat_files import IMAGE_TYPES, OWN_NAMES, UPLOADS, write_upload
 from .registry import Tool, ToolContext, ToolResult
 
 ENV_DIRNAME = "python-env"
@@ -44,6 +44,7 @@ OUTPUT_CAP = 20_000
 DEFAULT_TIMEOUT = 1800
 MAX_IMAGES = 8
 MAX_IMAGE_BYTES = 3_000_000
+MAX_FILES = 20  # listed per run, for the user to download
 DEFAULT_SETTINGS: dict[str, Any] = {"timeout": DEFAULT_TIMEOUT, "packages": ""}
 
 # Runs the snippet: prints the last expression's value to a separate file, and shows tracebacks
@@ -359,6 +360,9 @@ class RunOutput:
     result: str | None
     images: list[dict[str, str]]  # {name, mime_type, data (base64)}
     images_left_out: int  # too many or too large
+    # Other files made or changed: (path in the working directory, size). Only for chats
+    # without a folder of the user's, who can't get at them otherwise.
+    files: list[tuple[str, int]] = field(default_factory=list)
 
 
 # Folders not looked in for images: caches and installed packages, which can be huge in a
@@ -368,22 +372,26 @@ _SKIP_DIRS = {"node_modules", "venv", "env", "site-packages", "bower_components"
 MAX_SCANNED_FILES = 20_000
 
 
-def image_files(folder: Path, chat_folder: bool = True) -> dict[Path, tuple[int, int]]:
-    """The image files in a folder, with their modification time and size.
+def image_files(
+    folder: Path, chat_folder: bool = True, all_kinds: bool = False
+) -> dict[Path, tuple[int, int]]:
+    """The image files in a folder (or `all_kinds`), with their modification time and size.
 
-    In a chat's own folder (`chat_folder`), its attachments and tools' images are left out."""
+    In a chat's own folder (`chat_folder`), what the app keeps there is left out."""
     found: dict[Path, tuple[int, int]] = {}
     seen = 0
     for root, dirs, files in os.walk(folder):
         dirs[:] = [d for d in dirs if not d.startswith((".", "_")) and d not in _SKIP_DIRS]
         if chat_folder and Path(root) == folder:
-            dirs[:] = [d for d in dirs if d not in (UPLOADS, TOOL_IMAGES)]
+            dirs[:] = [d for d in dirs if d not in OWN_NAMES]
+            files = [f for f in files if f not in OWN_NAMES]
         seen += len(files)
         if seen > MAX_SCANNED_FILES:
             break
         for name in files:
             path = Path(root, name)
-            if path.suffix.lower() in IMAGE_TYPES and path.is_file() and not path.is_symlink():
+            wanted = all_kinds or path.suffix.lower() in IMAGE_TYPES
+            if wanted and path.is_file() and not path.is_symlink():
                 stat = path.stat()
                 found[path] = (stat.st_mtime_ns, stat.st_size)
     return found
@@ -446,7 +454,7 @@ def _run_snippet(
             workdir.mkdir(parents=True, exist_ok=True)
             for name, mime, data in uploads:
                 write_upload(workdir / UPLOADS, name, mime, data)
-        before = image_files(workdir, own)
+        before = image_files(workdir, own, own)
         code_path.write_text(code, encoding="utf-8")
         # -u: what it printed before being stopped isn't lost in a buffer.
         proc = subprocess.Popen(
@@ -510,11 +518,19 @@ def _run_snippet(
                 result = result[:cap] + "…"
         images: list[dict[str, str]] = []
         left_out = 0
+        made: list[tuple[str, int]] = []
         if not timed_out:  # else a file may be half written
             with contextlib.suppress(OSError):
-                now = image_files(workdir, own)
+                now = image_files(workdir, own, own)
                 new = {p: s for p, s in now.items() if before.get(p) != s}
-                images, left_out = read_images({**new, **image_files(figures)})
+                pictures = {p: s for p, s in new.items() if p.suffix.lower() in IMAGE_TYPES}
+                images, left_out = read_images({**pictures, **image_files(figures)})
+                if own:
+                    made = [
+                        (p.relative_to(workdir).as_posix(), size)
+                        for p, (_, size) in sorted(new.items(), key=lambda x: (x[1][0], x[0]))
+                        if p not in pictures
+                    ]
         return RunOutput(
             stdout,
             stderr,
@@ -525,6 +541,7 @@ def _run_snippet(
             result,
             images,
             left_out,
+            made,
         )
     finally:
         shutil.rmtree(home, ignore_errors=True)
@@ -556,7 +573,8 @@ async def run_code(
         raise
 
 
-def format_output(o: RunOutput, timeout: float) -> str:
+def format_output(o: RunOutput, timeout: float, kept: bool = True) -> str:
+    """`kept`: files the run made stay, and the user can download them."""
     parts: list[str] = []
     if o.stdout:
         parts.append("stdout:\n" + o.stdout + ("\n[stdout cut off]" if o.stdout_cut else ""))
@@ -571,6 +589,17 @@ def format_output(o: RunOutput, timeout: float) -> str:
         parts.append(
             f"{o.images_left_out} images were not shown (at most {MAX_IMAGES} images of "
             f"{MAX_IMAGE_BYTES // 1_000_000} MB each)."
+        )
+    if o.files:
+        names = ", ".join(p for p, _ in o.files[:MAX_FILES])
+        if len(o.files) > MAX_FILES:
+            names += f" (and {len(o.files) - MAX_FILES} more, which aren't listed)"
+        parts.append(
+            f"The user gets a Download button for these files, so don't link to them: {names}"
+            if kept
+            else f"The run wrote these files: {names}. Nothing is kept in a temporary chat, so "
+            "they are gone now and the user can't get them. Show the content in your answer, or "
+            "say that a saved chat or a chat in a folder can give files."
         )
     if m := re.search(r"^ModuleNotFoundError: No module named '([^'.]+)", o.stderr, re.M):
         parts.append(
@@ -601,7 +630,7 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         return ToolResult(
             f"Error: the chat's folder {ctx.work_dir} isn't there anymore, so the code didn't run. "
             "Tell the user: they can pick it again in the chat's settings.",
-            summary="The chat's folder is gone",
+            summary="The working folder is gone",
             ok=False,
         )
     where = ctx.work_dir or ctx.folder
@@ -653,7 +682,10 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     }
     if o.images:
         meta["images"] = o.images
-    return ToolResult(format_output(o, timeout), summary=summary, meta=meta, ok=ok)
+    kept = ctx.folder is not None
+    if o.files and kept:
+        meta["files"] = [{"path": p, "bytes": n} for p, n in o.files[:MAX_FILES]]
+    return ToolResult(format_output(o, timeout, kept), summary=summary, meta=meta, ok=ok)
 
 
 TOOL = Tool(

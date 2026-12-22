@@ -4,6 +4,26 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-23: Downloading files Python makes
+
+In a chat without a working folder, files `run_python` makes get a Download button below its card. The app's own texts say "working folder" for the user's folder, to tell it from the chat's private one; what the model is told still says "the chat's folder".
+
+Tried with Muse-Glimmer, three jobs, all right: an attached budget given back with totals, a CSV asked for in Vietnamese, and a temporary chat, where the model gave the CSV's text in its answer.
+
+Not tested: the desktop window's save dialog by hand (its code was run with the answer given), macOS and Linux.
+
+## 2026-12-23: Attached documents as real files
+
+An attached PDF, Word, Excel or PowerPoint file is kept itself, not only its text, and the model is told where it is. Scans can be attached (their pages go as pictures), and text files up to 20 MB. New tool `copy_file`; `calculate` works on attached workbooks in chats without a folder. Export and import carry the documents.
+
+Tried with Muse-Glimmer, nine jobs, checked against known answers: revenue per region and product from 9,000 rows (with Python, with formulas only, in a temporary chat, in Vietnamese), sums over a CSV of 300,000 rows, a scanned invoice read and put into a workbook, and changes to an attached budget.
+
+**Surprises**
+- With the default tools a chat in a folder had no way to copy a file, so the model wrote the workbook again from its values, which loses formatting. Hence `copy_file`.
+- The model tried to check its Python results with `calculate` on the attached workbook, twice, and was told the chat has no folder.
+
+Not tested: documents attached before this (their text alone was kept, and still works), scans with models that take few images per message, attaching in the desktop window, macOS and Linux.
+
 ## 2026-12-22: Saving files from the browser
 
 `browser_save` downloads into the chat's folder, and the pane has a Save button for files that a page offers.

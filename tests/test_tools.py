@@ -908,7 +908,7 @@ def send(client: TestClient, chat_id: str, content: str) -> list[tuple[str, dict
 
 def test_tools_listed_and_toggled(client: TestClient) -> None:
     tools = client.get("/api/tools").json()
-    files = ["list_files", "read_file", "search_files", "write_file", "edit_file"]
+    files = ["list_files", "read_file", "search_files", "write_file", "edit_file", "copy_file"]
     files += ["write_workbook", "edit_workbook", "format_workbook", "write_document"]
     names = [
         *("web_search", "fetch_page", "browser_open", "browser_read", "browser_act"),
@@ -920,13 +920,13 @@ def test_tools_listed_and_toggled(client: TestClient) -> None:
     assert all(t["available"] and t["default_on"] and not t["needs_approval"] for t in web)
     command = tools[7]
     assert not command["available"] and command["needs_approval"] and command["needs_folder"]
-    assert all(t["group"] == "Files" and t["needs_folder"] for t in tools[10:19])
-    assert tools[19]["needs_folder"] and tools[19]["group"] is None
+    assert all(t["group"] == "Files" and t["needs_folder"] for t in tools[10:20])
+    assert tools[20]["needs_folder"] and tools[20]["group"] is None
     client.put("/api/settings", json={"tools_enabled": {"fetch_page": False}})
     available = [t["available"] for t in client.get("/api/tools").json()]
-    assert available == [True, False, *[True] * 4, False, False, *[True] * 15]
-    assert all(t["needs_folder"] and not t["needs_approval"] for t in tools[20:22])
-    assert tools[22]["name"] == "skill" and not tools[22]["needs_folder"]
+    assert available == [True, False, *[True] * 4, False, False, *[True] * 16]
+    assert all(t["needs_folder"] and not t["needs_approval"] for t in tools[21:23])
+    assert tools[23]["name"] == "skill" and not tools[23]["needs_folder"]
     r = client.put("/api/settings", json={"search": {"max_results": 99}})
     assert r.status_code == 422
 

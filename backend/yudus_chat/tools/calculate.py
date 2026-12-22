@@ -7,10 +7,12 @@ the formulas out), so it doesn't ask. What can't be worked out is said, never gu
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from typing import Any
 
 from .. import calc, documents
+from ..chat_files import UPLOADS
 from . import files
 from .files import FileToolError, Folder
 from .registry import Tool, ToolContext, ToolResult
@@ -54,19 +56,43 @@ def _work_out(
     ]
 
 
+def _attached(path: str, ctx: ToolContext) -> tuple[str, bytes]:
+    """A workbook attached to a chat without a folder: (its name, its bytes)."""
+    name = path.replace("\\", "/").strip(" \"'").removeprefix("./").removeprefix(f"{UPLOADS}/")
+    names = [n for n, _, _ in ctx.uploads]
+    if ctx.folder is not None:
+        with contextlib.suppress(OSError):
+            names = [p.name for p in (ctx.folder / UPLOADS).iterdir()]
+    books = [n for n in names if documents.kind_of(n) == "xlsx"]
+    if name not in books:
+        raise FileToolError(
+            f"There's no workbook {path}. "
+            + (
+                f"Attached to the chat: {', '.join(f'{UPLOADS}/{n}' for n in sorted(books))}."
+                if books
+                else "None is attached to the chat, and the chat has no folder."
+            )
+        )
+    if ctx.folder is not None:
+        return name, (ctx.folder / UPLOADS / name).read_bytes()
+    return name, next(data for n, _, data in ctx.uploads if n == name)
+
+
 async def calculate(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     formulas = _formulas(args.get("formulas"))
-    raw = None
-    if args.get("path"):
+    name, raw = "", None
+    if args.get("path") and ctx.work_dir is None:
+        name, raw = await asyncio.to_thread(_attached, str(args["path"]), ctx)
+    elif args.get("path"):
         folder = Folder.of(ctx)
-        path = folder.resolve(args["path"])
+        path = folder.resolve(args["path"], reading=True)
         if documents.kind_of(path) != "xlsx":
             raise FileToolError("path must be an Excel file (.xlsx). For others, use read_file.")
         if not path.is_file():
             raise FileToolError(f"{folder.rel(path)} isn't there.")
         if path.stat().st_size > documents.MAX_DOCUMENT_BYTES:
             raise FileToolError(f"{folder.rel(path)} is too big.")
-        raw = await asyncio.to_thread(path.read_bytes)
+        name, raw = path.name, await asyncio.to_thread(path.read_bytes)
     for i, f in enumerate(formulas, 1):
         # Names of sheets are checked with the workbook: a missing one gives #REF!.
         checked = check_formula(f, None, f"Formula {i}")
@@ -77,7 +103,7 @@ async def calculate(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             )
     try:
         if raw is not None:
-            documents.check(path.name, raw)
+            documents.check(name, raw)
         results = await asyncio.to_thread(_work_out, formulas, raw, args.get("sheet"))
     except documents.DocumentError as exc:
         raise FileToolError(f"{exc}.") from None
@@ -107,7 +133,8 @@ TOOL = Tool(
         "Work out Excel formulas and get the exact results: arithmetic like "
         "=3200-1100-450-120, percentages, dates (=DATE(2026,6,30)-TODAY()), loans "
         "(=PMT(6.4%/12,12,-7300)), statistics. With path, the formulas can use the cells of a "
-        'workbook in the chat\'s folder, like =SUMIFS(C:C,A:A,"Food") or =MAX(Sales!B2:B9); '
+        "workbook in the chat's folder or attached to the chat, "
+        'like =SUMIFS(C:C,A:A,"Food") or =MAX(Sales!B2:B9); '
         "nothing in the file changes. Use it instead of doing sums in your head. Function names "
         "are the English ones, with commas between arguments."
     ),

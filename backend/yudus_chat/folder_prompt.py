@@ -120,6 +120,11 @@ send it again; ask, or do something else.
 - After an edit the user set limits on (keep this, change only that), read the changed part \
 again and check them. Fix what broke if the fix is clear; otherwise stop and ask."""
 
+ATTACHED = """
+- A file attached to the chat isn't in the folder. read_file and calculate can open it at the \
+path given with it, so don't copy it just to read it. It can't be changed there: to change it, \
+copy it into the folder with copy_file and change the copy."""
+
 CODE = """\
 # Writing code
 When the files are code:
@@ -219,9 +224,17 @@ def folder_prompt(
             else ""
         )
         parts.append(FILES.format(python_not=python_not))
+        if uploads:
+            parts[-1] += ATTACHED
     parts.append(CODE)
     if runners:
-        where = f"\n- Files attached to the chat are in the folder {uploads}." if uploads else ""
+        where = (
+            f"\n- Files attached to the chat are in the folder {uploads}. To work with one's data, "
+            "open it there instead of copying numbers from the message. Save what you make in the "
+            "chat's own folder, not there."
+            if uploads
+            else ""
+        )
         start = CHECK_START[(python, bool(shell))]
         it = "them" if len(runners) > 1 else "it"
         names = " or ".join(runners)
