@@ -8,7 +8,6 @@ Work in a folder is built (2026-12-21), the preview pane included: how it works 
 
 ### If wanted
 
-- **Read-only commands without asking**: let a short list run by themselves (`git status`, `git diff`, `git log`, `ls`), so checking doesn't need a click each time. Needs care: a harmless-looking command can be chained with others.
 - **A browser the agent drives** (for computer use): Chromium through Playwright, run by the backend. The pane shows its screen (the DevTools screencast) and sends the user's clicks and keys back, and the agent uses the same browser through tools, so both see one browser. An iframe can't do this: most sites refuse frames and a frame can't be driven. pywebview can't put a second web view inside its window. This brings a large download, so it is chosen when wanted, not bundled.
 
 ### To decide before building

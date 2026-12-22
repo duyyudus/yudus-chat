@@ -391,6 +391,8 @@ export function CommandCard({ call }: { call: ToolCall }) {
   const m = call.meta ?? {};
   const output = (m.output as string | undefined) ?? "";
   const shell = (m.shell as string | undefined) ?? "";
+  // A read-only git command: run by itself, straight with git instead of in the shell.
+  const unasked = m.unasked === true;
   const firstLine = command.split("\n").find((l) => l.trim()) ?? "";
   const title = waiting
     ? "Wants to run a command"
@@ -425,7 +427,7 @@ export function CommandCard({ call }: { call: ToolCall }) {
         <div className="flex flex-col gap-2.5 px-3.5 pb-3">
           {(shell || (workdir && workdir !== ".")) && (
             <div className="text-[12.5px] text-text-soft">
-              {shell && <>In {shell}</>}
+              {unasked ? "Ran without asking: it only reads" : shell && <>In {shell}</>}
               {workdir && workdir !== "." && (
                 <>
                   {shell ? ", in " : "In "}

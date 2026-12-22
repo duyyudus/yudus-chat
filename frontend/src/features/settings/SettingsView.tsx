@@ -628,7 +628,7 @@ const TOOL_TEXT: Record<string, string> = {
   skill:
     "Loads a skill's instructions when a request fits it. Only given to the model when there's a skill to load.",
   run_command:
-    "Runs one shell command in the chat's folder (tests, builds, git) with a time limit and returns its output. Only in chats with a folder. Not a sandbox, so it asks before each run.",
+    "Runs one shell command in the chat's folder (tests, builds, git) with a time limit and returns its output. Only in chats with a folder. Not a sandbox, so it asks before each run, except for git commands that only read.",
 };
 
 /** The file tools, as one card: they come and go together, and only in chats with a folder. */

@@ -15,6 +15,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -76,6 +77,15 @@ class Tool:
     # Works out what a call that asks first would do, without doing it (a file change's diff).
     # Its dict goes to the card with the question; if it fails, the call fails without asking.
     preview: Callable[[dict[str, Any], ToolContext], Awaitable[dict[str, Any]]] | None = None
+    # For a call that would ask: a way to run it that needs no asking, or None to ask. It is
+    # what runs then, not `run`, so it can be stricter about how.
+    unasked: (
+        Callable[
+            [dict[str, Any], ToolContext],
+            Awaitable[Callable[[], Awaitable[ToolResult]] | None],
+        ]
+        | None
+    ) = None
     # alias (lowercase) → parameter name
     aliases: dict[str, str] = field(default_factory=dict)
     timeout: float | None = 30.0  # seconds; None: the tool has limits of its own
@@ -340,7 +350,15 @@ class CallRunner:
         key = name + json.dumps(args, sort_keys=True, ensure_ascii=False)
         if tool.cache and key in self._cache:
             return done(self._cache[key], args, cached=True)
-        if tool.needs_approval and self.approve is not None:
+        run = partial(tool.run, args, self.ctx)
+        unasked = None
+        if tool.needs_approval and self.approve is not None and tool.unasked is not None:
+            # If this can't be worked out, the user is asked.
+            with contextlib.suppress(Exception):
+                unasked = await asyncio.wait_for(tool.unasked(args, self.ctx), 30)
+        if unasked is not None:
+            run = unasked
+        elif tool.needs_approval and self.approve is not None:
             preview: dict[str, Any] = {}
             if tool.preview is not None:
                 # A change that can't be made fails now, rather than after the user allowed it.
@@ -357,7 +375,7 @@ class CallRunner:
             # Time spent waiting for the user isn't the tool's run time.
             started = time.perf_counter()
         try:
-            result = await asyncio.wait_for(tool.run(args, self.ctx), tool.timeout)
+            result = await asyncio.wait_for(run(), tool.timeout)
             if self.ctx.folder and result.meta.get("images"):
                 result.meta["images"] = await asyncio.to_thread(
                     store_images, self.ctx.folder, result.meta["images"]

@@ -196,10 +196,15 @@ def test_the_prompt(tmp_path: Path) -> None:
 
 
 def test_settings(client: TestClient) -> None:  # noqa: F811
-    assert client.get("/api/settings").json()["run_command"] == {"shell": "auto", "timeout": 120}
-    res = client.put("/api/settings", json={"run_command": {"shell": "git-bash", "timeout": 30}})
+    assert client.get("/api/settings").json()["run_command"] == {
+        "shell": "auto",
+        "timeout": 120,
+        "git_unasked": True,
+    }
+    wanted = {"shell": "git-bash", "timeout": 30, "git_unasked": False}
+    res = client.put("/api/settings", json={"run_command": wanted})
     assert res.status_code == 200
-    assert res.json()["run_command"] == {"shell": "git-bash", "timeout": 30}
+    assert res.json()["run_command"] == wanted
     assert client.put("/api/settings", json={"run_command": {"shell": "zsh"}}).status_code == 422
     bad = {"run_command": {"timeout": 601}}
     assert client.put("/api/settings", json=bad).status_code == 422

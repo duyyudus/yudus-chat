@@ -28,6 +28,7 @@ class PythonSettings(BaseModel):
 class CommandSettings(BaseModel):
     shell: Literal["auto", "git-bash"] = "auto"
     timeout: int = Field(default=120, ge=1, le=600)
+    git_unasked: bool = True
 
 
 class TimeoutSettings(BaseModel):

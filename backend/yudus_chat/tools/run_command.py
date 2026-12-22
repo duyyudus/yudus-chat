@@ -24,6 +24,9 @@ What it limits:
 It gets the user's environment (PATH and the rest), so the project's tools work, without the
 app's own variables, ones whose names look like secrets, or the app's virtual environment.
 What a command changes isn't kept for undo (checkpoints.py).
+
+Git's read-only commands (git_read.py) run without asking, unless Settings turns that off:
+only when nothing about the command is in doubt, and then without the shell.
 """
 
 from __future__ import annotations
@@ -40,12 +43,14 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
 
+from . import git_read
 from .files import FileToolError, Folder
 from .registry import Tool, ToolContext, ToolResult
 
@@ -53,7 +58,11 @@ DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 600
 OUTPUT_CAP = 30_000  # characters the model gets; past it, the start and the end are kept
 HEAD_SHARE = 0.25  # of the cap, for the start
-DEFAULT_SETTINGS: dict[str, Any] = {"shell": "auto", "timeout": DEFAULT_TIMEOUT}
+DEFAULT_SETTINGS: dict[str, Any] = {
+    "shell": "auto",
+    "timeout": DEFAULT_TIMEOUT,
+    "git_unasked": True,
+}
 SHELL_CHOICES = ("auto", "git-bash")
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -183,13 +192,23 @@ def shells() -> dict[str, Any]:
     return out
 
 
+GIT_NOTE = (
+    "The user is asked before each command, except plain `git status`, `git diff`, `git log`, "
+    "`git show` and `git branch`: written without pipes, redirections or variables, these run at "
+    "once. Shorten their output with git's own options (`-n 20`, `--stat`, `-- path`)."
+)
+
+
 def prompt_note(settings: dict[str, Any]) -> dict[str, str]:
     """For the system prompt: where commands run ("Windows PowerShell 5.1 on Windows 11"),
     the shell's notes, and the default time limit."""
     opts = settings_of(settings)
     shell = find_shell(opts["shell"])
     timeout = f"{float(opts.get('timeout') or DEFAULT_TIMEOUT):g}"
-    return {"where": f"{shell.name} on {os_name()}", "notes": shell.notes, "timeout": timeout}
+    notes = shell.notes
+    if opts["git_unasked"] and (settings.get("tool_approval") or {}).get("run_command") != "auto":
+        notes = f"{notes} {GIT_NOTE}".strip()
+    return {"where": f"{shell.name} on {os_name()}", "notes": notes, "timeout": timeout}
 
 
 # --- the environment -------------------------------------------------------------------
@@ -477,17 +496,23 @@ def _text(raw: bytes) -> str:
 
 
 def _run(
-    shell: Shell, command: str, cwd: Path, timeout: float, cap: int, jobs: list[_Job]
+    argv: Callable[[Path], list[str]],
+    env: dict[str, str],
+    cwd: Path,
+    timeout: float,
+    cap: int,
+    jobs: list[_Job],
 ) -> CommandOutput:
+    """Run `argv` (made with a scratch folder that is deleted afterwards)."""
     scratch = Path(tempfile.mkdtemp(prefix="yudus-cmd-"))
     try:
         proc = subprocess.Popen(
-            shell_argv(shell, command, scratch),
+            argv(scratch),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             cwd=cwd,
-            env=command_env(shell),
+            env=env,
             creationflags=_NO_WINDOW,
             start_new_session=sys.platform != "win32",
         )
@@ -543,9 +568,17 @@ async def run_command(
     shell: Shell, command: str, cwd: Path, limit: float, cap: int = OUTPUT_CAP
 ) -> CommandOutput:
     """Run `command` in `cwd`, stopping it after `limit` seconds."""
+    return await _start(
+        lambda scratch: shell_argv(shell, command, scratch), command_env(shell), cwd, limit, cap
+    )
+
+
+async def _start(
+    argv: Callable[[Path], list[str]], env: dict[str, str], cwd: Path, limit: float, cap: int
+) -> CommandOutput:
     jobs: list[_Job] = []
     try:
-        return await asyncio.to_thread(_run, shell, command, cwd, limit, cap, jobs)
+        return await asyncio.to_thread(_run, argv, env, cwd, limit, cap, jobs)
     except asyncio.CancelledError:
         # Stopped by the user: the thread ends once the processes are gone.
         for j in jobs:
@@ -642,6 +675,62 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         t0 = time.perf_counter()
         o = await run_command(shell, command, cwd, timeout)
     ms = round((time.perf_counter() - t0) * 1000)
+    return _result(o, timeout, ms, shell.name, folder.rel(cwd))
+
+
+async def unasked(
+    args: dict[str, Any], ctx: ToolContext
+) -> Callable[[], Awaitable[ToolResult]] | None:
+    """How to run a read-only git command without asking, or None to ask."""
+    opts = settings_of(ctx.settings)
+    if not opts["git_unasked"]:
+        return None
+    folder, cwd = await asyncio.to_thread(_where, args, ctx)
+    shell = await asyncio.to_thread(find_shell, opts["shell"])
+    command = str(args.get("command") or "")
+    plan = await asyncio.to_thread(
+        git_read.plan, command, cwd, folder.root, command_env(shell), shell.kind == "powershell"
+    )
+    if plan is None:
+        return None
+    timeout = _timeout_of(args, float(opts.get("timeout") or DEFAULT_TIMEOUT))
+
+    async def run_plan() -> ToolResult:
+        async with _folder_locks.setdefault(folder.root, asyncio.Lock()):
+            t0 = time.perf_counter()
+            o = await _run_plan(plan, cwd, timeout)
+        ms = round((time.perf_counter() - t0) * 1000)
+        return _result(o, timeout, ms, "git", folder.rel(cwd), unasked=True)
+
+    return run_plan
+
+
+async def _run_plan(plan: git_read.Plan, cwd: Path, limit: float) -> CommandOutput:
+    """Run the plan's commands in order, as a shell would, and put their output together."""
+    deadline = time.monotonic() + limit
+    outputs: list[CommandOutput] = []
+    for argv, needs_ok in plan.steps:
+        if needs_ok and outputs and outputs[-1].exit_code != 0:
+            continue
+        left = max(deadline - time.monotonic(), 0.1)
+        cap = OUTPUT_CAP // len(plan.steps)
+        o = await _start(lambda _, argv=argv: argv, plan.env, cwd, left, cap)  # type: ignore[misc]
+        outputs.append(o)
+        if o.timed_out:
+            break
+    last = outputs[-1]
+    return CommandOutput(
+        "\n".join(o.output for o in outputs if o.output),
+        sum(o.cut for o in outputs),
+        last.exit_code,
+        last.timed_out,
+        any(o.left_running for o in outputs),
+    )
+
+
+def _result(
+    o: CommandOutput, timeout: float, ms: int, shell: str, workdir: str, unasked: bool = False
+) -> ToolResult:
     ok = not o.timed_out and not o.exit_code
     summary = (
         f"Timed out after {timeout:g}s"
@@ -655,9 +744,11 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         "exit_code": o.exit_code,
         "timed_out": o.timed_out,
         "run_ms": ms,
-        "shell": shell.name,
-        "workdir": folder.rel(cwd),
+        "shell": shell,
+        "workdir": workdir,
     }
+    if unasked:
+        meta["unasked"] = True
     return ToolResult(format_output(o, timeout), summary=summary, meta=meta, ok=ok)
 
 
@@ -692,6 +783,7 @@ TOOL = Tool(
     },
     run=run,
     preview=preview,
+    unasked=unasked,
     aliases={
         "cmd": "command",
         "commands": "command",

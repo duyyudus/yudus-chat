@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { getCommandShells, type Settings } from "@/lib/api";
 import { CommitNumber, field, fieldInput, Toggle } from "./controls";
 
-/** run_command's options: asking, the shell, and the time limit. */
+/** run_command's options: asking, git without asking, the shell, and the time limit. */
 export function CommandToolOptions({
   settings,
   save,
@@ -45,6 +45,25 @@ export function CommandToolOptions({
           }
         />
       </div>
+      {asks && (
+        <div className="flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="text-[13.5px]">Run read-only git commands without asking</div>
+            <div className="text-[12.5px] text-text-faint">
+              Plain git status, diff, log, show and branch lists, when the repository is in the
+              chat&apos;s folder and its settings can&apos;t start other programs. The model can
+              read the repository&apos;s history this way. Anything else still asks.
+            </div>
+          </div>
+          <div className="shrink-0">
+            <Toggle
+              label="Run read-only git commands without asking"
+              on={opts.git_unasked ?? true}
+              onChange={(v) => save({ run_command: { ...opts, git_unasked: v } })}
+            />
+          </div>
+        </div>
+      )}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_160px]">
         <label className={field}>
           Shell

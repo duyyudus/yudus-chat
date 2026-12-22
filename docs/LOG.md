@@ -4,6 +4,20 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-22: Git's read-only commands without asking
+
+- Plain `git status`, `diff`, `log`, `show` and `branch` lists run without a click in chats with run_command, with a switch in Settings (on). Anything not known to be harmless asks as before (`tools/git_read.py`).
+- Tested on real repositories set up to run a program through a filter, a textconv or diff driver, `diff.external`, fsmonitor, an included config, a hook and a nested repository. Each did with plain git, and none did here.
+- With Muse-Glimmer: asked to review uncommitted changes, it ran five git commands without a click and found the planted bug; its `git add … && git commit` asked.
+
+**Surprises**
+- `ls` and `cat` were left out: the file tools do that without asking already.
+- Git for Windows follows a junction put in place of a tracked folder, so `git diff` showed files outside the folder. It now asks when a tracked folder leads outside.
+- A filter can't be turned off by an option, so the check of the repository's config is what stops it.
+- A repository with submodules, or with the chat's folder being only a part of it, always asks.
+
+Not tested: macOS, and the desktop window.
+
 ## 2026-12-22: Skills per chat
 
 - Chat settings has a Skills list with a switch for each skill of the app and of the chat's folder. A chat keeps only the ones it changed; the others follow Settings.

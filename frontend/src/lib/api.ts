@@ -355,6 +355,8 @@ export interface CommandSettings {
   shell: "auto" | "git-bash";
   /** Seconds, when the model doesn't give a time limit. */
   timeout: number;
+  /** Git's read-only commands run without asking. Missing (saved before it existed): on. */
+  git_unasked?: boolean;
 }
 
 /** The OS, and the shell each choice of run_command's runs; git_bash is null if missing. */
