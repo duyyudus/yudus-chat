@@ -24,6 +24,8 @@ from typing import Any
 
 import aiosqlite
 
+from .documents import kind_of
+
 log = logging.getLogger("yudus_chat.files")
 
 FOLDER = "chats"
@@ -49,8 +51,8 @@ def safe_name(name: str, mime: str = "") -> str:
         name = "_" + name
     suffix = Path(name).suffix[:20]
     name = Path(name).stem[: 100 - len(suffix)] + suffix
-    # Only a PDF's text is kept (see pdf.py): don't pass it off as a PDF.
-    return name + ".txt" if mime == "text/plain" and suffix.lower() == ".pdf" else name
+    # Only a document's text is kept (see documents.py): don't pass it off as the document.
+    return name + ".txt" if mime == "text/plain" and kind_of(name) else name
 
 
 def write_upload(folder: Path, name: str, mime: str, data: bytes) -> str:

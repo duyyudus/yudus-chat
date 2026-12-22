@@ -5,6 +5,7 @@
 Build the frontend first. Uses the installed Edge; set E2E_BROWSER=chrome for Chrome.
 """
 
+import io
 import json
 import os
 import re
@@ -18,6 +19,7 @@ from typing import Any
 
 import httpx
 import pytest
+from openpyxl import Workbook
 
 from test_tools import make_pdf
 from yudus_chat import desktop, main
@@ -246,7 +248,7 @@ def test_conveniences(base_url: str) -> None:
             page.screenshot(path=path)
 
 
-def test_attach_pdf(base_url: str) -> None:
+def test_attach_documents(base_url: str) -> None:
     from playwright.sync_api import expect
 
     def pick(name: str, data: bytes) -> None:
@@ -272,6 +274,15 @@ def test_attach_pdf(base_url: str) -> None:
         chip = page.get_by_role("link", name=re.compile("tea.pdf"))
         stored = httpx.get(base_url + chip.get_attribute("href"))
         assert stored.text == "[PDF page 1 of 1]\nTea comes from Yunnan"
+
+        book = Workbook()
+        book.active["B2"] = "Oolong"
+        out = io.BytesIO()
+        book.save(out)
+        pick("teas.xlsx", out.getvalue())
+        expect(files).to_contain_text("teas.xlsx")
+        pick("teas.xls", b"\xd0\xcf\x11\xe0")
+        expect(page.get_by_role("alert")).to_contain_text("Save it as .xlsx")
 
 
 def test_side_question(base_url: str) -> None:

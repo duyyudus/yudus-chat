@@ -612,8 +612,9 @@ export const toolImageUrl = (chatId: string, file: string) =>
 
 export const attachmentUrl = (chatId: string, id: string) =>
   `/api/chats/${chatId}/attachments/${id}`;
-/** A PDF's text; `data` is the file in base64. */
-export const pdfText = (data: string) => apiPost<{ text: string }>("/pdf-text", { data });
+/** The text of a PDF or Office file; `data` is the file in base64. */
+export const documentText = (name: string, data: string) =>
+  apiPost<{ text: string }>("/document-text", { name, data });
 export const uploadAttachment = (
   chatId: string,
   file: { name: string; mime: string; data: string },

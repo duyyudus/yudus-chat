@@ -17,6 +17,7 @@ import contextlib
 import difflib
 import os
 import re
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +26,7 @@ from weakref import WeakValueDictionary
 
 import pathspec
 
+from .. import documents
 from ..chat_files import IMAGE_TYPES
 from ..checkpoints import Checkpoint
 from . import edit_match
@@ -57,11 +59,13 @@ MAX_LIST = 400  # entries in a listing before folders are folded
 READ_LINES = 2000
 READ_CHARS = 100_000
 LINE_CHARS = 2000
+PARAGRAPH_CHARS = 20_000  # in documents, where a line is a whole paragraph or table row
 MAX_READ_BYTES = 20 * 1024 * 1024
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_MATCHES = 200
 MATCH_CHARS = 300
 MAX_SEARCH_BYTES = 2 * 1024 * 1024
+DOCUMENT_SECONDS = 10.0  # for reading documents in one search; the last one may go over
 MAX_NAMES = 500
 PREVIEW_CHARS = 8000  # of a listing or search, kept for the tool card
 
@@ -315,7 +319,7 @@ def _is_binary(head: bytes) -> bool:
 
 
 def read_text(
-    folder: Folder, path: Path, offset: int, limit: int
+    folder: Folder, path: Path, offset: int, limit: int, pages: str | None = None
 ) -> tuple[str, dict[str, Any], list[str]]:
     rel = folder.rel(path)
     if path.is_dir():
@@ -333,6 +337,23 @@ def read_text(
             "see images."
         )
         return text, {"path": rel, "image": True}, [url]
+    kind = documents.kind_of(path)
+    if pages and kind != "pdf":
+        raise FileToolError("pages is only for PDFs. Use offset and limit to read on.")
+    if kind or path.suffix.lower() in documents.OLD_KINDS:
+        try:
+            if pages:
+                return _pdf_pages(rel, path, pages)
+            try:
+                text = documents.extract_file(path)
+            except documents.DocumentError as exc:
+                if kind == "pdf" and "no text" in str(exc):  # a scan: its pages are pictures
+                    return _pdf_pages(rel, path, None)
+                raise
+        except documents.DocumentError as exc:
+            raise FileToolError(f"{rel}: {exc}.") from None
+        text, meta = _numbered(rel, text, offset, limit, PARAGRAPH_CHARS)
+        return text, {**meta, "document": kind}, []
     if size > MAX_READ_BYTES:
         raise FileToolError(
             f"{rel} is {_size(size)}, too big to read whole. Use search_files to find the part "
@@ -341,11 +362,35 @@ def read_text(
     data = path.read_bytes()
     if _is_binary(data[:8192]):
         raise FileToolError(f"{rel} is a binary file ({_size(size)}), not text.")
-    text = data.decode("utf-8-sig", errors="replace")
+    text, meta = _numbered(
+        rel, data.decode("utf-8-sig", errors="replace"), offset, limit, LINE_CHARS
+    )
+    return text, meta, []
+
+
+def _pdf_pages(rel: str, path: Path, pages: str | None) -> tuple[str, dict[str, Any], list[str]]:
+    """Pages of a PDF as pictures; the first ones if it isn't said which."""
+    if path.stat().st_size > documents.MAX_DOCUMENT_BYTES:
+        raise documents.DocumentError("This PDF is too big")
+    numbers, total, pictures = documents.pdf_pages(path.read_bytes(), pages)
+    urls = ["data:image/png;base64," + base64.b64encode(p).decode() for p in pictures]
+    shown = f"page{'s' if len(numbers) > 1 else ''} {', '.join(map(str, numbers))} of {total}"
+    text = f"{rel}: {shown}, attached as pictures for you to look at, if you can see images."
+    if pages is None:
+        text = (
+            f"{rel} has no text, only pictures (probably a scan).\n{text} Use pages to see others."
+        )
+    return text, {"path": rel, "pages": numbers, "total": total}, urls
+
+
+def _numbered(
+    rel: str, text: str, offset: int, limit: int, line_chars: int
+) -> tuple[str, dict[str, Any]]:
+    """Part of a text with its line numbers, and which part it is."""
     lines = text.splitlines()
     total = len(lines)
     if total == 0:
-        return f"{rel} is empty.", {"path": rel, "lines": [0, 0], "total": 0}, []
+        return f"{rel} is empty.", {"path": rel, "lines": [0, 0], "total": 0}
     first = max(1, offset)
     if first > total:
         raise FileToolError(f"{rel} has {total} lines, so offset {first} is past its end.")
@@ -354,8 +399,8 @@ def read_text(
     last = first - 1
     for n in range(first, min(total, first - 1 + limit) + 1):
         line = lines[n - 1]
-        if len(line) > LINE_CHARS:
-            line = line[:LINE_CHARS] + f"… [line cut at {LINE_CHARS} characters]"
+        if len(line) > line_chars:
+            line = line[:line_chars] + f"… [line cut at {line_chars} characters]"
         row = f"{n:>6}\t{line}"
         if out and chars + len(row) > READ_CHARS:
             break
@@ -369,7 +414,7 @@ def read_text(
     else:
         footer = f"(Lines {first} to {last}: the end of the file.)"
     meta = {"path": rel, "lines": [first, last], "total": total}
-    return "\n".join(out) + "\n" + footer, meta, []
+    return "\n".join(out) + "\n" + footer, meta
 
 
 async def read_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -377,7 +422,8 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     path = folder.resolve(args.get("path"))
     offset = int(args.get("offset") or 1)
     limit = max(1, min(int(args.get("limit") or READ_LINES), READ_LINES))
-    text, meta, images = await asyncio.to_thread(read_text, folder, path, offset, limit)
+    pages = str(args.get("pages") or "").strip() or None
+    text, meta, images = await asyncio.to_thread(read_text, folder, path, offset, limit, pages)
     from ..folder_context import nested  # it uses this module
 
     before = set(ctx.instructions_shown)
@@ -387,6 +433,9 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         meta["instructions"] = sorted(ctx.instructions_shown - before)
     if meta.get("image"):
         summary = "Image"
+    elif "pages" in meta:
+        numbers = meta["pages"]
+        summary = f"Page{'s' if len(numbers) > 1 else ''} {', '.join(map(str, numbers))}"
     elif meta["total"] == 0:
         summary = "Empty"
     else:
@@ -442,6 +491,8 @@ def search_text(
     files_with = 0
     more = False
     skipped_big = 0
+    unread = 0
+    deadline = time.monotonic() + DOCUMENT_SECONDS
     for path, is_dir in candidates:
         if is_dir:
             continue
@@ -457,16 +508,26 @@ def search_text(
             found_files.append(rel)
             continue
         try:
-            if path.stat().st_size > MAX_SEARCH_BYTES:
+            if documents.kind_of(path):
+                if time.monotonic() > deadline:
+                    unread += 1
+                    continue
+                content = documents.extract_file(path)
+            elif path.stat().st_size > MAX_SEARCH_BYTES:
                 skipped_big += 1
                 continue
-            data = path.read_bytes()
+            else:
+                data = path.read_bytes()
+                if _is_binary(data[:8192]):
+                    continue
+                content = data.decode("utf-8-sig", errors="replace")
         except OSError:
             continue
-        if _is_binary(data[:8192]):
+        except documents.DocumentError:
+            unread += 1
             continue
         hit = False
-        for n, line in enumerate(data.decode("utf-8-sig", errors="replace").splitlines(), 1):
+        for n, line in enumerate(content.splitlines(), 1):
             if pattern.search(line):
                 if len(matches) >= MAX_MATCHES:
                     more = True
@@ -485,6 +546,11 @@ def search_text(
         notes.append(f"Stopped after looking at {MAX_WALK} files.")
     if skipped_big:
         notes.append(f"{skipped_big} files over {_size(MAX_SEARCH_BYTES)} weren't searched.")
+    if unread:
+        notes.append(
+            f"{_count(unread, 'document')} couldn't be searched: scans, damaged or protected "
+            "files, or no time left. Narrow the search with glob or path, or use read_file."
+        )
     if pattern is None:
         head = f"{len(found_files)} file{'s' if len(found_files) != 1 else ''} match {glob!r}"
         if more:
@@ -627,12 +693,22 @@ def _check_whole(*texts: str) -> None:
         )
 
 
+def _check_kind(path: Path) -> None:
+    suffix = path.suffix.lower()
+    if suffix in documents.KINDS or suffix in documents.OLD_KINDS:
+        raise FileToolError(
+            f"This tool only makes text files, and a {suffix} file isn't text. Use run_python "
+            "or a command with a library for that format, or tell the user it isn't possible."
+        )
+
+
 def _write_args(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path, str]:
     folder = Folder.of(ctx)
     path = folder.resolve(args.get("path"))
     content = args.get("content")
     if not isinstance(content, str):
         raise FileToolError("Give the file's whole text as content.")
+    _check_kind(path)
     _check_whole(content)
     return folder, path, content
 
@@ -755,6 +831,7 @@ def _edit_args(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path, st
     old, new = args.get("old_text"), args.get("new_text")
     if not isinstance(old, str) or not isinstance(new, str):
         raise FileToolError("Give old_text (the exact text to replace) and new_text.")
+    _check_kind(path)
     _check_whole(old, new)
     return folder, path, old, new, bool(args.get("replace_all"))
 
@@ -819,9 +896,12 @@ READ_FILE = _tool(
     name="read_file",
     title="Read file",
     description=(
-        f"Read a text file in the chat's folder. Lines come numbered (number, tab, text); the "
+        "Read a file in the chat's folder: text, PDF, Word (.docx), Excel (.xlsx) or PowerPoint "
+        "(.pptx). Of documents you get the text, with tables as rows, all sheets, comments and "
+        f"speaker notes. Lines come numbered (number, tab, text); the "
         f"numbers aren't part of the file. Up to {READ_LINES} lines at a time: use offset to "
-        "read on. Images are shown to you if you can see them."
+        "read on. Images are shown to you if you can see them, and so are a PDF's pages if you "
+        "give pages: for scans, charts, forms and layout."
     ),
     parameters={
         "type": "object",
@@ -829,6 +909,11 @@ READ_FILE = _tool(
             "path": _PATH,
             "offset": {"type": "integer", "description": "First line to read, from 1"},
             "limit": {"type": "integer", "description": f"Lines to read, at most {READ_LINES}"},
+            "pages": {
+                "type": "string",
+                "description": "PDF pages to see as pictures instead of text, e.g. 3 or 2-4, "
+                f"at most {documents.MAX_PAGES}",
+            },
         },
         "required": ["path"],
     },
@@ -841,6 +926,7 @@ READ_FILE = _tool(
         "lines": "limit",
         "count": "limit",
         "max_lines": "limit",
+        "page": "pages",
     },
 )
 
@@ -852,7 +938,8 @@ SEARCH_FILES = _tool(
         "both. Returns path:line: text for each matching line. The query is a regular "
         "expression, and also finds the text as it is written. Case is ignored unless "
         "case_sensitive is true. Globs work like .gitignore: *.py matches in every folder, "
-        "src/**/*.ts only under src."
+        "src/**/*.ts only under src. The text of PDF, Word, Excel and PowerPoint files is searched "
+        "too; its line numbers are read_file's."
     ),
     parameters={
         "type": "object",

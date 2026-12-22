@@ -1,13 +1,15 @@
 /** Files picked, dropped or pasted into the composer, made ready to upload. */
 
-import { ApiError, pdfText } from "./api";
+import { ApiError, documentText } from "./api";
 
 export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 /** Images larger than this on their longest side are scaled down before upload. */
 export const MAX_IMAGE_SIDE = 2048;
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 export const MAX_TEXT_BYTES = 2 * 1024 * 1024;
-export const MAX_PDF_BYTES = 20 * 1024 * 1024;
+export const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024;
+/** Read by the backend (documents.py), which says why when it can't, as for the old formats. */
+const DOCUMENT = /\.(pdf|docx?|docm|xlsx?|xlsm|pptx?|pptm)$/i;
 export const MAX_FILES = 10;
 /** The model gets this much of a text file (TEXT_FILE_LIMIT in the backend's generation.py). */
 export const TEXT_FILE_LIMIT = 200_000;
@@ -103,12 +105,16 @@ export async function prepareFile(file: File): Promise<PendingFile> {
       isImage: true,
     };
   }
-  if (file.type === "application/pdf" || /\.pdf$/i.test(name)) {
-    if (file.size > MAX_PDF_BYTES) throw new FileError(`${name}: PDFs can be up to 20 MB`);
-    // The text is what gets attached, under the PDF's name.
+  const isPdf = file.type === "application/pdf";
+  if (isPdf || DOCUMENT.test(name)) {
+    if (file.size > MAX_DOCUMENT_BYTES) {
+      throw new FileError(`${name}: documents can be up to 20 MB`);
+    }
+    // The text is what gets attached, under the document's name.
     let text: string;
     try {
-      ({ text } = await pdfText(toBase64(new Uint8Array(await file.arrayBuffer()))));
+      const data = toBase64(new Uint8Array(await file.arrayBuffer()));
+      ({ text } = await documentText(DOCUMENT.test(name) ? name : `${name}.pdf`, data));
     } catch (e) {
       throw e instanceof ApiError ? new FileError(`${name}: ${e.message}`) : e;
     }
@@ -117,7 +123,7 @@ export async function prepareFile(file: File): Promise<PendingFile> {
   if (file.size > MAX_TEXT_BYTES) throw new FileError(`${name}: text files can be up to 2 MB`);
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (!looksLikeText(bytes)) {
-    throw new FileError(`${name}: only images, PDFs and text files can be attached`);
+    throw new FileError(`${name}: only images, PDF, Word, Excel, PowerPoint and text files can be attached`);
   }
   return textFile(key, name, bytes, new TextDecoder().decode(bytes).length);
 }

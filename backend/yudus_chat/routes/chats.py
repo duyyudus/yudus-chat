@@ -16,6 +16,7 @@ from .. import checkpoints, endpoint_store, model_store, settings_store, side, s
 from ..agent_loop import cancel_calls
 from ..chat_files import TOOL_IMAGES, image_type
 from ..chat_store import Attachment, Chat, Chats, Message, SideOf, new_id, now
+from ..documents import MAX_DOCUMENT_BYTES, DocumentError, extract
 from ..generation import (
     THINK_MODES,
     Generation,
@@ -27,7 +28,6 @@ from ..generation import (
     run_reply,
 )
 from ..llm.client import UpstreamError
-from ..pdf import MAX_PDF_BYTES, extract_pdf
 from ..tools import question
 from ..tools import skill as skill_tool
 from ..tools.files import _file_locks, _lock_key
@@ -127,7 +127,8 @@ class AttachmentIn(BaseModel):
     data: str
 
 
-class PdfIn(BaseModel):
+class DocumentIn(BaseModel):
+    name: str
     # The file, base64-encoded.
     data: str
 
@@ -367,16 +368,17 @@ def _decode(data: str) -> bytes:
         raise HTTPException(422, "data must be base64") from None
 
 
-@router.post("/pdf-text")
-async def pdf_text(body: PdfIn) -> dict[str, str]:
-    """A PDF's text. The composer asks for it when a PDF is attached, then uploads the text as
-    the attachment, so problems and the text's length show before the message is sent."""
+@router.post("/document-text")
+async def document_text(body: DocumentIn) -> dict[str, str]:
+    """The text of a PDF, Word, Excel or PowerPoint file. The composer asks for it when one is
+    attached, then uploads the text as the attachment, so problems and the text's length show
+    before the message is sent."""
     data = _decode(body.data)
-    if len(data) > MAX_PDF_BYTES:
-        raise HTTPException(413, "PDFs can be up to 20 MB")
+    if len(data) > MAX_DOCUMENT_BYTES:
+        raise HTTPException(413, "Documents can be up to 20 MB")
     try:
-        _, text = await asyncio.to_thread(extract_pdf, data)
-    except RuntimeError as exc:
+        text = await asyncio.to_thread(extract, body.name, data)
+    except DocumentError as exc:
         raise HTTPException(422, str(exc)) from None
     # Always fits a text attachment, and is still more than the model is sent (TEXT_FILE_LIMIT).
     return {"text": text[: MAX_TEXT_BYTES // 4]}

@@ -4,6 +4,18 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-22: PDF, Word, Excel and PowerPoint files
+
+A comparison of tools with OpenWork (its source, 0.18.82; not run) showed the app level with it on text and code, and behind on documents: `read_file` refused them. It now reads the four kinds, `search_files` finds text in them, and the message box takes them as attachments. PDF pages can be looked at as pictures.
+
+Tried with Muse-Glimmer on a folder with a lease, a scanned letter, a chart, a workbook and slides: five questions, all answered right, among them what the scan says, the tallest bar of a chart that is only a picture, and a total that leaves out a month. The packaged program was built and answered three of them as well.
+
+**Surprises**
+- Muse asked for pages 1-4 of a PDF with one page, and got an error; it gets the pages there are now.
+- It opened the lease as a zip to see which text a comment was about, so comments now quote it.
+
+Not tested: real documents made by Office, Google Docs or LibreOffice (the samples came from Python libraries), a model that can't see images, macOS and Linux.
+
 ## 2026-12-22: Old edits make room too
 
 When the context fills up, the texts of old `write_file` and `edit_file` calls are now replaced by a note, together with the old tool results. Before, they stayed, and the reply below that failed was stuck because of them. Its three refused requests, of 40,000 tokens each, come to about 29,000 now.

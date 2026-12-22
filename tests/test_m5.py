@@ -368,14 +368,16 @@ def upload(client: TestClient, chat_id: str, name: str, data: bytes, mime: str =
     return r.json()
 
 
-def test_pdf_text(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    r = client.post("/api/pdf-text", json={"data": b64(make_pdf("Hello", "World"))})
+def test_document_text(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    r = client.post(
+        "/api/document-text", json={"name": "a.pdf", "data": b64(make_pdf("Hello", "World"))}
+    )
     assert r.json() == {"text": "[PDF page 1 of 2]\nHello\n\n[PDF page 2 of 2]\nWorld"}
-    r = client.post("/api/pdf-text", json={"data": b64(make_pdf(""))})
+    r = client.post("/api/document-text", json={"name": "a.pdf", "data": b64(make_pdf(""))})
     assert r.status_code == 422 and "probably a scan" in r.json()["detail"]
-    assert client.post("/api/pdf-text", json={"data": "?"}).status_code == 422
-    monkeypatch.setattr(chats, "MAX_PDF_BYTES", 10)
-    r = client.post("/api/pdf-text", json={"data": b64(make_pdf("Hello"))})
+    assert client.post("/api/document-text", json={"name": "a.pdf", "data": "?"}).status_code == 422
+    monkeypatch.setattr(chats, "MAX_DOCUMENT_BYTES", 10)
+    r = client.post("/api/document-text", json={"name": "a.pdf", "data": b64(make_pdf("Hello"))})
     assert r.status_code == 413
 
 

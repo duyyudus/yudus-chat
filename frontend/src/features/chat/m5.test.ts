@@ -133,7 +133,7 @@ describe("attachments", () => {
   });
 
   it("attaches a PDF as its text, and says why when it can't", async () => {
-    mockFetch({ "POST /api/pdf-text": () => Response.json({ text: "Grüße, PDF" }) });
+    mockFetch({ "POST /api/document-text": () => Response.json({ text: "Grüße, PDF" }) });
     const pdf = new File(["%PDF-1.7"], "paper.pdf", { type: "application/pdf" });
     const f = await prepareFile(pdf);
     expect(f).toMatchObject({ name: "paper.pdf", mime: "text/plain", chars: 10, size: 12 });
@@ -142,9 +142,12 @@ describe("attachments", () => {
     expect(fileTokens({ ...f, chars: 1_000_000 })).toBe(50_000); // what is sent, not all of it
 
     mockFetch({
-      "POST /api/pdf-text": () => Response.json({ detail: "It's a scan" }, { status: 422 }),
+      "POST /api/document-text": () => Response.json({ detail: "It's a scan" }, { status: 422 }),
     });
     await expect(prepareFile(pdf)).rejects.toThrow("paper.pdf: It's a scan");
+    const sheet = new File(["PK"], "sales.xlsx");
+    mockFetch({ "POST /api/document-text": () => Response.json({ text: "| 1 |" }) });
+    expect(await prepareFile(sheet)).toMatchObject({ name: "sales.xlsx", mime: "text/plain" });
   });
 
   it("edits keep the message's files", async () => {

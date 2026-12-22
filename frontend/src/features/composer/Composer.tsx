@@ -278,7 +278,7 @@ export function Composer({
   const [text, setText] = useState(initialText ?? "");
   const [files, setFiles] = useState<PendingFile[]>([]);
   const [fileErr, setFileErr] = useState<string | null>(null);
-  /** Files still being read: a PDF takes a moment. */
+  /** Files still being read: a document takes a moment. */
   const [reading, setReading] = useState(0);
   const [dragging, setDragging] = useState(false);
   // The list of skills, while the text is `/` and the start of a name. Esc closes it until the
@@ -517,8 +517,8 @@ export function Composer({
           aria-label="Attach files"
           data-tip={
             vision === false
-              ? "Attach PDFs or text files (this model doesn't take images)"
-              : "Attach images, PDFs or text files (or drop / paste them)"
+              ? "Attach PDF, Office or text files (this model doesn't take images)"
+              : "Attach images, PDF, Office or text files (or drop / paste them)"
           }
           onClick={() => pickRef.current?.click()}
           className="flex size-[34px] items-center justify-center rounded-[10px] border border-border text-text-muted hover:bg-surface-2 hover:text-text"
