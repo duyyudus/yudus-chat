@@ -13,6 +13,7 @@ import {
   RefreshIcon,
   XIcon,
 } from "@/components/icons";
+import { formatBytes } from "@/lib/files";
 import { iconButton, Note, PaneShell } from "./PaneShell";
 import { modifiersOf, SENT_KEYS, toAddress } from "./browserInput";
 import { usePreview } from "./store";
@@ -30,6 +31,16 @@ interface PageState {
   loading: boolean;
   dialog: { kind: string; message: string; default?: string } | null;
   tabs: BrowserTab[];
+  /** Files the page offered, not in the chat's folder yet. */
+  files?: Offered[];
+}
+
+interface Offered {
+  id: string;
+  name: string;
+  size: number;
+  total: number;
+  ready: boolean;
 }
 
 /** A select's options: its own menu isn't part of the page's picture, so the pane draws one. */
@@ -51,6 +62,7 @@ export function BrowserPane({ chatId }: { chatId: string }) {
   const [page, setPage] = useState<PageState | null>(null);
   const [choices, setChoices] = useState<Choices | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
   const socket = useRef<WebSocket | null>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -98,7 +110,10 @@ export function BrowserPane({ chatId }: { chatId: string }) {
         if ((m as unknown as PageState).loading) setError(null);
       } else if (m.type === "list") setChoices(m as unknown as Choices);
       else if (m.type === "error") setError(String(m.message));
-      else if (m.type === "copied") {
+      else if (m.type === "saved") {
+        setError(null);
+        setSaved(String(m.path));
+      } else if (m.type === "copied") {
         const text = String(m.text);
         if (text) {
           void navigator.clipboard?.writeText(text).catch(() => {});
@@ -309,6 +324,57 @@ export function BrowserPane({ chatId }: { chatId: string }) {
           <p role="alert" className="shrink-0 bg-surface px-4 py-2 text-[12.5px] text-text-soft">
             {error}
           </p>
+        )}
+        {(page?.files ?? []).map((f) => (
+          <div
+            key={f.id}
+            className="flex shrink-0 items-center gap-2 bg-surface px-4 py-1.5 text-[12.5px] text-text-soft"
+          >
+            <span className="min-w-0 truncate" title={f.name}>
+              {f.name}
+            </span>
+            <span className="shrink-0 text-text-muted">
+              {f.ready
+                ? formatBytes(f.size)
+                : f.total > 0
+                  ? `${Math.floor((f.size / f.total) * 100)}%`
+                  : "Downloading…"}
+            </span>
+            <button
+              type="button"
+              disabled={!f.ready}
+              title="Save it in the chat's folder"
+              onClick={() => send({ type: "save_file", id: f.id })}
+              className="ml-auto shrink-0 rounded-md px-2 py-1 text-accent hover:bg-surface-2 disabled:opacity-50"
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              aria-label={`Don't save ${f.name}`}
+              title="Don't save"
+              onClick={() => send({ type: "drop_file", id: f.id })}
+              className={iconButton}
+            >
+              <XIcon size={12} />
+            </button>
+          </div>
+        ))}
+        {saved && (
+          <div
+            role="status"
+            className="flex shrink-0 items-center gap-2 bg-surface px-4 py-1.5 text-[12.5px] text-text-soft"
+          >
+            <span className="min-w-0 truncate">Saved {saved} in the chat&apos;s folder</span>
+            <button
+              type="button"
+              aria-label="Close this note"
+              onClick={() => setSaved(null)}
+              className={`${iconButton} ml-auto`}
+            >
+              <XIcon size={12} />
+            </button>
+          </div>
         )}
         <div
           ref={box}

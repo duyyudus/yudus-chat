@@ -92,14 +92,20 @@ class Folder:
     def of(cls, ctx: ToolContext) -> Folder:
         if ctx.work_dir is None:
             raise FileToolError("This chat has no folder to work in.")
-        root = Path(os.path.realpath(ctx.work_dir))
+        return cls.at(ctx.work_dir, ctx.data_dir, ctx.files_seen)
+
+    @classmethod
+    def at(
+        cls, work_dir: Path | str, data_dir: Path | None, seen: dict[str, str] | None = None
+    ) -> Folder:
+        root = Path(os.path.realpath(work_dir))
         if not root.is_dir():
             raise FileToolError(
-                f"The chat's folder {ctx.work_dir} isn't there anymore. Tell the user: they can "
+                f"The chat's folder {work_dir} isn't there anymore. Tell the user: they can "
                 "pick it again in the chat's settings."
             )
-        data = Path(os.path.realpath(ctx.data_dir)) if ctx.data_dir else None
-        return cls(root, data, ctx.files_seen)
+        data = Path(os.path.realpath(data_dir)) if data_dir else None
+        return cls(root, data, {} if seen is None else seen)
 
     def resolve(self, raw: Any) -> Path:
         """A path the model gave (relative to the folder, or absolute) as a real path in it."""

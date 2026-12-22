@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
+import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -14,7 +16,9 @@ import pytest
 import pytest_asyncio
 
 from yudus_chat.browser import Browsers, find_browser
-from yudus_chat.browser.session import BrowserError, Viewer, key_events
+from yudus_chat.browser.session import BrowserError, Viewer, file_name, key_events
+from yudus_chat.checkpoints import Checkpoint, plan_undo, undo_file
+from yudus_chat.routes.browser import _file
 from yudus_chat.tools import browser as tool
 from yudus_chat.tools.registry import CallRunner, ToolContext
 
@@ -80,13 +84,27 @@ async def _serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
         page = "<title>Long</title>" + "".join(
             f"<p>Line {i} {'word ' * 20}</p>" for i in range(400)
         )
+    elif path == "/files":
+        page = (
+            "<title>Files</title><a href=/file>Data</a> <a href=/guide.pdf>Guide</a> "
+            "<a href=/prices>Prices</a> <a href=/setup.exe download>Setup</a>"
+            "<button onclick=\"const a=document.createElement('a');a.download='made.csv';"
+            "a.href=window.URL.createObjectURL(new Blob(['a,b']));a.click()\">Export</button>"
+            "<a href=/file target=_blank>Other tab</a>"
+        )
+    elif path.startswith("/guide"):
+        page, extra = "%PDF-1.4 guide", "Content-Type: application/pdf\r\n"
+    elif path == "/setup.exe":
+        page, extra = "MZ", "Content-Type: application/octet-stream\r\n"
     elif path.startswith("/file"):
         page, extra = "data", "Content-Disposition: attachment; filename=data.csv\r\n"
     else:
         page = pages.get(path, f"<title>Prices</title><h2>Prices</h2>At {path}")
     data = page.encode()
     writer.write(
-        f"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n{extra}"
+        "HTTP/1.1 200 OK\r\n"
+        f"{'' if 'Content-Type' in extra else 'Content-Type: text/html; charset=utf-8'}"
+        f"{'' if 'Content-Type' in extra else chr(13) + chr(10)}{extra}"
         f"Content-Length: {len(data)}\r\nConnection: close\r\n\r\n".encode()
         + data
     )
@@ -207,7 +225,7 @@ async def test_waiting_covering_searching_and_files(ctx: ToolContext, site: str)
     assert picture.model_images[0].startswith("data:image/jpeg;base64,/9j/")
 
     res = await tool.browser_open({"url": site + "/file"}, ctx)
-    assert "offered the file 'data.csv'" in res.text and "/file" in res.text
+    assert "offered the file 'data.csv'" in res.text
 
 
 async def test_the_pane_sees_and_uses_the_same_page(ctx: ToolContext, site: str) -> None:
@@ -401,3 +419,123 @@ async def test_closing_does_not_wait_for_open_connections(
     writer.close()
     never.set()
     server.close()
+
+
+@pytest.fixture
+def saving(ctx: ToolContext, tmp_path: Path) -> Path:
+    work = tmp_path / "work"
+    work.mkdir()
+    ctx.work_dir = work
+    assert ctx.browser is not None
+    ctx.browser.has_folder = True
+    return work
+
+
+async def test_saving_files(ctx: ToolContext, site: str, saving: Path, tmp_path: Path) -> None:
+    ctx.checkpoint = Checkpoint(tmp_path / "chat", "r1", saving)
+    text = (await tool.browser_open({"url": site + "/files"}, ctx)).text
+    assert ctx.browser is not None
+
+    # A link to a file, named by the site; then again, beside the first.
+    args = {"ref": ref(text, "Data")}
+    shown = await tool.preview_save(args, ctx)
+    assert "Data" in shown["what"] and shown["source"] == site + "/file" and not shown["into"]
+    res = await tool.browser_save(args, ctx)
+    assert res.ok and res.meta["path"] == "data.csv" and "untrusted" in res.text
+    assert (saving / "data.csv").read_text() == "data"
+    if sys.platform == "win32":
+        assert "ZoneId=3" in (saving / "data.csv:Zone.Identifier").read_text()
+    assert (await tool.browser_save(args, ctx)).meta["path"] == "data (1).csv"
+    with pytest.raises(BrowserError, match="there already"):
+        await tool.browser_save({**args, "path": "data.csv"}, ctx)
+
+    # A PDF, which the browser would show; a folder that isn't there yet; an ending added.
+    res = await tool.browser_save({"ref": ref(text, "Guide"), "path": "papers/"}, ctx)
+    assert (saving / "papers/guide.pdf").read_bytes().startswith(b"%PDF")
+    res = await tool.browser_save({"url": site + "/guide.pdf", "path": "papers/mine"}, ctx)
+    assert res.meta["path"] == "papers/mine.pdf"
+
+    # Made by the page's own script, so only a click gives it.
+    res = await tool.browser_save({"ref": ref(text, "Export")}, ctx)
+    assert res.ok and res.meta["path"] == "made.csv", res.text
+    assert (saving / "made.csv").read_text() == "a,b"
+
+    # Offered after a click of the model's, also from another tab.
+    res = await act(ctx, {"ref": ref(text, "Other tab"), "action": "click"}, {"action": "wait"})
+    assert "offers the file 'data.csv'" in res.text and "browser_save" in res.text
+    assert not (saving / "data (2).csv").exists()
+    assert (await tool.browser_save({}, ctx)).meta["path"] == "data (2).csv"
+    assert not ctx.browser.downloads and not list(ctx.browser.browsers.held.iterdir())
+
+    with pytest.raises(BrowserError, match="a web page, not a file"):
+        await tool.browser_save({"url": site + "/prices"}, ctx)
+    text = (await tool.browser_read({}, ctx)).text
+    with pytest.raises(BrowserError, match="program"):
+        await tool.browser_save({"ref": ref(text, "Setup")}, ctx)
+    with pytest.raises(BrowserError, match="outside"):
+        await tool.browser_save({"url": site + "/file", "path": "../x.csv"}, ctx)
+    res = await tool.browser_save({"ref": ref(text, "Prices")}, ctx)
+    assert not res.ok and "no file came" in res.text and "At /prices" in res.text
+
+    plan = plan_undo(tmp_path / "chat", "r1")
+    assert plan is not None and len(plan.files) == 6
+    for f in plan.files:
+        undo_file(f)
+    assert os.listdir(saving) == []
+
+
+def test_names_of_saved_files() -> None:
+    names = {
+        "../../.env": "env",
+        "a/b\\c.csv": "c.csv",
+        "Q3: figures?.xlsx": "Q3_ figures_.xlsx",
+        "AGENTS.md": "saved AGENTS.md",
+        "con.txt": "saved con.txt",
+        "invoice\u202efdp.exe": "invoice_fdp.exe",
+        "  ": "file",
+        "Báo cáo.pdf": "Báo cáo.pdf",
+    }
+    for given, name in names.items():
+        assert tool.safe_name(given) == name
+    assert len(tool.safe_name("x" * 400 + ".csv")) == 154
+    header = "attachment; filename=\"x.pdf\"; filename*=UTF-8''B%C3%A1o%20c%C3%A1o.pdf"
+    assert file_name(header, "http://a/b", "") == "Báo cáo.pdf"
+    assert file_name("", "http://a/b%20c?x=1", "text/csv") == "b c.csv"
+
+
+async def test_a_chat_without_a_folder_keeps_no_files(ctx: ToolContext, site: str) -> None:
+    text = (await tool.browser_open({"url": site + "/files"}, ctx)).text
+    res = await act(ctx, {"ref": ref(text, "Data"), "action": "click"}, {"action": "wait"})
+    assert "wasn't saved: this chat has no folder" in res.text
+    assert ctx.browser is not None and not ctx.browser.downloads
+
+
+async def test_the_user_saves_a_file_from_the_pane(
+    ctx: ToolContext, site: str, saving: Path
+) -> None:
+    text = (await tool.browser_open({"url": site + "/files"}, ctx)).text
+    chat = ctx.browser
+    assert chat is not None and chat.tab is not None
+
+    async def send(message: Any) -> None:
+        pass
+
+    viewer = Viewer(chat, send)
+    for save in (True, False):
+        await chat.click(chat.tab, **await _middle(chat, ref(text, "Data")))
+        for _ in range(100):
+            if chat.downloads and chat.downloads[0].ready:
+                break
+            await asyncio.sleep(0.05)
+        offered = chat.state()["files"][0]
+        assert offered["name"] == "data.csv" and offered["size"] == 4 and offered["ready"]
+        kind = "save_file" if save else "drop_file"
+        await _file(viewer, {"type": kind, "id": offered["id"]}, str(saving), None)
+        assert not chat.state()["files"]
+    assert os.listdir(saving) == ["data.csv"]
+    assert "The user saved data.csv" in (await tool.browser_read({}, ctx)).text
+
+
+async def _middle(chat: Any, number: int) -> dict[str, float]:
+    place = await chat.locate(chat.tab, number)
+    return {"x": place["x"], "y": place["y"]}

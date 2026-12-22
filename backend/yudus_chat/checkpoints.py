@@ -114,13 +114,15 @@ class Checkpoint:
             files[key] = entry
             _write_json(self.dir / MANIFEST, data)
 
-    def after(self, path: Path, data: bytes) -> None:
-        """Record what the reply wrote to `path`."""
+    def after(self, path: Path, data: bytes | None = None) -> None:
+        """Record what the reply wrote to `path` (looked up if not given)."""
         with self._lock:
             manifest = self._load()
             entry = manifest["files"].get(_key(path))
             if entry is not None:
-                entry["after"] = hashlib.sha256(data).hexdigest()
+                entry["after"] = (
+                    file_hash(path) if data is None else hashlib.sha256(data).hexdigest()
+                )
                 _write_json(self.dir / MANIFEST, manifest)
 
     def _rel(self, path: Path) -> str:
@@ -207,6 +209,11 @@ def plan_undo(chat_folder: Path, reply_id: str) -> UndoPlan | None:
                 changed_since=now != last["after"],
             )
         )
+    # A new folder is noted with the first file made in it, but the last one undone empties it.
+    made = {d for f in plan.files for d in f.made_dirs}
+    for f in plan.files:
+        if not f.existed:
+            f.made_dirs = [d for d in f.path.parents if d in made]
     return plan
 
 

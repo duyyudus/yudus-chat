@@ -6,7 +6,8 @@ touched. A temporary chat gets a private context that leaves nothing behind.
 
 Everything the browser loads goes through `GuardedProxy` (tools/fetch_page.py), which only
 reaches public addresses, so neither the model nor a page can get at this computer's or the
-network's own services. It never saves downloads.
+network's own services. A file a page offers
+waits in the browser's own folder until the model or the user has it saved (tools/browser.py).
 
 The user sees the same tab in the pane (`Viewer`) and can use it at any time.
 """
@@ -18,6 +19,7 @@ import base64
 import contextlib
 import json
 import logging
+import mimetypes
 import os
 import re
 import shutil
@@ -25,10 +27,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote, urlsplit
 
 from .cdp import Cdp, CdpError
 
@@ -43,7 +47,10 @@ PAGE_SCRIPT = (Path(__file__).parent / "page.js").read_text("utf-8")
 SIZE = (1280, 900)  # of a page while no pane shows it
 MIN_WIDTH = 1000  # a narrow pane shows a page this wide, made smaller, not its phone layout
 MAX_TABS = 12
+MAX_FILE = 500 * 1024 * 1024
+MAX_HELD = 10  # files offered and not saved, in a chat
 MAX_FRAMES, MAX_DEPTH = 15, 3  # of other sites' frames read in a page
+FETCH_SECONDS = 120.0  # until a file starts to come
 FRAME_SECONDS = 4.0  # for reading one
 LOAD_SECONDS = 20.0  # a page still loading after this is used as it is
 IDLE_SECONDS = 20 * 60.0  # unused and not shown for this long: the browser is stopped
@@ -100,6 +107,25 @@ def find_browser() -> str | None:
 
 
 @dataclass(eq=False)
+class Download:
+    """A file a page offered, or one asked for by its address. Not in the chat's folder yet."""
+
+    id: str
+    name: str
+    url: str
+    path: Path
+    size: int = 0
+    total: int = 0
+    told: bool = False  # the model knows of it
+    problem: str = ""
+    done: asyncio.Event = field(default_factory=asyncio.Event)
+
+    @property
+    def ready(self) -> bool:
+        return self.done.is_set() and not self.problem
+
+
+@dataclass(eq=False)
 class Frame:
     """A frame from another site in a page. The page's script can't look into it, so it has the
     script in a world of its own, maybe in another process (`session`)."""
@@ -122,11 +148,38 @@ class Tab:
     world: int | None = None  # the page script's execution context
     frames: list[Frame] = field(default_factory=list)  # as last read
     processes: dict[str, str] = field(default_factory=dict)  # frame → its own session, if any
+    inner: set[str] = field(default_factory=set)  # the frames in it, as they come
     # What each frame's numbers are: (first, one past the last, frame). The rest are the page's.
     owners: list[tuple[int, int, Frame]] = field(default_factory=list)
     next_ref: int = 1
     dialog: dict[str, Any] | None = None
     asked: asyncio.Event = field(default_factory=asyncio.Event)  # set while `dialog` is open
+
+    def has(self, frame: str) -> bool:
+        """Whether a frame is this tab's, or in it."""
+        return (
+            frame == self.frame
+            or frame in self.processes
+            or frame in self.inner
+            or any(f.frame == frame for f in self.frames)
+        )
+
+
+def file_name(disposition: str, url: str, kind: str) -> str:
+    """What a file is called: as the site says, else by its address, with an ending."""
+    name = ""
+    if found := re.search(r"filename\*\s*=\s*([\w-]*)'[^']*'([^;]+)", disposition, re.IGNORECASE):
+        with contextlib.suppress(LookupError):
+            name = unquote(found[2].strip().strip('"'), encoding=found[1] or "utf-8")
+    if not name and (found := re.search(r'filename\s*=\s*("[^"]*"|[^;]+)', disposition, re.I)):
+        name = found[1].strip().strip('"')
+        with contextlib.suppress(UnicodeError):  # sent as UTF-8, read as Latin-1
+            name = name.encode("latin-1").decode("utf-8")
+    if not name:
+        name = unquote(urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1]) or "file"
+    if not Path(name).suffix and kind and kind != "application/octet-stream":
+        name += mimetypes.guess_extension(kind) or ""
+    return name
 
 
 class Browsers:
@@ -139,6 +192,7 @@ class Browsers:
         self.cdp: Cdp | None = None
         self.agent = ""
         self.sessions: dict[str, ChatBrowser] = {}
+        self._popups: dict[str, ChatBrowser] = {}  # tabs that pages opened
         self._process: subprocess.Popen[bytes] | None = None
         self._proxy: GuardedProxy | None = None
         self._lock = asyncio.Lock()
@@ -153,6 +207,11 @@ class Browsers:
         if self._scratch is None:
             self._scratch = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         return Path(self._scratch.name)
+
+    @property
+    def held(self) -> Path:
+        """Where files wait that a page offered."""
+        return self.profile / "offered-files"
 
     def of(self, chat_id: str, private: bool = False) -> ChatBrowser:
         if chat_id not in self.chats:
@@ -170,6 +229,8 @@ class Browsers:
             profile = self.profile
             await asyncio.to_thread(profile.mkdir, parents=True, exist_ok=True)
             await self._close_leftover(profile)
+            await asyncio.to_thread(shutil.rmtree, self.held, ignore_errors=True)
+            await asyncio.to_thread(self.held.mkdir, exist_ok=True)
             flags = [*FLAGS, f"--user-data-dir={profile}"]
             if self.guard:
                 from ..tools.fetch_page import GuardedProxy  # it imports the tools, which use this
@@ -191,18 +252,22 @@ class Browsers:
                 # The name the same browser gives itself with a window.
                 self.agent = version["userAgent"].replace("HeadlessChrome", "Chrome")
                 await self.cdp.send("Target.setDiscoverTargets", discover=True)
-                await self._no_downloads()
+                await self._hold_downloads()
             except (OSError, CdpError, TimeoutError) as exc:
                 await self._stop()
                 raise BrowserError(f"The browser didn't start: {exc}") from exc
             self._idle = asyncio.create_task(self._watch_idle())
             return self.cdp
 
-    async def _no_downloads(self, context: str | None = None) -> None:
+    async def _hold_downloads(self, context: str | None = None) -> None:
         assert self.cdp is not None
         extra = {"browserContextId": context} if context else {}
         await self.cdp.send(
-            "Browser.setDownloadBehavior", behavior="deny", eventsEnabled=True, **extra
+            "Browser.setDownloadBehavior",
+            behavior="allowAndName",
+            downloadPath=str(self.held),
+            eventsEnabled=True,
+            **extra,
         )
 
     async def _address(self, profile: Path, seconds: float) -> str:
@@ -239,21 +304,29 @@ class Browsers:
                 if info.get("type") == "page" and opener and not info.get("attached"):
                     for chat in self.chats.values():
                         if any(t.target == opener for t in chat.tabs):
+                            self._popups[info["targetId"]] = chat
                             self.later(chat.adopt(info["targetId"]))
             elif method in ("Target.targetDestroyed", "Target.targetCrashed"):
                 for chat in self.chats.values():
                     chat.lost(params["targetId"])
             elif method == "Browser.downloadWillBegin":
+                frame, guid = params.get("frameId", ""), params["guid"]
+                owner = self._popups.get(frame) or next(
+                    (c for c in self.chats.values() if any(t.has(frame) for t in c.tabs)), None
+                )
+                if owner is None or not owner.offered(params):
+                    self.later(self.cancel(guid))
+            elif method == "Browser.downloadProgress":
                 for chat in self.chats.values():
-                    if any(t.frame == params.get("frameId") for t in chat.tabs):
-                        chat.notes.append(
-                            f"The page offered the file {params.get('suggestedFilename')!r} from "
-                            f"{params.get('url')}. This browser doesn't save files."
-                        )
+                    chat.progress(params)
             return
         chat = self.sessions.get(session)
         if chat is not None:
             chat.event(method, params, session)
+
+    async def cancel(self, guid: str) -> None:
+        if self.cdp is not None:
+            await self.cdp.send("Browser.cancelDownload", guid=guid)
 
     def later(self, work: Any) -> None:
         async def quietly() -> None:
@@ -299,6 +372,7 @@ class Browsers:
         for chat in self.chats.values():
             chat.stopped()
         self.sessions.clear()
+        self._popups.clear()
         cdp, process, proxy = self.cdp, self._process, self._proxy
         self.cdp = self._process = self._proxy = None
         if cdp is not None:
@@ -332,6 +406,8 @@ class ChatBrowser:
         self.tabs: list[Tab] = []
         self.tab: Tab | None = None
         self.notes: list[str] = []  # what happened since the agent last looked
+        self.downloads: list[Download] = []
+        self.has_folder = False  # to save files in
         self.last_url: str | None = None  # opened again after the browser was stopped
         self.viewer: Viewer | None = None
         self.used = time.monotonic()
@@ -368,7 +444,7 @@ class ChatBrowser:
         if self.private and self._context is None:
             made = await cdp.send("Target.createBrowserContext", disposeOnDetach=True)
             self._context = made["browserContextId"]
-            await self.browsers._no_downloads(self._context)
+            await self.browsers._hold_downloads(self._context)
         extra = {"browserContextId": self._context} if self._context else {}
         target = (await cdp.send("Target.createTarget", url="about:blank", **extra))["targetId"]
         await self.adopt(target)
@@ -454,12 +530,18 @@ class ChatBrowser:
         if self.tab is not None and self.tab.url.startswith("http"):
             self.last_url = self.tab.url
         self.tabs, self.tab, self._context, self.seen = [], None, None, None
+        for d in self.downloads:
+            d.problem = d.problem or "the browser was closed"
+            d.done.set()
+        self.downloads = []
         self.tell()
 
     async def close(self) -> None:
         cdp = self.browsers.cdp
         if cdp is None:
             return
+        for d in list(self.downloads):
+            await self.drop(d)
         for tab in list(self.tabs):
             await self.close_tab(tab)
         if self._context is not None:
@@ -491,6 +573,9 @@ class ChatBrowser:
             if self.viewer is not None:
                 self.viewer.frame(tab, params)
             return
+        if method == "Page.frameAttached":
+            tab.inner.add(params["frameId"])
+            return
         if method == "Page.frameNavigated":
             frame = params["frame"]
             if frame.get("parentId"):
@@ -498,6 +583,7 @@ class ChatBrowser:
             tab.url, tab.world, tab.frame = frame["url"], None, frame["id"]
             tab.title = ""
             tab.frames, tab.owners, tab.next_ref = [], [], 1
+            tab.inner.clear()
             self.browsers.later(self._title(tab))
         elif method == "Page.navigatedWithinDocument" and params["frameId"] == tab.frame:
             tab.url = params["url"]
@@ -542,6 +628,10 @@ class ChatBrowser:
             "title": tab.title if tab else "",
             "loading": bool(tab and tab.loading),
             "dialog": tab.dialog if tab else None,
+            "files": [
+                {"id": d.id, "name": d.name, "size": d.size, "total": d.total, "ready": d.ready}
+                for d in self.downloads
+            ],
             "tabs": [
                 {"id": t.target, "title": t.title, "url": t.url, "current": t is tab}
                 for t in self.tabs
@@ -551,6 +641,125 @@ class ChatBrowser:
     def tell(self) -> None:
         if self.viewer is not None:
             self.viewer.changed()
+
+    # --- files that pages offer ------------------------------------------------------------
+
+    def offered(self, params: dict[str, Any]) -> bool:
+        """A page starts a download. False if it isn't taken."""
+        name = str(params.get("suggestedFilename") or "file")
+        if not self.has_folder:
+            self.notes.append(
+                f"The page offered the file {name!r}, which wasn't saved: this chat has no folder. "
+                "The user can choose one with “Work in folder”."
+            )
+            return False
+        while len(self.downloads) >= MAX_HELD:
+            old = next((d for d in self.downloads if d.done.is_set()), None)
+            if old is None:
+                return False
+            self.downloads.remove(old)
+            self.browsers.later(self.drop(old))
+        guid = params["guid"]
+        self.downloads.append(
+            Download(guid, name, str(params.get("url") or ""), self.browsers.held / guid)
+        )
+        self.tell()
+        return True
+
+    def progress(self, params: dict[str, Any]) -> None:
+        d = next((d for d in self.downloads if d.id == params["guid"]), None)
+        if d is None or d.done.is_set():
+            return
+        d.size = int(params.get("receivedBytes") or 0)
+        d.total = int(params.get("totalBytes") or 0)
+        state = params.get("state")
+        if max(d.size, d.total) > MAX_FILE:
+            d.problem = f"it is bigger than {MAX_FILE // 1024 // 1024} MB"
+        elif state == "canceled":
+            d.problem = "the download broke off"
+        elif state != "completed":
+            self.tell()
+            return
+        d.done.set()
+        if d.problem:
+            self.notes.append(f"The file {d.name!r} that the page offered was lost: {d.problem}.")
+            self.browsers.later(self.drop(d))
+        self.tell()
+
+    async def drop(self, d: Download) -> None:
+        """Forget a file that waited, or was saved by now."""
+        if d in self.downloads:
+            self.downloads.remove(d)
+        self.tell()
+        if not d.done.is_set():
+            d.problem = "it was given up"
+            d.done.set()
+            with contextlib.suppress(CdpError):
+                await self.browsers.cancel(d.id)
+        with contextlib.suppress(OSError):
+            await asyncio.to_thread(d.path.unlink, missing_ok=True)
+
+    async def fetch(self, url: str) -> tuple[Download, bool]:
+        """Get the file at an address as the page would, signed in as it is: (file, whether it
+        is a web page)."""
+        tab = await self.ready()
+        cdp = self.browsers.cdp
+        assert cdp is not None
+        try:
+            answer = await cdp.send(
+                "Network.loadNetworkResource",
+                tab.session,
+                limit=FETCH_SECONDS,
+                frameId=tab.frame,
+                url=url,
+                options={"disableCache": False, "includeCredentials": True},
+            )
+        except CdpError as exc:
+            raise BrowserError(f"{url} couldn't be loaded: {exc}") from exc
+        got = answer["resource"]
+        stream, status = got.get("stream"), int(got.get("httpStatusCode") or 0)
+        try:
+            if status >= 400:
+                raise BrowserError(f"{url} couldn't be loaded: HTTP {status}")
+            if not got.get("success") or stream is None:
+                raise BrowserError(
+                    f"{url} couldn't be loaded: {explain(got.get('netErrorName') or 'no answer')}"
+                )
+            headers = {k.lower(): str(v) for k, v in (got.get("headers") or {}).items()}
+            kind = headers.get("content-type", "").split(";")[0].strip().lower()
+            handed = headers.get("content-disposition", "")
+            name = file_name(handed, url, kind)
+            number = uuid.uuid4().hex
+            d = Download(number, name, url, self.browsers.held / number)
+            file = await asyncio.to_thread(d.path.open, "wb")
+            try:
+                while True:
+                    part = await cdp.send("IO.read", tab.session, handle=stream, size=1 << 20)
+                    raw = part.get("data") or ""
+                    data = base64.b64decode(raw) if part.get("base64Encoded") else raw.encode()
+                    d.size += len(data)
+                    if d.size > MAX_FILE:
+                        raise BrowserError(
+                            f"{url} is bigger than {MAX_FILE >> 20} MB, so it isn't saved."
+                        )
+                    await asyncio.to_thread(file.write, data)
+                    if part.get("eof"):
+                        break
+            except BaseException as exc:
+                file.close()
+                d.done.set()
+                d.path.unlink(missing_ok=True)
+                if isinstance(exc, CdpError):
+                    raise BrowserError(f"{url} couldn't be loaded: {exc}") from exc
+                raise
+            file.close()
+            d.done.set()
+            page = kind in ("text/html", "application/xhtml+xml")
+            return d, page and not handed.strip().lower().startswith("attachment")
+        finally:
+            if stream is not None:
+                with contextlib.suppress(CdpError):
+                    await cdp.send("IO.close", tab.session, handle=stream)
 
     # --- using a page ---------------------------------------------------------------------
 

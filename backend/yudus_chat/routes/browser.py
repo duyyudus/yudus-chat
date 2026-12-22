@@ -2,7 +2,7 @@
 
 To the pane: the page as JPEG pictures (binary), and JSON: `state` (address, title, tabs, whether
 it loads, a question the page asks), `list` (a select's options, for the pane to draw),
-`copied`, `error`. From the pane: what the user does (browser/session.py, `Viewer.handle`).
+`copied`, `saved`, `error`. From the pane: what the user does (browser/session.py, `Viewer.handle`).
 """
 
 from __future__ import annotations
@@ -10,12 +10,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Request, Response, WebSocket, WebSocketDisconnect
 
 from ..browser.cdp import CdpError
 from ..browser.session import BrowserError, Browsers, DialogOpenError, Viewer, find_browser
+from ..tools.browser import put
+from ..tools.files import FileToolError, Folder
 
 router = APIRouter()
 
@@ -38,6 +41,27 @@ async def clear_browser(request: Request) -> Response:
     return Response(status_code=204)
 
 
+async def _file(viewer: Viewer, m: dict[str, Any], work_dir: str | None, data: Path | None) -> None:
+    """The user saves a file that the page offered, or doesn't want it."""
+    chat = viewer.chat
+    d = next((d for d in chat.downloads if d.id == m["id"]), None)
+    if d is None:
+        return
+    if m["type"] == "save_file":
+        if not d.ready or not work_dir:
+            return
+        try:
+            folder = Folder.at(work_dir, data)
+            path = await asyncio.to_thread(put, d, folder, "")
+        except (FileToolError, OSError) as exc:
+            raise BrowserError(f"{d.name} couldn't be saved: {exc}") from exc
+        rel = folder.rel(path)
+        viewer.reply({"type": "saved", "path": rel})
+        if not d.told:
+            chat.notes.append(f"The user saved {rel} from the page into the chat's folder.")
+    await chat.drop(d)
+
+
 @router.websocket("/chats/{chat_id}/browser")
 async def browser_pane(ws: WebSocket, chat_id: str) -> None:
     found = await ws.app.state.chats.find(chat_id)
@@ -46,6 +70,8 @@ async def browser_pane(ws: WebSocket, chat_id: str) -> None:
         await ws.close(4004)
         return
     chat = ws.app.state.browsers.of(chat_id, private=found[1].temporary)
+    work_dir = None if found[1].temporary else found[1].work_dir
+    chat.has_folder = bool(work_dir)
 
     async def send(message: dict[str, Any] | bytes) -> None:
         if isinstance(message, bytes):
@@ -69,7 +95,11 @@ async def browser_pane(ws: WebSocket, chat_id: str) -> None:
         while True:
             raw = await ws.receive_text()
             try:
-                await viewer.handle(raw)
+                m = json.loads(raw)
+                if m.get("type") in ("save_file", "drop_file"):
+                    await _file(viewer, m, work_dir, ws.app.state.data_dir)
+                else:
+                    await viewer.handle(raw)
             except DialogOpenError:
                 pass  # the state shows it
             except (BrowserError, CdpError) as exc:

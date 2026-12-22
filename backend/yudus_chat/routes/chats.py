@@ -506,6 +506,11 @@ async def _start_reply(
     if chat.side or not await asyncio.to_thread(find_browser):
         tools = [t for t in tools if t.group != "Browser"]
 
+    browser = None
+    if any(t.name == "browser_open" for t in tools):
+        browser = request.app.state.browsers.of(chat.id, private=chat.temporary)
+        browser.has_folder = bool(chat.work_dir) and not chat.temporary
+
     chat_files = _chats(request).files
 
     async def run(g: Generation) -> None:
@@ -526,9 +531,7 @@ async def _start_reply(
             files=files,
             folder=chat_files.folder(chat.id) if chat_files and not chat.temporary else None,
             work_dir=Path(chat.work_dir) if chat.work_dir and not chat.temporary else None,
-            browser=request.app.state.browsers.of(chat.id, private=chat.temporary)
-            if any(t.name == "browser_open" for t in tools)
-            else None,
+            browser=browser,
         )
 
     return _stream(_gens(request).start(gen, run))

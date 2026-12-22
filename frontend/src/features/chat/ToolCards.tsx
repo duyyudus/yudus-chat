@@ -3,6 +3,7 @@ import {
   CalculatorIcon,
   ChecklistIcon,
   ChevronDownIcon,
+  DownloadIcon,
   CodeIcon,
   EyeIcon,
   FolderIcon,
@@ -191,6 +192,7 @@ export function FetchPageCard({ call }: { call: ToolCall }) {
   );
 }
 
+// browser_save shows as a file card.
 const BROWSER_TOOLS = ["browser_open", "browser_read", "browser_act"];
 
 /** The browser tools: what the model did on which page, and the steps it wants to take. */
@@ -620,6 +622,7 @@ const FILE_TOOLS: Record<
   format_workbook: { label: "Formatted", verb: "format", kind: "file edit", Icon: PencilIcon },
   write_document: { label: "Wrote", verb: "write", kind: "file write", Icon: PencilIcon },
   edit_file: { label: "Edited", verb: "edit", kind: "file edit", Icon: PencilIcon },
+  browser_save: { label: "Saved", verb: "save", kind: "download", Icon: DownloadIcon },
 };
 
 /** A unified diff: added lines green, removed red, hunk headers faint. */
@@ -662,13 +665,17 @@ export function FileToolCard({ call }: { call: ToolCall }) {
       : call.status === "skipped" || call.status === "cancelled"
         ? `Didn't ${verb}`
         : label;
-  const path = arg(call, "path") || ".";
+  const saving = call.name === "browser_save";
+  const saved = saving ? ((call.meta?.path as string | undefined) ?? "") : "";
+  const path = saved || arg(call, "path") || ".";
   const query = arg(call, "query");
   const glob = arg(call, "glob");
   const target =
     call.name === "search_files"
       ? [query && `“${query}”`, glob, path !== "." && `in ${path}`].filter(Boolean).join(" ")
-      : path;
+      : saving && !saved
+        ? ((call.meta?.what as string | undefined) ?? arg(call, "url"))
+        : path;
   const preview = call.meta?.preview as string | undefined;
   const added = call.meta?.added as number | undefined;
   const removed = call.meta?.removed as number | undefined;
@@ -727,12 +734,22 @@ export function FileToolCard({ call }: { call: ToolCall }) {
     );
   } else if (preview) {
     body = <pre className={pre}>{preview}</pre>;
+  } else if (saving && (call.meta?.source || call.meta?.url)) {
+    const from = String(call.meta.source || call.meta.url);
+    body = (
+      <p className="text-[12.5px] break-all text-text-soft">
+        From {from}
+        {waiting && ` to ${(call.meta.into as string) || "the chat's folder"}`}
+      </p>
+    );
   }
   const question = ["write_file", "write_workbook", "write_document"].includes(call.name)
     ? `Write ${path}?`
     : ["edit_file", "edit_workbook", "format_workbook"].includes(call.name)
       ? `Make this change to ${path}?`
-      : undefined;
+      : saving
+        ? "Save this file in the chat's folder?"
+        : undefined;
   // A file it read or wrote can be opened in the preview pane (chats with a folder).
   const canShow =
     !!showFile &&

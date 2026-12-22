@@ -4,6 +4,19 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-22: Saving files from the browser
+
+`browser_save` downloads into the chat's folder, and the pane has a Save button for files that a page offers.
+
+Tried with Muse-Glimmer, four jobs, all right: a CSV whose page had moved, a paper's PDF and a score from it, a table made into a file by a page's own button, and a file from a list, asked for in Vietnamese. In the pane, the user saved the same table beside the first one.
+
+**Surprises**
+- A link to a PDF opens it instead of offering it, so links are loaded by their address, and only clicked if that gives a web page.
+- Some sites call a file a web page. If they also call it an attachment, it is a file.
+- Undoing two new files in a new folder left the empty folder there. It goes now.
+
+Not tested: files behind a real sign-in, very big files, saving in the desktop window, Office opening a saved file, macOS and Linux.
+
 ## 2026-12-22: A browser the model and the user share
 
 `browser_open`, `browser_read` and `browser_act`, and a pane that shows the same page and can be used too. The plan was Playwright with its own Chromium; an installed Chrome or Edge, spoken to directly, does it with no download. New direct dependency: `websockets`, which uvicorn already brought.

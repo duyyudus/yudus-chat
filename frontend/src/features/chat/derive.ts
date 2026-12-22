@@ -57,7 +57,7 @@ export function waitLabel(
   return { label: `Waiting for the model · ${time}`, hint: seconds >= WAIT_HINT_AFTER };
 }
 
-/** The tools that change files in the chat's folder (and show a diff). */
+/** The tools that change files in the chat's folder (most show a diff). */
 export const FILE_WRITERS = [
   "write_file",
   "edit_file",
@@ -65,6 +65,7 @@ export const FILE_WRITERS = [
   "edit_workbook",
   "format_workbook",
   "write_document",
+  "browser_save",
 ];
 
 /** Whether a reply changed files in the chat's folder (so it may have something to undo). */

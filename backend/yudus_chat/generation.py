@@ -115,6 +115,10 @@ BROWSER_GUIDANCE = (
     "in or scripts, or when the user asks for it. The user sees it beside the chat and can use it "
     "too: ask them to sign in there when a site needs it."
 )
+SAVE_GUIDANCE = (
+    " browser_save downloads a file (a report, a spreadsheet, a PDF) into the chat's folder, where "
+    "you can work on it: do that rather than copying figures from a page when there is a file."
+)
 
 
 PYTHON_GUIDANCE = (
@@ -176,7 +180,7 @@ def tool_guidance(
     if names & {"web_search", "fetch_page"}:
         parts.append(WEB_GUIDANCE)
     if "browser_open" in names:
-        parts.append(BROWSER_GUIDANCE)
+        parts.append(BROWSER_GUIDANCE + (SAVE_GUIDANCE if "browser_save" in names else ""))
     if "draw" in names:
         parts.append(DRAW_GUIDANCE)
     if "calculate" in names:
