@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  BookIcon,
   BulbIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -159,6 +160,35 @@ export function Attachments({
   );
 }
 
+/** On a user message that picked a skill with `/name`: its text, as the model got it. */
+function PickedSkill({ skill }: { skill: { name: string; text: string } }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="flex max-w-[80%] items-center gap-1.5 text-[12.5px] text-text-muted hover:text-text"
+      >
+        <BookIcon size={14} className="shrink-0 text-accent" />
+        <span className="shrink-0">Skill</span>
+        <span className="truncate font-mono text-[12px]">{skill.name}</span>
+        <ChevronDownIcon
+          size={12}
+          strokeWidth={2.4}
+          className={`shrink-0 ${open ? "rotate-180" : ""}`}
+        />
+      </button>
+      {open && (
+        <pre className="max-h-[320px] max-w-[80%] overflow-auto rounded-xl border border-border bg-card px-3.5 py-2.5 font-mono text-[12px] leading-normal break-words whitespace-pre-wrap text-text-soft">
+          {skill.text}
+        </pre>
+      )}
+    </>
+  );
+}
+
 interface UserProps {
   message: Msg;
   branch: Branch;
@@ -235,6 +265,7 @@ export function UserBubble({ message, branch, canEdit, onEdit }: UserProps) {
   return (
     <div className="group flex flex-col items-end gap-1">
       <Attachments items={message.attachments} />
+      {message.skill && <PickedSkill skill={message.skill} />}
       {message.content && (
         <div className="user-bubble max-w-[80%] rounded-[18px] bg-surface px-4 py-3 leading-[1.55] break-words whitespace-pre-wrap">
           {message.content}

@@ -1,11 +1,12 @@
 /** A chat's messages and its message box, as the main view and the side popup both show them. */
 
+import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Composer } from "@/features/composer/Composer";
 import type { ThinkMode } from "@/lib/api";
 import { collectSources } from "@/lib/citations";
 import { findModel, useModels } from "@/lib/models";
-import { useTools } from "./actions";
+import { chatSkillsQuery, useTools } from "./actions";
 import { changesFiles, contextUsed } from "./derive";
 import { AssistantReply, UserBubble, type Branch } from "./Messages";
 import { useChatStore, useThisChat, type Msg, type Selection } from "./store";
@@ -145,6 +146,20 @@ export function ChatComposer({
       group: t.group ?? null,
     }));
   const params = (chat ? chat.params : draft.params) ?? {};
+
+  // The skills this chat uses, to pick one from with `/`: none when the skill tool is off.
+  const workDir = (chat ? (chat.temporary ? null : chat.work_dir) : draft.work_dir) ?? null;
+  const { data: skillList, refetch } = useQuery(chatSkillsQuery(workDir));
+  const skillSwitches = (chat ? chat.skills : draft.skills) ?? {};
+  const skills = tools.some((t) => t.name === "skill" && t.on)
+    ? (skillList ?? [])
+        .filter((s) => skillSwitches[s.name] ?? s.on)
+        .map((s) => ({
+          name: s.name,
+          description: s.description,
+          inFolder: s.source === "folder",
+        }))
+    : [];
   const setThink = (mode: ThinkMode) => {
     const next = { ...params };
     if (mode === "auto") delete next.think;
@@ -176,6 +191,8 @@ export function ChatComposer({
       vision={model?.vision ?? null}
       contextFree={model?.context_len ? Math.max(0, model.context_len - (used ?? 0)) : null}
       think={params.think ?? "auto"}
+      skills={skills}
+      onSlash={() => void refetch()}
       onThink={model && model.reasoning !== false ? setThink : undefined}
     />
   );

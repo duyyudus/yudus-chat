@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Toggle } from "@/features/settings/controls";
-import { getAvailableSkills, type ToolSwitches } from "@/lib/api";
+import type { ToolSwitches } from "@/lib/api";
+import { chatSkillsQuery } from "./actions";
 
 /** The skills this chat can use, each with a switch. Untouched ones follow Settings. */
 export function ChatSkills({
@@ -15,12 +16,7 @@ export function ChatSkills({
   toolOff: boolean;
   onChange: (switches: ToolSwitches | null) => void;
 }) {
-  const { data, error } = useQuery({
-    queryKey: ["chat-skills", workDir],
-    queryFn: () => getAvailableSkills(workDir),
-    // Skills are files: look again each time the panel opens.
-    staleTime: 0,
-  });
+  const { data, error } = useQuery(chatSkillsQuery(workDir));
   if (error) return <p className="mt-4 text-[12.5px] text-danger">{error.message}</p>;
   if (!data?.length) return null;
   const changed = data.some((s) => s.name in switches);
@@ -39,11 +35,11 @@ export function ChatSkills({
           </button>
         )}
       </h3>
-      {toolOff && (
-        <p className="mb-1.5 text-[12.5px] text-text-faint">
-          The skill tool is off, so this chat uses no skills. Turn it on under Tools.
-        </p>
-      )}
+      <p className="mb-1.5 text-[12.5px] text-text-faint">
+        {toolOff
+          ? "The skill tool is off, so this chat uses no skills. Turn it on under Tools."
+          : "Type / in the message box to pick one yourself."}
+      </p>
       <ul className={`flex flex-col gap-2 ${toolOff ? "opacity-50" : ""}`}>
         {data.map((s) => (
           <li key={s.name} className="flex items-start justify-between gap-3">

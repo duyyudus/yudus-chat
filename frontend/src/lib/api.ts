@@ -201,7 +201,14 @@ export interface AttachmentMeta {
   size: number;
 }
 
-export type ContentPart = { type: "text"; text?: string } | AttachmentMeta;
+/** The skill the user picked for a message with `/name`, as the model got it. */
+export interface PickedSkill {
+  type: "skill";
+  name: string;
+  text: string;
+}
+
+export type ContentPart = { type: "text"; text?: string } | AttachmentMeta | PickedSkill;
 
 export interface ChatSummary {
   id: string;
@@ -498,7 +505,8 @@ export interface SkillInfo {
 export interface SkillsList {
   /** The app's skills folder: a folder per skill, each with a SKILL.md. */
   folder: string;
-  skills: SkillInfo[];
+  /** `dir` is the name of the skill's folder in it. */
+  skills: (SkillInfo & { dir: string })[];
   /** Folders in it that couldn't be used, and why. */
   problems: { folder: string; message: string }[];
 }
@@ -510,6 +518,68 @@ export const getAvailableSkills = (workDir: string | null) =>
     `/skills/available${workDir ? `?work_dir=${encodeURIComponent(workDir)}` : ""}`,
   );
 export const getSkills = () => apiGet<SkillsList>("/skills");
+
+export interface SkillText {
+  name: string;
+  description: string;
+  instructions: string;
+}
+
+/** One of the app's skills, to edit. */
+export interface SkillFields extends SkillText {
+  dir: string;
+  /** Sent back when saving, so a change to the file in between is noticed. */
+  version: string;
+  /** Why it can't be used as it is. */
+  problem: string | null;
+}
+
+const skillPath = (dir: string) => `/skills/app/${encodeURIComponent(dir)}`;
+export const getSkill = (dir: string) => apiGet<SkillFields>(skillPath(dir));
+export const createSkill = (skill: SkillText) => apiPost<SkillFields>("/skills/app", skill);
+export const saveSkill = (dir: string, skill: SkillText & { version: string }) =>
+  request<SkillFields>("PUT", skillPath(dir), skill);
+export const deleteSkill = (dir: string) => apiDelete(skillPath(dir));
+
+/** A skill in a downloaded repository or zip, not added yet. */
+export interface FoundSkill {
+  /** Its folder in there. */
+  path: string;
+  name: string;
+  description: string;
+  /** Why it can't be added. */
+  problem: string | null;
+  notes: string[];
+  /** The app has a skill of this name, which it would replace. */
+  replaces: boolean;
+  files: { path: string; size: number }[];
+}
+
+export interface FoundSkills {
+  id: string;
+  skills: FoundSkill[];
+}
+
+/** Download a repository or zip and list its skills. Adds nothing. */
+export const lookForSkills = (address: string) =>
+  apiPost<FoundSkills>("/skills/install", { address });
+/** The same for a zip on this computer. */
+export async function lookInZip(file: File): Promise<FoundSkills> {
+  const res = await fetch(`/api/skills/install/zip?name=${encodeURIComponent(file.name)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/zip" },
+    body: file,
+  });
+  if (!res.ok) throw await errorFrom(res);
+  return (await res.json()) as FoundSkills;
+}
+export const getFoundFile = (id: string, skill: string, file: string) =>
+  apiGet<{ text: string | null; note: string | null }>(
+    `/skills/install/${id}/file?skill=${encodeURIComponent(skill)}&file=${encodeURIComponent(file)}`,
+  );
+export const installSkills = (id: string, paths: string[]) =>
+  apiPost<{ added: string[] }>(`/skills/install/${id}`, { paths });
+export const forgetSkills = (id: string) => apiDelete(`/skills/install/${id}`);
 export const getCommandShells = () => apiGet<CommandShells>("/tools/run_command/shells");
 export const getPythonEnv = () => apiGet<PythonEnv>("/tools/run_python/env");
 export const setupPythonEnv = (packages: string, reset = false) =>

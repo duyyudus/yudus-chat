@@ -20,6 +20,7 @@ export const SHORTCUTS: { keys: string[]; label: string }[] = [
   { keys: [MOD, "P"], label: "Open a file in the preview (a chat with a folder)" },
   { keys: ["Shift", "Esc"], label: "Focus the message box" },
   { keys: ["Enter"], label: "Send (Shift+Enter: new line)" },
+  { keys: ["/"], label: "Pick a skill (message box empty)" },
   { keys: ["Esc"], label: "Stop the reply (in the message box)" },
   { keys: [MOD, "↑"], label: "Edit your last message (message box empty)" },
   { keys: [MOD, "Shift", "C"], label: "Copy the last reply" },

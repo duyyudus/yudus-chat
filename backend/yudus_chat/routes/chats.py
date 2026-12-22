@@ -27,6 +27,7 @@ from ..generation import (
 )
 from ..llm.client import UpstreamError
 from ..pdf import MAX_PDF_BYTES, extract_pdf
+from ..tools import skill as skill_tool
 from ..tools.files import _file_locks, _lock_key
 from ..work_dir import FolderError, check_folder
 from .endpoints import model_info
@@ -542,6 +543,28 @@ async def summarize_chat(request: Request, chat_id: str) -> dict[str, Any]:
     return {"summary": text, "title": chat.title}
 
 
+async def _picked_skill(request: Request, chat: Chat, text: str) -> dict[str, str] | None:
+    """The skill a message picks with `/name`, as a part of the message. Only one the chat uses:
+    anything else is sent as it was typed."""
+    if not text.lstrip().startswith("/"):
+        return None
+    settings = await settings_store.get_all(request.app.state.db)
+    work_dir = Path(chat.work_dir) if chat.work_dir and not chat.temporary else None
+    on = request.app.state.tools.enabled(settings, chat.tools, folder=work_dir is not None)
+    if not any(t.name == "skill" for t in on):
+        return None
+
+    def find() -> dict[str, str] | None:
+        off = skills.off_in_chat(settings, chat.skills)
+        found = skills.picked(text, skills.find(request.app.state.data_dir, work_dir, off))
+        return skill_tool.with_message(found) if found else None
+
+    try:
+        return await asyncio.to_thread(find)
+    except ValueError as e:
+        raise HTTPException(422, f"The skill can't be used: {e}") from None
+
+
 @router.post("/chats/{chat_id}/messages")
 async def send_message(request: Request, chat_id: str, body: SendMessage) -> StreamingResponse:
     """Add a user message and stream the reply (SSE)."""
@@ -557,6 +580,9 @@ async def send_message(request: Request, chat_id: str, body: SendMessage) -> Str
     if not body.content.strip() and not body.attachments:
         raise HTTPException(422, "Write a message or attach a file")
     content: Any = body.content
+    picked = await _picked_skill(request, chat, body.content)
+    if picked:
+        content = [{"type": "text", "text": body.content}, picked]
     if body.attachments:
         ids = list(dict.fromkeys(body.attachments))
         found = {a.id: a for a in await store.attachments(chat_id, ids)}
@@ -565,6 +591,7 @@ async def send_message(request: Request, chat_id: str, body: SendMessage) -> Str
             raise HTTPException(422, "Attachment not found in this chat")
         content = [
             *([{"type": "text", "text": body.content}] if body.content.strip() else []),
+            *([picked] if picked else []),
             *(found[i].meta() for i in ids),
         ]
     user = Message(

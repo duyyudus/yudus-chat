@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useUi } from "@/app/ui";
 import {
   deleteChats,
+  getAvailableSkills,
   getChat,
   getSettings,
   listTools,
@@ -35,6 +36,14 @@ export const toolsKey = ["tools"] as const;
 export function useTools() {
   return useQuery({ queryKey: toolsKey, queryFn: listTools, staleTime: Infinity });
 }
+
+/** The skills a chat in this folder (or none) could use. */
+export const chatSkillsQuery = (workDir: string | null) => ({
+  queryKey: ["chat-skills", workDir],
+  queryFn: () => getAvailableSkills(workDir),
+  // Skills are files: look again each time.
+  staleTime: 0,
+});
 
 /** Run `action` now, or after confirming that the open temporary chat will be lost. */
 export function guardLeave(action: () => void) {

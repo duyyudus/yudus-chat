@@ -251,6 +251,9 @@ def user_content(
                 )
             else:
                 files.append({"type": "text", "text": _file_text(a)})
+        elif p.get("type") == "skill":
+            # Picked by the user with `/name` (tools/skill.py).
+            files.append({"type": "text", "text": str(p.get("text") or "")})
         elif p.get("type") == "image_url":
             files.append(p if vision else {"type": "text", "text": "[Image not shown]"})
     text = "\n".join(texts)

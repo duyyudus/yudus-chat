@@ -50,6 +50,20 @@ def _read_text(path: Path) -> str:
     return data.decode("utf-8", errors="replace").replace("\r\n", "\n")
 
 
+def with_message(skill: skills.Skill) -> dict[str, str]:
+    """The part of a user message that has the skill the user picked for it. The text is kept
+    with the message, so later changes to the skill don't change the conversation. Raises
+    ValueError."""
+    text, _ = load(skill, None)
+    return {
+        "type": "skill",
+        "name": skill.name,
+        "text": f"[The user picked the skill {skill.name} for this message by starting it with "
+        f"/{skill.name}. Follow its instructions, which are here in full, so don't load it "
+        f"again.]\n{text}",
+    }
+
+
 def load(skill: skills.Skill, file: str | None) -> tuple[str, str]:
     """(what the model gets, what the card shows) for the skill or one of its files.
     Raises ValueError."""

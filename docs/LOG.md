@@ -4,6 +4,19 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-22: Pick, edit and install skills
+
+- `/name` at the start of a message uses that skill, with a list while typing. Its instructions go with the message, so it doesn't depend on the model choosing to load it.
+- Settings makes, edits and deletes the app's skills, and installs them from a repository or a zip after showing every file.
+- With Muse-Glimmer: two picked skills were followed at once, without a tool call. Installed from a zip in the app; anthropics/skills (20 skills), a folder of it, a GitLab and a Codeberg repository were downloaded and read.
+
+**Surprises**
+- Codeberg answers 403 to a download that looks like a browser and 200 to one that says it's a program, so these downloads don't use `fetch_page`'s browser headers.
+- Windows won't delete read-only files, which a cloned repository has, so deleting a skill clears that first.
+- The picked skill didn't show above the message until a reload: the live event only took over the files.
+
+Not tested: macOS, and the desktop window.
+
 ## 2026-12-22: The chat header fits narrow windows
 
 - With the sidebar open at 768px, a new chat's header was 223px too wide and the page scrolled sideways. The model button never shrank: its name could take 40% of the window, whatever the sidebar and the preview pane left.

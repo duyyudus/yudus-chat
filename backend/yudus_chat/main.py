@@ -29,7 +29,7 @@ from .data_lock import DataLock
 from .db_backups import Backups
 from .generation import Generations
 from .guard import AccessGuard, is_loopback
-from .routes import backup, chats, endpoints, mcp, preview, settings, tools
+from .routes import backup, chats, endpoints, mcp, preview, settings, skills, tools
 from .tools import default_registry, run_command
 from .tools.fetch_page import close_client
 from .tools.mcp_tools import McpManager
@@ -109,6 +109,7 @@ def create_app(
     api.include_router(chats.router)
     api.include_router(settings.router)
     api.include_router(tools.router)
+    api.include_router(skills.router)
     api.include_router(mcp.router)
     api.include_router(backup.router)
 

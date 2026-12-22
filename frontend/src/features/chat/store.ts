@@ -100,6 +100,8 @@ export interface Msg {
   rounds: Round[];
   /** Files attached to a user message. */
   attachments: Attached[];
+  /** The skill a user message picked with `/name`. */
+  skill?: { name: string; text: string };
   /** The user undid this reply's file changes. */
   undone?: boolean;
 }
@@ -239,6 +241,8 @@ export function fromServer(m: ServerMessage): Msg | null {
     rounds: (m.tool_calls ?? []).map(roundFromServer),
     attachments: contentAttachments(m.content),
   };
+  const skill = Array.isArray(m.content) ? m.content.find((p) => p.type === "skill") : undefined;
+  if (skill) msg.skill = { name: skill.name, text: skill.text };
   if (s.error) msg.error = s.error;
   if (s.finish_reason) msg.finishReason = s.finish_reason;
   if (s.context_trimmed) msg.contextTrimmed = s.context_trimmed;
@@ -409,6 +413,7 @@ const chatState =
                 );
                 rekey(chatId, ids.userId, real.id, {
                   createdAt: real.createdAt,
+                  skill: real.skill,
                   attachments: real.attachments.map((a) => ({
                     ...a,
                     ...(previews.get(a.id) ? { previewUrl: previews.get(a.id) } : {}),
@@ -752,7 +757,13 @@ const chatState =
           return;
         }
         // The edited message keeps its files.
-        const user: Msg = { ...original, id: tempId(), content, createdAt: nowIso() };
+        const user: Msg = {
+          ...original,
+          id: tempId(),
+          content,
+          createdAt: nowIso(),
+          skill: undefined, // the backend finds it again in the new text
+        };
         const reply = placeholder(user.id, selection.modelId);
         addMsgs(user, reply);
         await run(

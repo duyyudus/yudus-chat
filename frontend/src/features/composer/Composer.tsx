@@ -21,6 +21,7 @@ import {
   type PendingFile,
 } from "@/lib/files";
 import { formatTokens } from "@/lib/models";
+import { matchSkills, slashQuery, type SlashSkill } from "./slash";
 
 export interface ComposerTool {
   name: string;
@@ -57,6 +58,10 @@ interface Props {
   /** The Think control; leave `onThink` out to hide it (models known not to reason). */
   think?: ThinkMode;
   onThink?: (mode: ThinkMode) => void;
+  /** Skills the chat uses, to pick one from by typing `/`. */
+  skills?: SlashSkill[];
+  /** The list of skills was opened: a good time to look for new ones. */
+  onSlash?: () => void;
   /** Text the box starts with (it's read once, when the composer mounts). */
   initialText?: string | null;
 }
@@ -197,6 +202,59 @@ function ToolsMenu({
 
 const MAX_HEIGHT = 240;
 
+function SkillMenu({
+  skills,
+  active,
+  room,
+  onActive,
+  onPick,
+}: {
+  skills: SlashSkill[];
+  active: number;
+  room: number;
+  onActive: (i: number) => void;
+  onPick: (s: SlashSkill) => void;
+}) {
+  const list = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    list.current?.children[active]?.scrollIntoView({ block: "nearest" });
+  }, [active]);
+  return (
+    <ul
+      ref={list}
+      id="skill-menu"
+      role="listbox"
+      aria-label="Skills"
+      style={{ maxHeight: room }}
+      className="absolute inset-x-0 bottom-[calc(100%+8px)] z-20 overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.4)]"
+    >
+      {skills.map((s, i) => (
+        <li
+          key={s.name}
+          id={`skill-menu-${i}`}
+          role="option"
+          aria-selected={i === active}
+          onMouseMove={() => onActive(i)}
+          // Not click: the box would lose the focus first.
+          onMouseDown={(e) => {
+            e.preventDefault();
+            onPick(s);
+          }}
+          className="flex cursor-pointer items-baseline gap-3 rounded-lg px-2.5 py-1.5 aria-selected:bg-surface-2"
+        >
+          <span className="max-w-[50%] shrink-0 truncate font-mono text-[12.5px] text-text">
+            /{s.name}
+          </span>
+          <span className="min-w-0 truncate text-[12.5px] text-text-faint">{s.description}</span>
+          {s.inFolder && (
+            <span className="ml-auto shrink-0 text-[11.5px] text-text-faint">this folder</span>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function Composer({
   placeholder,
   streaming,
@@ -213,6 +271,8 @@ export function Composer({
   contextFree = null,
   think = "auto",
   onThink,
+  skills = [],
+  onSlash,
   initialText,
 }: Props) {
   const [text, setText] = useState(initialText ?? "");
@@ -221,6 +281,14 @@ export function Composer({
   /** Files still being read: a PDF takes a moment. */
   const [reading, setReading] = useState(0);
   const [dragging, setDragging] = useState(false);
+  // The list of skills, while the text is `/` and the start of a name. Esc closes it until the
+  // text changes.
+  const [active, setActive] = useState(0);
+  const [closed, setClosed] = useState(false);
+  const [room, setRoom] = useState(300);
+  const query = closed ? null : slashQuery(text);
+  const matches = query === null ? [] : matchSkills(skills, query);
+  const at = Math.min(active, matches.length - 1);
   const ref = useRef<HTMLTextAreaElement>(null);
   const pickRef = useRef<HTMLInputElement>(null);
 
@@ -288,6 +356,35 @@ export function Composer({
     setFileErr(null);
   };
 
+  const type = (value: string) => {
+    if (slashQuery(value) !== null && slashQuery(text) === null) {
+      onSlash?.();
+      // The list opens upwards: never taller than the room there is.
+      const top = ref.current?.form?.getBoundingClientRect().top ?? 372;
+      const edge = ref.current?.closest("[data-side]")?.getBoundingClientRect().top ?? 0;
+      setRoom(Math.max(120, Math.min(300, top - edge - 72)));
+    }
+    setText(value);
+    setActive(0);
+    setClosed(false);
+  };
+  const pick = (s: SlashSkill) => type(`/${s.name} `);
+  /** Keys for the list of skills; true when it took this one. */
+  const menuKey = (e: React.KeyboardEvent): boolean => {
+    const s = matches[at];
+    if (!s || e.nativeEvent.isComposing) return false;
+    if (e.key === "ArrowDown") setActive((at + 1) % matches.length);
+    else if (e.key === "ArrowUp") setActive((at + matches.length - 1) % matches.length);
+    else if (e.key === "Escape" && !e.shiftKey) setClosed(true);
+    else if (e.key === "Tab" && !e.shiftKey) pick(s);
+    // A name typed in full is sent as it is.
+    else if (e.key === "Enter" && !e.shiftKey && s.name.toLowerCase() !== query?.toLowerCase())
+      pick(s);
+    else return false;
+    e.preventDefault();
+    return true;
+  };
+
   return (
     <form
       onSubmit={(e) => {
@@ -312,6 +409,9 @@ export function Composer({
         dragging ? "border-accent" : temporary ? "border-dashed border-accent/70" : "border-border"
       }`}
     >
+      {matches.length > 0 && (
+        <SkillMenu skills={matches} active={at} room={room} onActive={setActive} onPick={pick} />
+      )}
       {dragging && (
         <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[20px] bg-surface/90 text-[14px] text-text-soft">
           Drop files to attach
@@ -354,8 +454,11 @@ export function Composer({
         data-composer
         rows={2}
         value={text}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => type(e.target.value)}
+        aria-controls={matches.length ? "skill-menu" : undefined}
+        aria-activedescendant={matches.length ? `skill-menu-${at}` : undefined}
         onKeyDown={(e) => {
+          if (menuKey(e)) return;
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
             submit();

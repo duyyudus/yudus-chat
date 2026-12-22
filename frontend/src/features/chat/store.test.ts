@@ -145,6 +145,28 @@ describe("chat store", () => {
     ]);
   });
 
+  it("shows the skill a message picked as soon as the backend answers", async () => {
+    const user = msg("u1", null, "user", "/notes go", 1);
+    const content = [
+      { type: "text", text: "/notes go" },
+      { type: "skill", name: "notes", text: "Briefly." },
+    ];
+    mockFetch({
+      "POST /api/chats": () => Response.json(meta(), { status: 201 }),
+      "POST /api/chats/c1/messages": () =>
+        sse([
+          ["user_message", { ...user, content }],
+          ["message_start", { message_id: "a1", parent_id: "u1", model: "m1" }],
+          ["done", { finish_reason: "stop" }],
+        ]),
+    });
+    await state().send("/notes go", { endpointId: "e1", modelId: "m1" });
+    expect(path()[0]).toMatchObject({
+      content: "/notes go",
+      skill: { name: "notes", text: "Briefly." },
+    });
+  });
+
   it("pauses a call for approval and answers it", async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));

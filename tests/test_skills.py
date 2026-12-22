@@ -233,6 +233,7 @@ def test_the_skills_route(data_client: TestClient, tmp_path: Path) -> None:
             "description": "PDFs.",
             "folder": str((folder / "pdf").resolve()),
             "source": "app",
+            "dir": "pdf",
             "on": False,
         }
     ]

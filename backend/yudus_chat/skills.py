@@ -16,6 +16,10 @@ The system prompt lists each skill's name and description (`prompt_section`); th
 needs them. Settings can turn skills off by name (`skills_off`), and a chat can switch any of
 them on or off for itself (`Chat.skills`), which counts over Settings. The files of a folder's
 skill can still be seen when it's off, so the prompt names those and says not to follow them.
+
+The user can pick a skill by starting a message with `/<its name>` (`picked`). Its instructions
+then go with that message (tools/skill.py's `with_message`), so it doesn't depend on the model
+choosing to load it. skill_edit.py and skill_install.py change the app's own skills.
 """
 
 from __future__ import annotations
@@ -34,7 +38,7 @@ FOLDER_DIRS = (".agents/skills", ".claude/skills", ".opencode/skills", ".opencod
 MAX_SKILLS = 200  # per place
 MAX_SKILL_BYTES = 500_000
 MAX_DESCRIPTION = 1024
-_FRONT = re.compile(r"\A\ufeff?---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
+FRONT = re.compile(r"\A\ufeff?---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,7 +71,7 @@ def app_dir(data_dir: Path) -> Path:
 
 def parse(text: str) -> tuple[dict[str, Any], str]:
     """(front matter, the rest) of a SKILL.md. Raises ValueError if the front matter is bad."""
-    m = _FRONT.match(text)
+    m = FRONT.match(text)
     if not m:
         return {}, text
     try:
@@ -92,8 +96,15 @@ def read_skill(folder: Path, source: str) -> Skill:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError as e:
         raise ValueError(f"its {FILENAME} can't be read ({e.strerror})") from None
+    name, description = describe(text, folder.name)
+    return Skill(name, description, Path(os.path.realpath(folder)), source)
+
+
+def describe(text: str, fallback: str) -> tuple[str, str]:
+    """(name, description) of a SKILL.md; `fallback` is its name if it gives none. Raises
+    ValueError saying what's wrong with it."""
     meta, _ = parse(text)
-    name = str(meta.get("name") or folder.name).strip()
+    name = " ".join(str(meta.get("name") or fallback).split())
     description = " ".join(str(meta.get("description") or "").split())
     if not description:
         raise ValueError(
@@ -102,13 +113,15 @@ def read_skill(folder: Path, source: str) -> Skill:
         )
     if len(description) > MAX_DESCRIPTION:
         description = description[: MAX_DESCRIPTION - 1] + "…"
-    return Skill(name, description, Path(os.path.realpath(folder)), source)
+    return name, description
 
 
-def _scan(base: Path, source: str, inside: Path | None) -> tuple[list[Skill], list[Problem]]:
-    """The skills in `base`, one folder each. With `inside`, a folder that leads out of it
-    (a link) is skipped."""
-    found: list[Skill] = []
+def _scan(
+    base: Path, source: str, inside: Path | None
+) -> tuple[list[tuple[Skill, str]], list[Problem]]:
+    """The skills in `base`, one folder each, with the folder's name there. With `inside`, a
+    folder that leads out of it (a link) is skipped."""
+    found: list[tuple[Skill, str]] = []
     problems: list[Problem] = []
     try:
         entries = sorted(os.scandir(base), key=lambda e: e.name.lower())
@@ -128,7 +141,7 @@ def _scan(base: Path, source: str, inside: Path | None) -> tuple[list[Skill], li
             if real != inside and inside not in real.parents:
                 continue
         try:
-            found.append(read_skill(folder, source))
+            found.append((read_skill(folder, source), e.name))
         except ValueError as err:
             if (folder / FILENAME).exists() or source == "app":
                 problems.append(Problem(folder, f"Not used: {err}."))
@@ -145,20 +158,43 @@ def find(
     if work_dir is not None:
         root = Path(os.path.realpath(work_dir))
         for rel in FOLDER_DIRS:
-            for s in _scan(root / rel, "folder", root)[0]:
+            for s, _ in _scan(root / rel, "folder", root)[0]:
                 by_name.setdefault(s.name, s)
     if data_dir is not None:
-        for s in _scan(app_dir(data_dir), "app", None)[0]:
+        for s, _ in _scan(app_dir(data_dir), "app", None)[0]:
             by_name.setdefault(s.name, s)
     return sorted((s for s in by_name.values() if s.name not in off), key=lambda s: s.name)
 
 
-def app_skills(data_dir: Path) -> tuple[Path, list[Skill], list[Problem]]:
-    """For Settings: the app's skills folder (made if missing), its skills and its problems."""
+def app_skills(data_dir: Path) -> tuple[Path, list[tuple[Skill, str]], list[Problem]]:
+    """For Settings: the app's skills folder (made if missing), its skills with their folders'
+    names, and its problems."""
     base = app_dir(data_dir)
     base.mkdir(parents=True, exist_ok=True)
     skills, problems = _scan(base, "app", None)
     return base, skills, problems
+
+
+def app_folders(data_dir: Path) -> list[tuple[Skill, str]]:
+    """The app's skills, each with its folder's name."""
+    return _scan(app_dir(data_dir), "app", None)[0]
+
+
+def picked(text: str, found: list[Skill]) -> Skill | None:
+    """The skill a message starts with, as `/name`. Anything else after a slash (a path, say)
+    is just text."""
+    text = text.lstrip()
+    if not text.startswith("/"):
+        return None
+    rest = text[1:].casefold()
+    fits = [
+        s
+        for s in found
+        if (n := s.name.casefold())
+        and rest.startswith(n)
+        and rest[len(n) : len(n) + 1].strip() == ""
+    ]
+    return max(fits, key=lambda s: len(s.name), default=None)
 
 
 def off_of(settings: dict[str, Any]) -> frozenset[str]:
