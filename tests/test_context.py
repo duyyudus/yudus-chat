@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from test_chats import COMPLETIONS, LLM, FakeLLM, delta, parse_sse
 from test_tools import call_chunks
-from yudus_chat.agent_loop import TRIMMED_RESULT, trim_tool_results
+from yudus_chat.context_fit import TRIMMED_RESULT
 from yudus_chat.llm.client import ContextFullError, context_full_error
 from yudus_chat.main import create_app
 from yudus_chat.tools import web_search as ws
@@ -58,25 +58,6 @@ def test_other_errors_are_not_context_errors() -> None:
     err = context_full_error('{"error": {"code": "context_length_exceeded"}}')
     assert err is not None and err.n_ctx is None
     assert "fits in the model's context. Start" in str(err)
-
-
-def test_trim_keeps_the_latest_round_and_short_results() -> None:
-    big = "x" * 5000
-    messages = [
-        {"role": "system", "content": "sys"},
-        {"role": "user", "content": "q1"},
-        {"role": "assistant", "content": "", "tool_calls": []},
-        {"role": "tool", "tool_call_id": "a", "content": big},
-        {"role": "tool", "tool_call_id": "b", "content": "short"},
-        {"role": "assistant", "content": "answer"},
-        {"role": "user", "content": "q2"},
-        {"role": "assistant", "content": "", "tool_calls": []},
-        {"role": "tool", "tool_call_id": "c", "content": big},  # the round being answered
-    ]
-    out, count = trim_tool_results(messages)
-    assert count == 1
-    assert [m["content"] for m in out if m["role"] == "tool"] == [TRIMMED_RESULT, "short", big]
-    assert messages[3]["content"] == big  # the input is left alone
 
 
 class ContextLLM(FakeLLM):

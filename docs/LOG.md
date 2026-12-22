@@ -4,6 +4,18 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-22: Room in the context before it is full
+
+The oldest tool results are now left out when a request would fill 80 % of the context, down to 60 %, and they stay out in later replies (`context_fit.py`). Before, nothing happened until the server refused a request; then every older result went at once, the model saw only the latest round's results for the rest of the reply, and the next reply started with a refused request again.
+
+Tried with Muse-Glimmer and a proxy that imitates a small context, on jobs that read six or eight log files too big to fit together. The old code was refused twice in each of 4 runs, the new code never in 12.
+
+**Surprises**
+- The model can't know that results disappear. In one run it kept no notes, read the first files again when it had finished, which pushed out the last ones, and made up a line of those. The folder prompt now tells it to write down what it needs from a result. With that it read 7.8 files on average instead of 10.5 (4 runs each, 6 needed); all 8 runs gave the right lines.
+- Tokens per character differ a lot: these logs have about 2 to 3 characters per token, not the usual 4. So the ratio is learned from the server's counts.
+
+Not tested: a context that is really that small, Ollama, and any model but Muse-Glimmer.
+
 ## 2026-12-22: A live test of working in a folder, as whole jobs
 
 Six jobs with Muse-Glimmer in throwaway folders, to see the features work together: a coding job in a Git repository, changing course halfway, a web page with the preview, a long session in a small context, things going wrong, and the desktop window. What it found, all fixed:

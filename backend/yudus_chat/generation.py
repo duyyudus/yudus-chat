@@ -36,6 +36,7 @@ from .chat_store import (
     path_to,
 )
 from .checkpoints import Checkpoint
+from .context_fit import ContextFit, from_stats
 from .endpoint_store import Endpoint
 from .folder_context import Prepared, prepare
 from .folder_prompt import folder_prompt
@@ -180,13 +181,21 @@ def tool_guidance(
     return text
 
 
-def instructions_shown(history: list[Message]) -> set[str]:
-    """Instruction files in subfolders that read_file gave the model earlier in the chat."""
+def instructions_shown(
+    history: list[Message], rounds: list[dict[str, Any]] | None = None, left_out: int = 0
+) -> set[str]:
+    """Instruction files in subfolders that read_file gave the model earlier in the chat, or in
+    this reply's `rounds`. Not those in the first `left_out` results: the model can't see them
+    any more, so the next read gives them again."""
+    calls = [
+        c
+        for tool_calls in [*(m.tool_calls or [] for m in history), rounds or []]
+        for r in tool_calls
+        for c in r.get("calls") or []
+    ]
     return {
         str(path)
-        for m in history
-        for r in m.tool_calls or []
-        for c in r.get("calls") or []
+        for c in calls[left_out:]
         for path in (c.get("meta") or {}).get("instructions") or []
     }
 
@@ -627,13 +636,38 @@ async def run_reply(
             "duration_ms": round((time.perf_counter() - started) * 1000),
             **({"error": error} if error else {}),
             **({"context_trimmed": state.context_trimmed} if state.context_trimmed else {}),
+            **fit.stats(),
         }
         await store.save_message(reply)
 
     async def progress() -> None:
         """Keep what the reply did so far, in case the app is closed before it ends."""
         reply.tool_calls = [r.to_json() for r in state.rounds]
+        reply.stats = {**(reply.stats or {}), **fit.stats()}
         await store.save_message(reply)
+
+    left_out, chars_per_token = from_stats([m.stats or {} for m in history])
+    ctx = ToolContext(
+        http=http,
+        settings=settings,
+        next_cite=next_citation(history),
+        data_dir=data_dir,
+        folder=folder,
+        work_dir=work_dir,
+        instructions_shown=instructions_shown(history, left_out=left_out),
+        checkpoint=Checkpoint(folder, reply.id, work_dir)
+        if folder is not None and work_dir is not None
+        else None,
+        uploads=[] if folder else [(a.name, a.mime, a.data) for a in files.values()],
+    )
+
+    def forget_instructions(left_out: int) -> None:
+        rounds = [r.to_json() for r in state.rounds]
+        ctx.instructions_shown = instructions_shown(history, rounds, left_out)
+
+    fit = ContextFit(
+        (model_info or {}).get("context_len"), left_out, chars_per_token, forget_instructions
+    )
 
     try:
         finish_reason = await run_loop(
@@ -642,19 +676,7 @@ async def run_reply(
             ep=ep,
             body=body,
             tools=tools,
-            ctx=ToolContext(
-                http=http,
-                settings=settings,
-                next_cite=next_citation(history),
-                data_dir=data_dir,
-                folder=folder,
-                work_dir=work_dir,
-                instructions_shown=instructions_shown(history),
-                checkpoint=Checkpoint(folder, reply.id, work_dir)
-                if folder is not None and work_dir is not None
-                else None,
-                uploads=[] if folder else [(a.name, a.mime, a.data) for a in files.values()],
-            ),
+            ctx=ctx,
             state=state,
             max_rounds=int(
                 settings["max_folder_rounds" if work_dir is not None else "max_tool_rounds"]
@@ -669,6 +691,7 @@ async def run_reply(
             timeouts=settings.get("timeouts"),
             vision=bool((model_info or {}).get("vision")),
             progress=progress,
+            fit=fit,
         )
     except asyncio.CancelledError:
         status, finish_reason = "stopped", "cancelled"

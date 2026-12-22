@@ -29,6 +29,7 @@ from typing import Any
 
 import httpx
 
+from .context_fit import ContextFit, tools_chars
 from .endpoint_store import Endpoint
 from .llm.client import ContextFullError, UpstreamError, stream_chat
 from .tools.registry import ArgumentError, CallRunner, Tool, ToolContext, parse_arguments
@@ -65,7 +66,7 @@ class ReplyState:
         self.think_ms: int | None = None
         self.completion_tokens = 0
         self.usage: dict[str, Any] = {}
-        # Tool results left out of the request because the conversation didn't fit.
+        # Tool results this reply left out to fit the context (context_fit.py).
         self.context_trimmed = 0
 
     def add(self, event: str, text: str) -> None:
@@ -234,38 +235,6 @@ def round_messages(
     return out
 
 
-TRIMMED_RESULT = (
-    "[This result was left out to make room in the context, so you can't see it now. Don't quote "
-    "or restate details of it from memory: call the tool again for what you need from it.]"
-)
-
-
-def trim_tool_results(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
-    """Replace older tool results with a short note; returns the new list and how many.
-
-    The results at the very end (the round the model is answering now) are kept: the model
-    needs them. Short results aren't worth it and stay too.
-    """
-    keep_from = len(messages)
-    while keep_from > 0 and messages[keep_from - 1].get("role") == "tool":
-        keep_from -= 1
-    out: list[dict[str, Any]] = []
-    count = 0
-    for i, m in enumerate(messages):
-        content = m.get("content")
-        if (
-            i < keep_from
-            and m.get("role") == "tool"
-            and isinstance(content, str)
-            and len(content) > 2 * len(TRIMMED_RESULT)
-        ):
-            out.append({**m, "content": TRIMMED_RESULT})
-            count += 1
-        else:
-            out.append(m)
-    return out, count
-
-
 def images_message(images: list[tuple[str, list[str]]]) -> dict[str, Any]:
     """A user message showing the model what this round's tools drew, `(call id, data URLs)`.
 
@@ -319,6 +288,7 @@ async def run_loop(
     timeouts: dict[str, Any] | None = None,
     vision: bool = False,
     progress: Callable[[], Awaitable[None]] | None = None,
+    fit: ContextFit | None = None,
 ) -> str:
     """Stream the reply, running tool calls between rounds. Returns the finish reason.
 
@@ -327,6 +297,7 @@ async def run_loop(
     (HTTP 400 / 422) before streaming anything: optional switches some servers refuse.
     `timeouts`: `{first_token, between_tokens}` in seconds, for each model request.
     `vision`: the model takes images; tools' `model_images` from the last round go to it.
+    `fit`: leaves out old tool results when the conversation gets too long for the context.
     `progress`: called when a round's calls start and when they are done, to save the reply.
     Raises UpstreamError; cancelling stops the stream and any running tool.
     """
@@ -369,28 +340,29 @@ async def run_loop(
     base_messages = list(body["messages"])
     finish_reason = "stop"
     round_no = 0
-    trim = False  # set once the server said the conversation doesn't fit
+    fit = fit or ContextFit()
+    specs = [t.spec() for t in tools]
+    extra = tools_chars(specs)
     while True:
         last = round_no >= max_rounds
-        messages = base_messages + round_messages(
+        everything = base_messages + round_messages(
             [r.to_json() for r in state.rounds], reasoning=True
         )
-        untrimmed = messages
-        trimmed = 0
-        if trim:
-            messages, trimmed = trim_tool_results(messages)
-        # After trimming, which keeps the results at the very end.
+        fit.make_room(everything, extra)
+        messages, trimmed = fit.apply(everything)
+        # After making room, which keeps the results at the very end.
         if seen and vision and not last:
             messages.append(images_message(seen))
         if last and tools:
             messages.append(limit_message(max_rounds))
         request = {**body, "messages": messages}
         if tools:
-            request["tools"] = [t.spec() for t in tools]
+            request["tools"] = specs
             if last:
                 request["tool_choice"] = "none"
         calls: list[dict[str, Any]] = []
         streamed = False
+        fit.sending(request)
         try:
             async for event, data in stream_chat(
                 http,
@@ -413,14 +385,14 @@ async def run_loop(
                 elif event == "tool_calls":
                     calls = data["calls"]
                 elif event == "usage":
+                    fit.answered(data)
                     await emit("usage", state.add_usage(data))
                 elif event == "done":
                     finish_reason = data.get("finish_reason") or "stop"
-        except ContextFullError:
-            # Old tool results (web pages, mostly) are the usual bulk: try once without them.
-            if streamed or trim or not trim_tool_results(untrimmed)[1]:
+        except ContextFullError as exc:
+            # Each try leaves out more, until there is nothing left to leave out.
+            if streamed or not fit.refused(everything, exc, extra):
                 raise
-            trim = True
             continue
         except UpstreamError as exc:
             droppable = [k for k in retry_without or [] if k in body]

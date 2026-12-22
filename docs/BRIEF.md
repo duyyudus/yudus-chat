@@ -69,6 +69,7 @@ backend/yudus_chat/
   *_store.py          endpoints, models, MCP servers, settings
   generation.py       running replies, request building, titles
   agent_loop.py       model ↔ tools loop, approvals
+  context_fit.py      leaving out old tool results before the context is full
   work_dir.py         checking a chat's working folder
   side.py, summary.py side questions, "Continue in a new chat"
   llm/                client (streaming), discovery (models), reasoning (<think>)
@@ -195,7 +196,12 @@ Replies run as background tasks, at most one per chat, not inside the request: c
 
 ### Long conversations
 - The header shows used / total context: amber from 70 %, red from 90 %. From 85 % a bar offers Continue in a new chat and New chat.
-- **Context full** is recognised from the server's error. The request is sent once more with older tool results replaced by a short note, since fetched pages are usually the bulk; the round being answered keeps its results. The note tells the model not to quote the result from memory but to call the tool again. The reply says how many were left out. If it still doesn't fit, it fails with the token counts when known. Ollama cuts the prompt itself and says nothing.
+- **Making room** (`context_fit.py`). When a request would fill 80 % of the context, the oldest tool results are replaced by a short note until it is down to 60 %. That much at once, so the server doesn't have to read a changed prompt again at every step. The note tells the model not to quote the result from memory but to call the tool again. Messages, the model's text and its calls stay, as do short results, loaded skills and the results being answered. Whole files in `write_file` calls stay too: with a note in their place, the model could copy the note into a file.
+  - The folder prompt tells the model that results go, so it writes down what it needs from them.
+  - What is left out stays out in later replies. Each reply saves how many of the conversation's first results are left out (`left_out` in its stats), so every branch has its own number. The reply that left them out says how many.
+  - Sizes are estimated from characters, with the ratio learned from the server's token counts. A context size that isn't known, or is wrong, only shows when the server refuses the request.
+  - Instructions of a subfolder that were left out come again with the next `read_file` there.
+- **Context full** is recognised from the server's error. More is left out and the request is sent again, until it fits or nothing is left to leave out; then the reply fails, with the token counts when known. Ollama cuts the prompt itself and says nothing, so there it depends on the detected context size being the real one (it can be set per model).
 - **Continue in a new chat:** the model summarises the active branch and the summary goes into a new chat's message box to edit. Nothing is sent and the old chat doesn't change. The transcript has no tool results, reasoning or file contents, long messages are cut in the middle (the question is usually at either end), and it is shrunk and sent again if it doesn't fit. If the answer is empty (a model that thinks even when told not to), it is asked once more with room to think.
 - Automatic compaction in place was left out: it gets tangled with branches and regenerate, is slow at the worst moment, and hides what the model is told.
 

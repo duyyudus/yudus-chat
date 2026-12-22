@@ -13,11 +13,11 @@ from test_more_tools import answer, send_in_background
 from test_tools import LLM, call_chunks, llm  # noqa: F401 (fixtures)
 from yudus_chat import main
 from yudus_chat.agent_loop import (
-    TRIMMED_RESULT,
     UNFINISHED_RESULT,
     round_messages,
 )
 from yudus_chat.chat_store import Message
+from yudus_chat.context_fit import TRIMMED_RESULT
 from yudus_chat.generation import FAILED_NOTE, UNFINISHED_NOTE, build_messages
 from yudus_chat.routes.chats import _message_json
 from yudus_chat.summary import transcript_turns
