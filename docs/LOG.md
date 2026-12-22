@@ -4,6 +4,14 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-22: The chat header fits narrow windows
+
+- With the sidebar open at 768px, a new chat's header was 223px too wide and the page scrolled sideways. The model button never shrank: its name could take 40% of the window, whatever the sidebar and the preview pane left.
+- The header is now a size container and gives way by its own width: the endpoint's address first, then the labels of "Work in folder" and "Temporary chat", then the folder's name and the token count, and the model's name shortens. Tooltips have what's hidden.
+- Measured from 720px (the desktop window's minimum) to 1600px, for new, temporary, saved and folder chats, and with the preview pane open: nothing overflows.
+
+Not tested: the desktop window itself, only a stand-in for its zoom button.
+
 ## 2026-12-22: Git's read-only commands without asking
 
 - Plain `git status`, `diff`, `log`, `show` and `branch` lists run without a click in chats with run_command, with a switch in Settings (on). Anything not known to be harmless asks as before (`tools/git_read.py`).

@@ -150,12 +150,15 @@ export function FolderChip({ onSettings, isNew }: { onSettings: () => void; isNe
       data-tip={err ?? (current ? current : "Let this chat work on the files in a folder")}
       aria-label={current ? `Working folder: ${current}` : "Work in folder"}
       onClick={() => void (current ? onSettings() : ask())}
-      className={`flex h-8 max-w-[220px] items-center gap-1.5 rounded-lg border px-2.5 text-[12.5px] whitespace-nowrap hover:bg-surface ${current ? "min-w-0" : "shrink-0"} ${
+      className={`flex h-8 max-w-[220px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[12.5px] whitespace-nowrap hover:bg-surface @max-[640px]:max-w-[130px] ${
         err ? "border-danger text-danger" : "border-border text-text-muted"
       }`}
     >
       <FolderIcon size={14} className="shrink-0" />
-      <span className="truncate">{current ? folderName(current) : "Work in folder"}</span>
+      {/* In a narrow header (ChatView) only the icon, which has a tooltip. */}
+      <span className={`truncate ${current ? "@max-[480px]:hidden" : "@max-[640px]:hidden"}`}>
+        {current ? folderName(current) : "Work in folder"}
+      </span>
     </button>
   );
 }

@@ -31,27 +31,29 @@ export function ModelPicker() {
   }, [open]);
 
   return (
-    <div className="relative" ref={rootRef}>
+    <div className="relative min-w-0" ref={rootRef}>
       <button
         type="button"
         onClick={() => setOpen(!open)}
         aria-haspopup="listbox"
         aria-expanded={open}
-        className="flex h-[38px] items-center gap-2 rounded-[10px] px-3 text-[15px] font-medium hover:bg-surface"
+        data-tip={current ? `${current.model.id} · ${current.entry.endpoint.name}` : undefined}
+        className="flex h-[38px] max-w-full items-center gap-2 rounded-[10px] px-3 text-[15px] font-medium hover:bg-surface"
       >
         <StatusDot
           status={current && current.model.state !== "not-loaded" ? "online" : "unknown"}
         />
-        <span className="max-w-[40vw] truncate">
+        <span className="max-w-[420px] min-w-0 truncate">
           {current ? current.model.id : "Choose a model"}
         </span>
         {current && (
-          <span className="text-xs font-normal text-text-faint">
+          // Gets the room the name leaves, and goes when the header is narrow.
+          <span className="min-w-0 flex-[1_1_0%] truncate text-left text-xs font-normal text-text-faint @max-[720px]:hidden">
             {current.entry.endpoint.name}
             {current.model.state === "not-loaded" && " · not loaded"}
           </span>
         )}
-        <ChevronDownIcon size={14} className="text-text-muted" />
+        <ChevronDownIcon size={14} className="shrink-0 text-text-muted" />
       </button>
 
       {open && (

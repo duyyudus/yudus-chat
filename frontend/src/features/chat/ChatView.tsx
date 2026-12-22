@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { MOD } from "@/app/shortcuts";
 import { useUi } from "@/app/ui";
 import { ZoomButton } from "@/app/ZoomButton";
@@ -169,7 +170,7 @@ function ContextMeter({ used, size }: { used: number; size: number | null }) {
   const c = 2 * Math.PI * r;
   return (
     <div
-      className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] text-text-muted tabular-nums"
+      className="flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] whitespace-nowrap text-text-muted tabular-nums"
       data-tip={
         size
           ? `Context: ${used.toLocaleString()} of ${size.toLocaleString()} tokens (${Math.round(frac * 100)}%)`
@@ -199,7 +200,7 @@ function ContextMeter({ used, size }: { used: number; size: number | null }) {
           />
         </svg>
       )}
-      <span>
+      <span className={size ? "@max-[480px]:hidden" : ""}>
         {formatTokens(used)}
         {size ? ` / ${formatTokens(size)}` : ""}
       </span>
@@ -230,7 +231,7 @@ function HeaderActions({
     "flex size-9 items-center justify-center rounded-lg text-text-muted hover:bg-surface aria-[pressed=true]:bg-surface aria-[expanded=true]:bg-surface";
 
   return (
-    <div className="ml-auto flex min-w-0 items-center gap-1.5">
+    <div className="ml-auto flex shrink-0 items-center gap-1.5">
       <ZoomButton />
       {chat?.work_dir && !chat.temporary && (
         <button
@@ -247,19 +248,24 @@ function HeaderActions({
       {!chat && !hasMessages && (
         <button
           type="button"
+          aria-label="Temporary chat"
           aria-pressed={temporary}
           onClick={() => setTemporary(!temporary)}
           data-tip="Temporary chats are never saved and don't appear in the sidebar"
           className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border px-2.5 text-[12.5px] whitespace-nowrap text-text-muted hover:bg-surface aria-[pressed=true]:border-accent aria-[pressed=true]:text-accent"
         >
           <DashedBubbleIcon size={14} />
-          Temporary chat
+          <span className="@max-[640px]:hidden">Temporary chat</span>
         </button>
       )}
       {chat?.temporary && (
         <>
-          <span className="flex items-center gap-1.5 text-[12.5px] text-accent">
-            <DashedBubbleIcon size={14} /> Temporary chat
+          <span
+            aria-label="Temporary chat"
+            className="flex items-center gap-1.5 text-[12.5px] whitespace-nowrap text-accent"
+          >
+            <DashedBubbleIcon size={14} />
+            <span className="@max-[640px]:hidden">Temporary chat</span>
           </span>
           <button
             type="button"
@@ -269,7 +275,7 @@ function HeaderActions({
               setKeepErr(null);
               keep().catch((e: unknown) => setKeepErr(e instanceof Error ? e.message : String(e)));
             }}
-            className="h-8 rounded-lg border border-border px-2.5 text-[12.5px] text-text-soft hover:bg-surface disabled:opacity-50"
+            className="h-8 rounded-lg border border-border px-2.5 text-[12.5px] whitespace-nowrap text-text-soft hover:bg-surface disabled:opacity-50"
           >
             Keep this chat
           </button>
@@ -344,13 +350,20 @@ function HeaderActions({
         </div>
       )}
       {keepErr && (
-        <span role="alert" className="max-w-[200px] truncate text-[12px] text-danger">
+        <span
+          role="alert"
+          className="max-w-[200px] truncate text-[12px] text-danger @max-[640px]:max-w-[70px]"
+        >
           {keepErr}
         </span>
       )}
-      {renaming && chat && (
-        <RenameDialog chatId={chat.id} title={chat.title} onClose={() => setRenaming(false)} />
-      )}
+      {/* Over the whole page: inside the header, a size container, it could be kept to it. */}
+      {renaming &&
+        chat &&
+        createPortal(
+          <RenameDialog chatId={chat.id} title={chat.title} onClose={() => setRenaming(false)} />,
+          document.body,
+        )}
     </div>
   );
 }
@@ -488,7 +501,9 @@ export function ChatView() {
   return (
     <FileLinkContext.Provider value={openFile}>
       <main className="relative flex min-w-0 flex-1 flex-col lg:min-w-[420px]">
-        <header className="flex h-14 shrink-0 items-center gap-2 px-4 shadow-[inset_0_-1px_0_var(--color-surface)]">
+        {/* A size container: what's in it gives way by the header's own width, which depends on
+            the sidebar and the preview pane too. Raised, so the model list opens over the chat. */}
+        <header className="@container relative z-20 flex h-14 shrink-0 items-center gap-2 px-4 shadow-[inset_0_-1px_0_var(--color-surface)]">
           {!sidebarOpen && (
             <button
               type="button"
