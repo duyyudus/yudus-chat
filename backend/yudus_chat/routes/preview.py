@@ -22,6 +22,7 @@ import hashlib
 import hmac
 import mimetypes
 import os
+import secrets
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -64,9 +65,22 @@ TYPES = {
 }
 TEXT_TYPES = ("text/", "application/json", "application/javascript", "application/xml")
 
-# Documents are shown as a page made from them (document_view.py), which needs no rights at all.
-# Its own address is where a PDF's page pictures come from.
-VIEW_POLICY = "sandbox; default-src 'none'; img-src data: {origin}; style-src 'unsafe-inline'"
+# Keys pressed in a shown page go to that page. This passes Ctrl+P on to the pane, which opens the
+# file picker (PreviewPane.tsx); the page could send the same itself, and nothing more comes of it.
+KEYS = (
+    "addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&!e.shiftKey&&!e.altKey&&"
+    "e.key.toLowerCase()==='p'&&parent!==self&&!e.defaultPrevented){e.preventDefault();"
+    "parent.postMessage('yudus:open-file','*')}})"
+)
+MAX_HTML = 5_000_000  # a bigger page is sent as it is, without KEYS
+
+# Documents are shown as a page made from them (document_view.py), where only KEYS may run: the
+# nonce is new each time, so no script a document brings can have it. Its own address is where a
+# PDF's page pictures come from.
+VIEW_POLICY = (
+    "sandbox allow-scripts; default-src 'none'; script-src 'nonce-{nonce}'; "
+    "img-src data: {origin}; style-src 'unsafe-inline'"
+)
 
 HTML = {".html", ".htm"}
 IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico", ".bmp"}
@@ -253,32 +267,40 @@ async def preview_file(
             raise HTTPException(404, "Not a document")
         origin = f"{request.url.scheme}://{request.url.netloc}"
         return await asyncio.to_thread(_document, found.path, page, origin)
-    return FileResponse(
-        found.path,
-        media_type=content_type(found.path),
-        headers={
-            "Content-Security-Policy": f"sandbox {SANDBOX}",
-            "X-Content-Type-Options": "nosniff",
-            # Module scripts and fetch() from the sandboxed page are cross-origin requests.
-            "Access-Control-Allow-Origin": "*",
-            # Links the page follows mustn't carry the key away.
-            "Referrer-Policy": "no-referrer",
-            "Cache-Control": "no-store",
-        },
-    )
+    headers = {
+        "Content-Security-Policy": f"sandbox {SANDBOX}",
+        "X-Content-Type-Options": "nosniff",
+        # Module scripts and fetch() from the sandboxed page are cross-origin requests.
+        "Access-Control-Allow-Origin": "*",
+        # Links the page follows mustn't carry the key away.
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "no-store",
+    }
+    kind_, size = content_type(found.path), found.path.stat().st_size
+    # A page the browser goes to, not one a script fetches as data.
+    shown = "text/html" in request.headers.get("accept", "")
+    if shown and found.path.suffix.lower() in HTML and size <= MAX_HTML:
+        raw = await asyncio.to_thread(found.path.read_bytes)
+        if not raw.startswith((b"\xff\xfe", b"\xfe\xff")):  # UTF-16 can't be added to like this
+            return Response(
+                raw + f"\n<script>{KEYS}</script>".encode(), media_type=kind_, headers=headers
+            )
+    return FileResponse(found.path, media_type=kind_, headers=headers)
 
 
 def _document(path: Path, page: int | None, origin: str) -> Response:
+    nonce = secrets.token_urlsafe(16)
     headers = {
-        "Content-Security-Policy": VIEW_POLICY.format(origin=origin),
+        "Content-Security-Policy": VIEW_POLICY.format(origin=origin, nonce=nonce),
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer",
         "Cache-Control": "no-store",
     }
+    keys = f'<script nonce="{nonce}">{KEYS}</script>'
     raw = path.read_bytes()
     try:
         if page is None:
-            return HTMLResponse(document_view.page(path.name, raw), headers=headers)
+            return HTMLResponse(document_view.page(path.name, raw) + keys, headers=headers)
         if documents.kind_of(path) != "pdf":
             raise HTTPException(404, "Not a PDF")
         _, _, [picture] = documents.pdf_pages(raw, str(page))
@@ -286,4 +308,4 @@ def _document(path: Path, page: int | None, origin: str) -> Response:
     except documents.DocumentError as exc:
         if page is not None:
             raise HTTPException(404, str(exc)) from None
-        return HTMLResponse(document_view.message(f"{exc}."), headers=headers)
+        return HTMLResponse(document_view.message(f"{exc}.") + keys, headers=headers)

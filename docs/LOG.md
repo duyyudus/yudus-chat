@@ -4,6 +4,20 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-22: Formula results, and Ctrl+P inside previews
+
+The app now calculates the common formulas itself (`calc.py`), so the model, the preview pane and programs that don't calculate see results. The two libraries for this, `formulas` and `pycel`, bring in numpy and more, hence our own. Ctrl+P opens the file picker also after a click inside a shown file.
+
+Compared with LibreOffice 25: about 250 formulas on 30 rows of random data, twice, and a chain of 3,000 rows. All the same but five, where Excel's documented behaviour was kept: three error codes, `COUNTIF` finding the text "12" for 12, and `TRUE` joined to a text.
+
+With Muse-Glimmer, the budget request that had ended with savings of 530 a month was made four more times, and two loan plans. Every final answer was right.
+
+**Surprises**
+- Muse still gets the sum wrong in what it says before it writes the file: two of the four replies began with 530. Both then saw 1,530 in the tool's answer and corrected themselves.
+- Passing a key on takes a script in the page, so the documents' frame allows scripts now; the page's policy allows only ours.
+
+Not tested: Excel itself, the pane in the desktop window, macOS and Linux.
+
 ## 2026-12-22: Making Excel files, and documents in the preview pane
 
 `write_workbook` makes an Excel file from rows and formulas, without Python. The preview pane shows PDF, Word, Excel and PowerPoint files.

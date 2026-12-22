@@ -1,9 +1,10 @@
 """PDF, Word, Excel and PowerPoint files as a page for the preview pane.
 
-Plain HTML without scripts: routes/preview.py sends it with a policy that allows none, nor
-anything from the network, since the files can come from anywhere. PDF pages are pictures,
-loaded as they scroll into view. Word files keep their structure and pictures (mammoth), Excel
-files show as grids. Slides show what is on them, not how it is laid out: the page says so.
+Plain HTML without scripts: routes/preview.py sends it with a policy that allows none but the
+app's own, nor anything from the network, since the files can come from anywhere. PDF pages are
+pictures, loaded as they scroll into view. Word files keep their structure and pictures
+(mammoth), Excel files show as grids. Slides show what is on them, not how it is laid out: the
+page says so.
 """
 
 from __future__ import annotations
@@ -49,8 +50,9 @@ td, th { border: 1px solid #d6d6d0; padding: 3px 8px; vertical-align: top; text-
 .tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 10px; background: #e7e7e3 }
 .tabs label { padding: 3px 12px; border-radius: 6px; cursor: pointer; font-size: 13px }
 .sheet { display: none }
-.sheet table { background: #fff; font-size: 13px; font-variant-numeric: tabular-nums }
-.sheet td { white-space: pre-wrap; max-width: 420px }
+.sheet table { width: max-content; background: #fff; font-size: 13px;
+  font-variant-numeric: tabular-nums }
+.sheet td { white-space: pre-wrap; max-width: 420px; overflow-wrap: break-word }
 .sheet th { background: #f3f3f1; color: #63635d; font-weight: 400; text-align: center }
 .sheet td.n { text-align: right; white-space: nowrap }
 .sheet td.f { color: #63635d; font-style: italic }
@@ -148,7 +150,7 @@ def _workbook(raw: bytes) -> str:
         if s.width > width:
             notes.append(f"Only the first {width} of {s.width} columns are shown.")
         if any(c[:1] == "=" for _, cells in s.rows for c in cells):
-            notes.append("Formulas show without a result until a spreadsheet app saves the file.")
+            notes.append("Formulas shown as such can't be calculated here. A spreadsheet app can.")
         if not s.rows and not s.cut:
             notes.append("This sheet is empty.")
         head = "".join(f"<th>{get_column_letter(c)}</th>" for c in range(1, width + 1))

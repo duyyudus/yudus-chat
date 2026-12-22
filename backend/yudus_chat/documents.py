@@ -11,6 +11,7 @@ nothing is loaded from the network, and a zip that unpacks to far more than its 
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import posixpath
 import struct
@@ -26,6 +27,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
+from . import calc
 from .pdf import MAX_PDF_BYTES, _clean, extract_pdf
 
 KINDS = {
@@ -44,6 +46,7 @@ MAX_DOCUMENT_BYTES = MAX_PDF_BYTES
 MAX_PART_BYTES = 60 * 1024 * 1024  # one XML file in the zip, unpacked
 MAX_UNPACKED_BYTES = 400 * 1024 * 1024  # all of them; pictures count too
 SHEET_SECONDS = 15.0
+CALC_SECONDS = 5.0  # for reading the cells, and again for calculating
 MAX_TEXT_CHARS = 5_000_000
 MAX_FORMULAS = 40  # listed per sheet
 
@@ -574,6 +577,7 @@ def workbook(raw: bytes, max_rows: int | None = None) -> Iterator[Sheet]:
 
     deadline = time.monotonic() + SHEET_SECONDS
     room = MAX_TEXT_CHARS
+    missing = _Missing(raw)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # about parts it can't keep, which only matter for saving
         values = load_workbook(BytesIO(raw), read_only=True, data_only=True)
@@ -582,7 +586,7 @@ def workbook(raw: bytes, max_rows: int | None = None) -> Iterator[Sheet]:
             if room < 0 or time.monotonic() > deadline:
                 yield Sheet(ws.title, ws.sheet_state != "visible", [], 0, [], 0, True)
                 continue
-            sheet = _sheet(ws, formulas[ws.title], deadline, room, max_rows)
+            sheet = _sheet(ws, formulas[ws.title], deadline, room, max_rows, missing)
             room -= sum(len(c) + 3 for _, cells in sheet.rows for c in cells)
             yield sheet
 
@@ -609,7 +613,67 @@ def _excel(pkg: _Package, raw: bytes) -> str:
     return "\n\n".join(out)
 
 
-def _sheet(ws: Any, with_formulas: Any, deadline: float, room: int, max_rows: int | None) -> Sheet:
+class _Missing:
+    """Results of formulas the file has none for: the program that wrote it doesn't calculate.
+    Worked out (calc.py) when the first one is asked for."""
+
+    def __init__(self, raw: bytes) -> None:
+        self.raw = raw
+        self.found: dict[tuple[str, int, int], Any] | None = None
+
+    def get(self, sheet: str, row: int, column: int) -> Any:
+        if self.found is None:
+            self.found = {}
+            with contextlib.suppress(Exception):  # then they stay without a result
+                self.found = self._calculate()
+        return self.found.get((sheet, row, column))
+
+    def _calculate(self) -> dict[tuple[str, int, int], Any]:
+        from openpyxl import load_workbook
+        from openpyxl.worksheet.formula import ArrayFormula
+
+        deadline = time.monotonic() + CALC_SECONDS
+        values = load_workbook(BytesIO(self.raw), read_only=True, data_only=True)
+        formulas = load_workbook(BytesIO(self.raw), read_only=True)
+        if formulas.epoch.year != 1899:  # dates counted from 1904
+            return {}
+        sheets: dict[str, dict[calc.Cell, Any]] = {}
+        known: dict[tuple[str, int, int], Any] = {}
+        for ws, with_formulas in zip(values.worksheets, formulas.worksheets, strict=True):
+            cells = sheets[ws.title] = {}
+            for s in (ws, with_formulas):
+                s.reset_dimensions()
+            for n, (row, frow) in enumerate(
+                zip(ws.iter_rows(), with_formulas.iter_rows(), strict=False), 1
+            ):
+                if time.monotonic() > deadline:
+                    return {}
+                for i, (c, f) in enumerate(zip(row, frow, strict=False), 1):
+                    v = f.value
+                    if v is None:
+                        continue
+                    if f.data_type == "e":
+                        v = calc.ExcelError(v)
+                    elif f.data_type == "f":
+                        array = isinstance(v, ArrayFormula)
+                        one = ":" not in v.ref if array else isinstance(v, str)
+                        # What it can't be asked for (a data table) is a formula it can't read.
+                        v = calc.Formula((v.text if array else v) if one else "=?", array)
+                        if c.value is not None:
+                            error = c.data_type == "e"
+                            known[ws.title, n, i] = calc.ExcelError(c.value) if error else c.value
+                    cells[n, i] = v
+        return calc.calculate(sheets, CALC_SECONDS, known)
+
+
+def _sheet(
+    ws: Any,
+    with_formulas: Any,
+    deadline: float,
+    room: int,
+    max_rows: int | None,
+    missing: _Missing,
+) -> Sheet:
     from openpyxl.utils import get_column_letter
 
     for s in (ws, with_formulas):
@@ -630,8 +694,12 @@ def _sheet(ws: Any, with_formulas: Any, deadline: float, room: int, max_rows: in
                     out.formulas.append(f"{get_column_letter(i)}{n} {formula}")
                 else:
                     out.more_formulas += 1
-                # A program that doesn't calculate leaves formulas without a value.
-                cells.append(_cell(c) if c.value is not None else formula)
+                if c.value is not None:
+                    cells.append(_cell(c))
+                else:
+                    result = missing.get(ws.title, n, i)
+                    shown = None if result is None else show_result(result, f.number_format)
+                    cells.append(formula if shown is None else shown)
             else:
                 cells.append(_cell(c))
         while cells and not cells[-1]:
@@ -646,8 +714,28 @@ def _sheet(ws: Any, with_formulas: Any, deadline: float, room: int, max_rows: in
     return out
 
 
+def show_result(v: Any, number_format: str | None) -> str | None:
+    """A calculated value as it would be read from the file; None if it can't be shown."""
+    from openpyxl.styles.numbers import is_date_format
+
+    if isinstance(v, calc.ExcelError):
+        return v.code
+    plain = number_format in (None, "General")
+    if (is_date_format(number_format or "") and isinstance(v, float)) or (
+        isinstance(v, calc.Day) and plain
+    ):
+        try:
+            v = calc.to_date(v)
+        except (calc.Unknown, calc.ExcelError):
+            return None
+    return _shown(v, number_format)
+
+
 def _cell(c: Any) -> str:
-    v = c.value
+    return _shown(c.value, c.number_format)
+
+
+def _shown(v: Any, number_format: str | None) -> str:
     if v is None:
         return ""
     if isinstance(v, bool):
@@ -655,7 +743,7 @@ def _cell(c: Any) -> str:
     if isinstance(v, dt.datetime):
         return v.date().isoformat() if v.time() == dt.time() else v.isoformat(" ", "seconds")
     if isinstance(v, int | float):
-        if "%" in (c.number_format or ""):
+        if "%" in (number_format or ""):
             return f"{v * 100:.12g}%"
         return f"{v:.15g}" if isinstance(v, float) else str(v)
     return str(v).strip()

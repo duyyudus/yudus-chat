@@ -83,7 +83,11 @@ def test_the_pane_gets_a_page_without_rights(client, tmp_path: Path) -> None:  #
     assert info["kind"] == "document"
     r = client.get(info["url"], params={"view": 1})
     policy = r.headers["content-security-policy"]
-    assert policy.startswith("sandbox; default-src 'none';") and "script" not in policy
+    assert policy.startswith("sandbox allow-scripts; default-src 'none'; script-src 'nonce-")
+    nonce = policy.split("'nonce-")[1].split("'")[0]
+    assert r.text.count("<script") == 1 and f'<script nonce="{nonce}">' in r.text
+    again = client.get(info["url"], params={"view": 1}).headers["content-security-policy"]
+    assert nonce not in again and "unsafe-inline" not in policy.split("style-src")[0]
     assert r.text.count("<img") == 2 and 'src="?page=2"' in r.text
     r = client.get(info["url"], params={"page": 2})
     assert r.headers["content-type"] == "image/png" and r.content.startswith(b"\x89PNG")
@@ -97,3 +101,6 @@ def test_the_pane_gets_a_page_without_rights(client, tmp_path: Path) -> None:  #
     assert "damaged" in client.get(url, params={"view": 1}).text
     url = _info(client, chat, "a.html").json()["url"]
     assert client.get(url, params={"view": 1}).status_code == 404
+    # A page that is opened passes Ctrl+P on; one a script fetches comes as it is.
+    assert client.get(url).text == "<p>"
+    assert "yudus:open-file" in client.get(url, headers={"Accept": "text/html,*/*"}).text

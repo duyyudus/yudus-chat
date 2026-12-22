@@ -51,6 +51,17 @@ function OpenPane({ chatId, path }: { chatId: string; path: string }) {
     refetchInterval: visible ? POLL_MS : false,
     retry: false,
   });
+  // Ctrl+P pressed in the shown page, whose keys don't reach the app (routes/preview.py, KEYS).
+  useEffect(() => {
+    const on = (e: MessageEvent) => {
+      const frame = document.querySelector<HTMLIFrameElement>("iframe[data-preview]");
+      if (e.data === "yudus:open-file" && frame && e.source === frame.contentWindow) {
+        setPicker(chatId);
+      }
+    };
+    window.addEventListener("message", on);
+    return () => window.removeEventListener("message", on);
+  }, [chatId, setPicker]);
   // Changes when the file does, or on Reload: what the body keys its content on.
   const version = data ? `${data.mtime}:${data.size}:${nonce}` : String(nonce);
   return (
@@ -194,6 +205,7 @@ function PreviewBody({ info, version }: { info: PreviewInfo; version: string }) 
   if (info.kind === "html") {
     return (
       <iframe
+        data-preview
         key={version}
         title={info.path}
         src={info.url}
@@ -204,13 +216,14 @@ function PreviewBody({ info, version }: { info: PreviewInfo; version: string }) 
     );
   }
   if (info.kind === "document") {
-    // A page the backend makes from the PDF or Office file; it needs no rights.
+    // A page the backend makes from the PDF or Office file. Its policy allows one script, ours.
     return (
       <iframe
+        data-preview
         key={version}
         title={info.path}
         src={`${info.url}?view=1`}
-        sandbox=""
+        sandbox="allow-scripts"
         referrerPolicy="no-referrer"
         className="size-full border-0 bg-white"
       />

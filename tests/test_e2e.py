@@ -296,6 +296,7 @@ def test_documents_in_the_preview_pane(
     book.active.append(["Tea", 3])
     book.create_sheet("Stock").append(["Oolong", "<script>alert(1)</script>"])
     book.save(folder / "teas.xlsx")
+    (folder / "site.html").write_text("<p>Hello</p>")
     api = f"{base_url}/api"
     endpoint = httpx.get(f"{api}/endpoints").json()[0]["id"]
     chat = httpx.post(
@@ -306,8 +307,9 @@ def test_documents_in_the_preview_pane(
     with open_app(f"{base_url}/chat/{chat}") as page:
         expect(page.get_by_role("button", name="Tools")).to_be_visible()
 
-        def show(name: str, button: str) -> Any:
-            page.get_by_role("button", name=button).click()
+        def show(name: str, button: str | None) -> Any:
+            if button:
+                page.get_by_role("button", name=button).click()
             page.get_by_label("File name").fill(name)
             page.get_by_role("option", name=name).click()
             return page.frame_locator(f'iframe[title="{name}"]')
@@ -318,11 +320,18 @@ def test_documents_in_the_preview_pane(
         expect(frame.get_by_role("cell", name="Oolong")).to_be_visible()
         expect(frame.get_by_role("cell", name="Tea")).to_be_hidden()
 
-        frame = show("two.pdf", "Open another file")
+        page.keyboard.press("Control+p")  # the keys go to the document, which was clicked last
+        frame = show("two.pdf", None)
         expect(frame.get_by_role("img")).to_have_count(2)
         # The page's picture got through its own policy.
         expect(frame.get_by_role("img", name="Page 1")).to_have_js_property("complete", True)
         assert frame.get_by_role("img", name="Page 1").evaluate("i => i.naturalWidth") > 100
+        frame.get_by_role("img", name="Page 1").click()
+        page.keyboard.press("Control+p")
+        frame = show("site.html", None)
+        frame.get_by_text("Hello").click()
+        page.keyboard.press("Control+p")
+        expect(page.get_by_label("File name")).to_be_focused()
 
 
 def test_side_question(base_url: str) -> None:

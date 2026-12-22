@@ -3,7 +3,8 @@
 The model gives plain rows, as it would for a CSV file. Dates and percentages become real ones,
 the first row is a header, and columns get a fitting width. Formulas are checked before
 anything is written: Excel calls a file with a broken formula damaged, and the model wouldn't
-hear of it. Nothing calculates them here; Excel does when the file is opened.
+hear of it. calc.py works out their results, which go in the file and in the tool's answer: the
+model would otherwise guess them. Excel calculates them again when it opens the file.
 
 It writes whole files. A change is shown, asked about and undone like `write_file`'s.
 """
@@ -15,10 +16,12 @@ import datetime as dt
 import io
 import json
 import re
+import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .. import documents
+from .. import calc, documents
 from . import files
 from .files import FileToolError, Folder, Planned
 from .registry import Tool, ToolContext, ToolResult
@@ -27,6 +30,7 @@ MAX_SHEETS = 50
 MAX_CELLS = 200_000
 MAX_CELL_CHARS = 32_767  # Excel's limit
 MAX_WIDTH = 60
+MAX_RESULTS = 60  # said in the tool's answer
 
 _DATE = re.compile(r"\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d)?)?")
 _PERCENT = re.compile(r"-?\d{1,15}(?:\.(\d{1,10}))?%")
@@ -202,8 +206,19 @@ def _value(v: Any, sheets: set[str], where: str) -> tuple[Any, str | None]:
     return v, None
 
 
-def build(sheets: list[dict[str, Any]]) -> tuple[bytes, int, int]:
-    """The workbook, its number of rows, and of formulas."""
+Place = tuple[str, int, int]  # sheet, row, column
+
+
+@dataclass(slots=True)
+class Built:
+    data: bytes
+    rows: int
+    formulas: list[Place]
+    results: dict[Place, Any]  # of the formulas that could be calculated
+    formats: dict[Place, str]
+
+
+def build(sheets: list[dict[str, Any]]) -> Built:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font
     from openpyxl.utils import get_column_letter
@@ -211,10 +226,13 @@ def build(sheets: list[dict[str, Any]]) -> tuple[bytes, int, int]:
     wb = Workbook()
     wb.remove(wb.active)
     names = {s["name"].lower() for s in sheets}
-    rows = formulas = cells = 0
+    rows = cells = 0
+    formulas: list[Place] = []
+    values: dict[str, dict[calc.Cell, Any]] = {}
     for s in sheets:
         ws = wb.create_sheet(s["name"])
         widths: dict[int, int] = {}
+        kept = values[s["name"]] = {}
         for r, row in enumerate(s["rows"], 1):
             rows += 1
             cells += len(row)
@@ -230,7 +248,9 @@ def build(sheets: list[dict[str, Any]]) -> tuple[bytes, int, int]:
                 cell = ws.cell(r, c)
                 formula = isinstance(value, str) and value.startswith("=") and len(value) > 1
                 cell.value = value
-                formulas += formula
+                kept[r, c] = calc.Formula(value) if formula else value
+                if formula:
+                    formulas.append((s["name"], r, c))
                 if isinstance(value, str) and not formula:
                     cell.data_type = "s"  # not "#N/A" or "=" as something else
                     if "\n" in value:
@@ -251,9 +271,105 @@ def build(sheets: list[dict[str, Any]]) -> tuple[bytes, int, int]:
             ws.column_dimensions[get_column_letter(c)].width = width
         if s["header"] and len(s["rows"]) > 1:
             ws.freeze_panes = "A2"
+    results = calc.calculate(values) if formulas else {}
+    formats = {}
+    for name, r, c in formulas:
+        cell, result = wb[name].cell(r, c), results.get((name, r, c))
+        if isinstance(result, calc.Day) and cell.number_format == "General":
+            cell.number_format = "yyyy-mm-dd" + (" hh:mm" if result % 1 else "")
+        formats[name, r, c] = cell.number_format
     out = io.BytesIO()
     wb.save(out)
-    return out.getvalue(), rows, formulas
+    data = out.getvalue()
+    if results:
+        data = _with_results(data, [s["name"] for s in sheets], results)
+    return Built(data, rows, formulas, results, formats)
+
+
+def _with_results(data: bytes, names: list[str], results: dict[Place, Any]) -> bytes:
+    """The workbook with the formulas' results in it, which openpyxl can't write. Programs that
+    don't calculate read them."""
+    from lxml import etree
+    from openpyxl.utils.cell import coordinate_to_tuple
+
+    out = io.BytesIO()
+    with (
+        zipfile.ZipFile(io.BytesIO(data)) as old,
+        zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as new,
+    ):
+        parts = {f"xl/worksheets/sheet{i}.xml": n for i, n in enumerate(names, 1)}
+        for item in old.infolist():
+            raw = old.read(item)
+            if item.filename in parts:
+                root = etree.fromstring(raw)
+                for f in root.iter("{*}f"):
+                    cell = f.getparent()
+                    at = (parts[item.filename], *coordinate_to_tuple(cell.get("r")))
+                    if at in results:
+                        _put(cell, results[at])
+                raw = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+            new.writestr(item, raw)
+    return out.getvalue()
+
+
+def _put(cell: Any, result: Any) -> None:
+    from lxml import etree
+
+    kind, value = None, ""
+    if isinstance(result, bool):
+        kind, value = "b", str(int(result))
+    elif isinstance(result, int | float):
+        value = repr(float(result)).removesuffix(".0")
+    elif isinstance(result, calc.ExcelError):
+        kind, value = "e", result.code
+    else:
+        kind, value = "str", result
+    cell.attrib.pop("t", None)
+    if kind:
+        cell.set("t", kind)
+    v = cell.find("{*}v")
+    if v is None:
+        v = etree.SubElement(cell, cell.tag.rpartition("}")[0] + "}v")
+    v.text = value
+
+
+def _said(built: Built, sheets: int) -> str:
+    """What the formulas give, for the model."""
+    if not built.formulas:
+        return ""
+    from openpyxl.utils import get_column_letter
+
+    done, open_, errors = [], [], []
+    for at in built.formulas:
+        name, r, c = at
+        where = f"{name}!{get_column_letter(c)}{r}" if sheets > 1 else f"{get_column_letter(c)}{r}"
+        shown = None
+        if at in built.results:
+            shown = documents.show_result(built.results[at], built.formats[at])
+        if shown is None:
+            open_.append(where)
+            continue
+        done.append(f"{where} = {shown[:80]}")
+        if isinstance(built.results[at], calc.ExcelError):
+            errors.append(f"{where} gives {shown}")
+    out = ""
+    if done:
+        out += f"\nResults of the formulas: {'; '.join(done[:MAX_RESULTS])}"
+        if len(done) > MAX_RESULTS:
+            out += f"; and {len(done) - MAX_RESULTS} more, which read_file shows"
+        out += "."
+    if errors:
+        out += f"\nCheck: {_few(errors)}."
+    if open_:
+        out += (
+            f"\nNot calculated here, only when the file is opened in Excel: {_few(open_)}. Don't "
+            "tell the user what they give unless you work it out with a tool."
+        )
+    return out
+
+
+def _few(items: list[str]) -> str:
+    return ", ".join(items[:10]) + (f" and {len(items) - 10} more" if len(items) > 10 else "")
 
 
 def _too_long(sheets: list[dict[str, Any]]) -> str:
@@ -265,7 +381,7 @@ def _too_long(sheets: list[dict[str, Any]]) -> str:
             if longer:
                 more = " and more" if len(longer) > 5 else ""
                 return (
-                    f" Check {s['name']}: the header has {rows[0]} cells, but row "
+                    f"\nCheck {s['name']}: the header has {rows[0]} cells, but row "
                     f"{', '.join(longer[:5])}{more} has more."
                 )
     return ""
@@ -282,7 +398,8 @@ def _text_of(path: Path) -> str | None:
 def plan(folder: Folder, path: Path, sheets: list[dict[str, Any]]) -> Planned:
     files._check_writable(folder, path)
     rel = folder.rel(path)
-    data, rows, formulas = build(sheets)
+    built = build(sheets)
+    data, rows = built.data, built.rows
     created = not path.exists()
     meta: dict[str, Any] = {
         "path": rel,
@@ -297,12 +414,7 @@ def plan(folder: Folder, path: Path, sheets: list[dict[str, Any]]) -> Planned:
     meta.update(files.file_diff(None if created else _text_of(path), after))
     what = f"{files._count(len(sheets), 'sheet')}, {files._count(rows, 'row')}"
     text = f"{'Created' if created else 'Replaced'} {rel} ({what})."
-    if formulas:
-        text += (
-            f" {files._count(formulas, 'formula')}, not calculated: that happens when the file is "
-            "opened in Excel, and read_file shows them without results. Don't tell the user a "
-            "result you haven't calculated with a tool; say where it is in the file instead."
-        )
+    text += _said(built, len(sheets))
     return Planned(path, data, text + _too_long(sheets), meta)
 
 
@@ -341,9 +453,10 @@ TOOL = Tool(
         "text, true or false, null for empty, a date as 2026-06-30, a percentage as 12.5%, or a "
         "formula starting with =, like =SUM(B2:B9), with English function names and commas. Use "
         "formulas for totals and anything worked out from other cells, so the file stays right "
-        "when a number changes. Row 1 is the header (bold and frozen). It writes the whole file: "
-        "an existing one is replaced, and its formatting, charts and other sheets are lost, so "
-        "don't use it to change a workbook the user made unless they agree; write a new file."
+        "when a number changes; the answer gives their results. Row 1 is the header (bold and "
+        "frozen). It writes the whole file: an existing one is replaced, and its formatting, "
+        "charts and other sheets are lost, so don't use it to change a workbook the user made "
+        "unless they agree; write a new file."
     ),
     parameters={
         "type": "object",

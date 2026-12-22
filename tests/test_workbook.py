@@ -25,7 +25,11 @@ async def write(folder: Path, sheets, path: str = "out/a.xlsx") -> ToolResult:
 async def test_rows_become_a_workbook(tmp_path: Path) -> None:
     rows = [*ROWS, ["Total", "=SUM(B2:B3)", None], ["007", "a\nb", True]]
     r = await write(tmp_path, [{"name": "Sales", "rows": rows, "formats": {"b": "#,##0.00"}}])
-    assert r.text.startswith("Created out/a.xlsx (1 sheet, 5 rows). 1 formula, not calculated")
+    assert r.text == (
+        "Created out/a.xlsx (1 sheet, 5 rows).\nResults of the formulas: B4 = 1299.5."
+    )
+    # The result is in the file too, for programs that don't calculate.
+    assert load_workbook(tmp_path / "out" / "a.xlsx", data_only=True)["Sales"]["B4"].value == 1299.5
     assert r.summary == "Created" and r.meta["added"] > 5 and r.meta["removed"] == 0
     ws = load_workbook(tmp_path / "out" / "a.xlsx")["Sales"]
     assert ws["A2"].value == dt.datetime(2026, 1, 31) and ws["A2"].number_format == "yyyy-mm-dd"
@@ -72,6 +76,26 @@ async def test_formats_for_rows_and_ranges_and_a_row_too_long(tmp_path: Path) ->
     got = [ws[c].number_format for c in ("B2", "C2", "B3", "C3", "D3")]
     assert got == ["0.00", "0.00", "0%", "0.0%", "0%"]
     assert r.text.endswith("Check S: the header has 3 cells, but row 3 has more.")
+
+
+async def test_what_it_says_about_formulas(tmp_path: Path) -> None:
+    rows = [
+        ["a", "b"],
+        ["2026-01-31", "=EOMONTH(A2,1)"],
+        ["x", "=1/0"],
+        ["y", '=INDIRECT("A1")'],
+        ["z", '="<"&A3'],
+        ["t", "=A2<A3"],
+    ]
+    r = await write(tmp_path, [{"name": "S", "rows": rows}])
+    assert "B2 = 2026-02-28; B3 = #DIV/0!; B5 = <x; B6 = TRUE." in r.text
+    assert "Check: B3 gives #DIV/0!." in r.text
+    assert "Not calculated here, only when the file is opened in Excel: B4." in r.text
+    path = tmp_path / "out" / "a.xlsx"
+    ws = load_workbook(path, data_only=True)["S"]
+    assert ws["B2"].value == dt.datetime(2026, 2, 28)
+    assert [ws[c].value for c in ("B3", "B4", "B5", "B6")] == ["#DIV/0!", None, "<x", True]
+    assert load_workbook(path)["S"]["B5"].value == '="<"&A3'
 
 
 def test_formulas_are_checked() -> None:

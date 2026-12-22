@@ -125,7 +125,7 @@ def test_excel() -> None:
     assert extract("sales.xlsx", sales()) == (
         "## Sheet: Sales\n| row | A | B | C |\n| 1 | Month | Income | Share |\n"
         "| 2 | 2026-01-31 | 1200.5 | 25% |\n| 3 | 2026-02-28 09:30:00 | 0.3 | TRUE |\n"
-        "| 5 |  | =SUM(B2:B3) |\nFormulas:\nB5 =SUM(B2:B3)\n\n## Sheet: Old (hidden)\n(empty)"
+        "| 5 |  | 1200.8 |\nFormulas:\nB5 =SUM(B2:B3)\n\n## Sheet: Old (hidden)\n(empty)"
     )
 
 
