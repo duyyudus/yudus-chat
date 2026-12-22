@@ -129,6 +129,16 @@ def test_zoom_is_read_and_reset_on_the_window_thread(monkeypatch) -> None:
     assert view.ZoomFactor == 1.0
     assert len(invoked) == 2
 
+    # pywebview turns off the browser's own Ctrl and +, - and 0, so the page asks for steps.
+    assert [api.step_zoom(True) for _ in range(2)] == [1.1, 1.25]
+    assert [api.step_zoom(False) for _ in range(3)] == [1.1, 1.0, 0.9]
+    view.ZoomFactor = 1.2000000476837158  # between two steps, as after Ctrl and the wheel
+    assert api.step_zoom(True) == 1.25
+    view.ZoomFactor = 5.0
+    assert api.step_zoom(True) == 5.0
+    view.ZoomFactor = 0.25
+    assert api.step_zoom(False) == 0.25
+
 
 def test_save_url_only_takes_api_paths() -> None:
     api = desktop.DesktopApi("http://127.0.0.1:1")

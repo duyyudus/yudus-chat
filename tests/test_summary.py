@@ -75,6 +75,7 @@ class SummaryLLM(FakeLLM):
     def __init__(self) -> None:
         super().__init__()
         self.limit = 10**9
+        self.needs_tokens = 0  # with fewer it only thinks: an empty answer
         self.summary_bodies: list[dict] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -87,9 +88,8 @@ class SummaryLLM(FakeLLM):
                 # Like llama.cpp: the prompt's size and the context, in tokens (~3 chars each).
                 err["error"].update(n_prompt_tokens=size // 3 + 600, n_ctx=self.limit // 3 + 2100)
                 return httpx.Response(400, json=err)
-            return httpx.Response(
-                200, json={"choices": [{"message": {"content": "Summary:\nTea talk so far."}}]}
-            )
+            text = "" if body["max_tokens"] < self.needs_tokens else "Summary:\nTea talk so far."
+            return httpx.Response(200, json={"choices": [{"message": {"content": text}}]})
         return super().__call__(request)
 
 
@@ -134,6 +134,20 @@ def test_summary_shrinks_until_it_fits(setup: tuple[TestClient, SummaryLLM, str]
     assert len(llm.summary_bodies) >= 2
     last = llm.summary_bodies[-1]["messages"][1]["content"]
     assert "Question 0" in last and "Question 5" in last and "left out to fit" in last
+
+
+def test_a_model_that_only_thought_gets_more_room(
+    setup: tuple[TestClient, SummaryLLM, str],
+) -> None:
+    """Some models think whatever they're told, and spend all of the summary's tokens on it."""
+    client, llm, chat_id = setup
+    llm.say("Tea comes from China.")
+    say(client, chat_id, "Where does tea come from?")
+    llm.needs_tokens = 5000
+    res = client.post(f"/api/chats/{chat_id}/summary")
+    assert res.status_code == 200, res.text
+    assert res.json()["summary"] == "Tea talk so far."
+    assert [b["max_tokens"] for b in llm.summary_bodies] == [1500, 8000]
 
 
 def test_summary_errors(setup: tuple[TestClient, SummaryLLM, str]) -> None:

@@ -178,9 +178,9 @@ Replies run as background tasks, at most one per chat, not inside the request: c
 
 ## 6. Writing a reply
 
-1. **Request:** the system prompt (`{date}` filled in), plus the date and short notes on citing and untrusted web text when tools are on, then the active path. Failed replies are left out. Images go only to vision models; others get a note. Text files go inline as `<file name="…">`, cut at 200,000 characters.
+1. **Request:** the system prompt (`{date}` filled in), plus the date and short notes on citing and untrusted web text when tools are on, then the active path. A reply that failed before any tool ran is left out; one that failed, was stopped or was interrupted later keeps its tool rounds, with a note, since files it changed stay changed. Images go only to vision models; others get a note. Text files go inline as `<file name="…">`, cut at 200,000 characters.
 2. **Stream:** `reasoning_content`, `reasoning` and `<think>` tags become reasoning. Tool calls are put together from deltas.
-3. **Tools:** a round's calls run in parallel, then the loop goes on. After **max tool rounds** (default 8) the model gets `tool_choice: "none"` and must answer.
+3. **Tools:** a round's calls run in parallel, then the loop goes on. After **max tool rounds** (8; 100 in a chat with a folder, a setting of its own) the model gets `tool_choice: "none"` and a note saying why, and must answer with what is done and what is left. The reply is saved when a round's calls start and end, so closing the app loses at most the text being written.
 4. **Title:** the first message is a provisional title; after the first reply the model writes a 2–6 word one, unless the chat was renamed, is temporary, or the setting is off.
 
 **Loose arguments.** Local models are careless, so broken JSON is repaired, aliases are mapped (`q` → `query`) and types coerced. `"true"` / `"false"` become booleans. An identical call within a reply reuses the first result, except for the file tools, whose results change as files do. Any failure goes back to the model as the tool's result and never ends the reply. Calls written as `<tool_call>{json}</tool_call>` text are read only if turned on (app-wide or per model).
@@ -195,8 +195,8 @@ Replies run as background tasks, at most one per chat, not inside the request: c
 
 ### Long conversations
 - The header shows used / total context: amber from 70 %, red from 90 %. From 85 % a bar offers Continue in a new chat and New chat.
-- **Context full** is recognised from the server's error. The request is sent once more with older tool results replaced by a one-line note, since fetched pages are usually the bulk; the round being answered keeps its results. The reply says how many were left out. If it still doesn't fit, it fails with the token counts when known. Ollama cuts the prompt itself and says nothing.
-- **Continue in a new chat:** the model summarises the active branch and the summary goes into a new chat's message box to edit. Nothing is sent and the old chat doesn't change. The transcript has no tool results, reasoning or file contents, long messages are cut in the middle (the question is usually at either end), and it is shrunk and sent again if it doesn't fit.
+- **Context full** is recognised from the server's error. The request is sent once more with older tool results replaced by a short note, since fetched pages are usually the bulk; the round being answered keeps its results. The note tells the model not to quote the result from memory but to call the tool again. The reply says how many were left out. If it still doesn't fit, it fails with the token counts when known. Ollama cuts the prompt itself and says nothing.
+- **Continue in a new chat:** the model summarises the active branch and the summary goes into a new chat's message box to edit. Nothing is sent and the old chat doesn't change. The transcript has no tool results, reasoning or file contents, long messages are cut in the middle (the question is usually at either end), and it is shrunk and sent again if it doesn't fit. If the answer is empty (a model that thinks even when told not to), it is asked once more with room to think.
 - Automatic compaction in place was left out: it gets tangled with branches and regenerate, is slow at the worst moment, and hides what the model is told.
 
 ### Side questions
@@ -324,7 +324,7 @@ Source Serif 4 for replies (or sans, a setting), Inter for the interface, JetBra
 `--app` runs the backend in a thread of the same process and loads it over HTTP, like a tab.
 
 - If an app already has the data folder, the window uses its server. When that app closes, `BackendKeeper` starts a server here, on the same port if possible, because localStorage belongs to the address.
-- The JS bridge (`lib/desktop.ts`) is for save and folder dialogs, the taskbar flash and the zoom level (shown in the header when it isn't 100%; click to reset; Windows only). Backups are streamed to the chosen file by the backend.
+- The JS bridge (`lib/desktop.ts`) is for save and folder dialogs, the taskbar flash and the zoom level (shown in the header when it isn't 100%; click to reset; Windows only). pywebview turns the browser's own shortcut keys off, so the page handles Ctrl and +, - or 0 there itself. Backups are streamed to the chosen file by the backend.
 - Links to other sites open in the system browser.
 - Size, position and maximized are kept in `<data dir>/window.json`; a position off every screen is dropped.
 - On Linux the scripts use browser mode: the window needs GTK or Qt bindings, which uv doesn't install.

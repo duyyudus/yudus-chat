@@ -3,6 +3,7 @@ import { confirmDelete, goNewChat } from "@/features/chat/actions";
 import { replyText } from "@/features/chat/derive";
 import { selectPath, useChat } from "@/features/chat/store";
 import { copyText } from "@/lib/clipboard";
+import { zoomWindow } from "@/lib/desktop";
 import { focusComposer } from "@/lib/focus";
 import { usePreview } from "@/features/preview/store";
 import { useUi } from "./ui";
@@ -25,6 +26,7 @@ export const SHORTCUTS: { keys: string[]; label: string }[] = [
   { keys: [MOD, "↑"], label: "Edit your last message (message box empty)" },
   { keys: [MOD, "Shift", "C"], label: "Copy the last reply" },
   { keys: [MOD, "Shift", "Backspace"], label: "Delete this chat" },
+  { keys: [MOD, "+"], label: `Zoom in (${MOD}+-: out, ${MOD}+0: back to 100%)` },
   { keys: [MOD, "/"], label: "Keyboard shortcuts" },
 ];
 
@@ -66,6 +68,15 @@ function focusSearch() {
   }, 0);
 }
 
+/** The zoom a key asks for with Ctrl held. "=" is the + key without Shift. */
+const ZOOM_KEYS: Record<string, "in" | "out" | "reset"> = {
+  "+": "in",
+  "=": "in",
+  "-": "out",
+  _: "out",
+  "0": "reset",
+};
+
 /** App-wide keyboard shortcuts. Typing in a field only triggers the ones with a modifier. */
 export function useShortcuts() {
   useEffect(() => {
@@ -87,6 +98,11 @@ export function useShortcuts() {
       if (key === "/") {
         e.preventDefault();
         ui.setShortcutsOpen(!ui.shortcutsOpen);
+        return;
+      }
+      const zoom = ZOOM_KEYS[key];
+      if (zoom) {
+        if (zoomWindow(zoom)) e.preventDefault();
         return;
       }
       if (modal) return;

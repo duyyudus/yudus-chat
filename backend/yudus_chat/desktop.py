@@ -136,6 +136,28 @@ class WindowTracker:
 # --- the bridge -------------------------------------------------------------------------------
 
 
+# The zoom steps of Chromium's own Ctrl and + or -.
+ZOOM_LEVELS = (
+    0.25,
+    0.33,
+    0.5,
+    0.67,
+    0.75,
+    0.8,
+    0.9,
+    1.0,
+    1.1,
+    1.25,
+    1.5,
+    1.75,
+    2.0,
+    2.5,
+    3.0,
+    4.0,
+    5.0,
+)
+
+
 class DesktopApi:
     """Exposed to the page as `window.pywebview.api`. Only file dialogs, the
     taskbar and the zoom go through here: everything else stays on HTTP so browser mode is the
@@ -230,6 +252,22 @@ class DesktopApi:
             return float(view.ZoomFactor)
 
         return self._on_webview(reset)
+
+    def step_zoom(self, up: bool) -> float | None:
+        """One step in or out. The page asks for it on Ctrl and + or -: pywebview turns the
+        browser's own shortcut keys off."""
+
+        def step(view: Any) -> float:
+            now = float(view.ZoomFactor)
+            if up:
+                view.ZoomFactor = next((z for z in ZOOM_LEVELS if z > now + 0.01), ZOOM_LEVELS[-1])
+            else:
+                view.ZoomFactor = next(
+                    (z for z in reversed(ZOOM_LEVELS) if z < now - 0.01), ZOOM_LEVELS[0]
+                )
+            return float(view.ZoomFactor)
+
+        return self._on_webview(step)
 
     def _on_webview(self, fn: Callable[[Any], float]) -> float | None:
         """Run `fn` with the WebView2 control, on the window's own thread (Windows only)."""

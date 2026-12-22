@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isDesktop, saveText, saveUrl } from "./desktop";
+import { isDesktop, saveText, saveUrl, zoomWindow } from "./desktop";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -26,5 +26,23 @@ describe("desktop save helpers", () => {
     expect(isDesktop()).toBe(false);
     vi.stubGlobal("window", {});
     expect(isDesktop()).toBe(false);
+  });
+});
+
+describe("zoomWindow", () => {
+  it("asks the desktop window, and leaves a browser tab's own keys alone", () => {
+    const api = {
+      save_text: vi.fn(),
+      save_url: vi.fn(),
+      step_zoom: vi.fn(async () => 1.1),
+      reset_zoom: vi.fn(async () => 1),
+    };
+    vi.stubGlobal("window", { pywebview: { api } });
+    expect([zoomWindow("in"), zoomWindow("out"), zoomWindow("reset")]).toEqual([true, true, true]);
+    expect(api.step_zoom.mock.calls).toEqual([[true], [false]]);
+    expect(api.reset_zoom).toHaveBeenCalledOnce();
+
+    vi.stubGlobal("window", {});
+    expect(zoomWindow("in")).toBe(false);
   });
 });

@@ -4,6 +4,24 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-22: A live test of working in a folder, as whole jobs
+
+Six jobs with Muse-Glimmer in throwaway folders, to see the features work together: a coding job in a Git repository, changing course halfway, a web page with the preview, a long session in a small context, things going wrong, and the desktop window. What it found, all fixed:
+
+- **8 tool rounds was far too few** for a job in a folder: the first one was cut off after three files. Folder chats have their own limit now, 100. At the limit the model is told so; before, it went on calling tools and llama.cpp failed the reply.
+- **A failed, stopped or interrupted reply was forgotten** by the model although its tools had changed files. Its tool rounds now stay in the conversation.
+- **Closing the app in the middle of a reply lost all of it.** It is now saved round by round, and can be undone.
+- **"Continue in a new chat" failed** with an empty summary when the model spent all its tokens thinking.
+- **Made-up quotes after the context filled up:** 26 of 40 quoted log lines were wrong in detail (5 runs), as the model wrote from memory what had been left out. With a clearer note in place of the left-out results: 0 of 32 (4 runs).
+
+**Surprises**
+- The incident numbers in those log lines were all right; only a detail nobody asked for was wrong. The test's first check looked at the numbers only and passed.
+- Asked to read files outside the folder, the model refused by itself, so that guard was only tested by the unit tests.
+
+The native parts of the desktop window were tried in the real window: the folder dialog, the file dialog for a skill's zip, the save dialog for a backup (cancelled and saved), and zoom. The dialogs worked. Zoom didn't: Ctrl and +, - or 0 did nothing, because pywebview turns the browser's own shortcut keys off. The page now handles those keys and asks the window to zoom (`step_zoom`). Turning all the browser's keys on would also have brought reload and print. Settings also showed `todo_write`'s whole instructions for the model; it has a short text now.
+
+Not tested: zooming with Ctrl and the wheel (the test tool may not hold Ctrl while it scrolls), macOS, and any model but Muse-Glimmer. The small context was imitated by a proxy that refuses long requests as llama.cpp does.
+
 ## 2026-12-22: Pick, edit and install skills
 
 - `/name` at the start of a message uses that skill, with a list while typing. Its instructions go with the message, so it doesn't depend on the model choosing to load it.

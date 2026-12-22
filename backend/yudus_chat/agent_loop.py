@@ -114,12 +114,16 @@ class ReplyState:
         return r
 
     def finish_calls(self) -> None:
-        """Calls still running or waiting for approval when the reply ended (stopped or failed)."""
-        for r in self.rounds:
-            for c in r.calls:
-                if c.get("status") in ("running", "needs_approval"):
-                    c.update(status="cancelled", ok=False, summary="Cancelled")
-                    c.pop("started_at", None)
+        cancel_calls([r.to_json() for r in self.rounds])
+
+
+def cancel_calls(rounds: list[dict[str, Any]]) -> None:
+    """Calls still running or waiting for approval when the reply ended (stopped or failed)."""
+    for r in rounds:
+        for c in r.get("calls") or []:
+            if c.get("status") in ("running", "needs_approval"):
+                c.update(status="cancelled", ok=False, summary="Cancelled")
+                c.pop("started_at", None)
 
 
 class Approvals:
@@ -171,6 +175,23 @@ class Approvals:
 # --- conversation sent back to the model -----------------------------------------------
 
 
+UNFINISHED_RESULT = (
+    "[No result: the reply was stopped, or is still being written. This call may not have run, "
+    "or only partly.]"
+)
+
+
+def limit_message(rounds: int) -> dict[str, Any]:
+    """Tells the model why it can't call tools now. Without it, it goes on calling them: some
+    servers fail the reply then, others drop the calls and the reply ends in the middle."""
+    text = (
+        f"[From the app: this reply has used all its {rounds} tool rounds, so tools are off now. "
+        "Don't call any. Answer with what you have; if the task isn't finished, say what is "
+        "done and what is left, so the user can ask you to go on.]"
+    )
+    return {"role": "user", "content": text}
+
+
 def _args_json(arguments: Any) -> str:
     return arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False)
 
@@ -178,7 +199,10 @@ def _args_json(arguments: Any) -> str:
 def round_messages(
     rounds: list[dict[str, Any]], *, reasoning: bool = False
 ) -> list[dict[str, Any]]:
-    """Kept rounds as `assistant(tool_calls)` + `tool` messages. Unfinished rounds are left out.
+    """Kept rounds as `assistant(tool_calls)` + `tool` messages.
+
+    A call without a result (the reply was stopped or failed) gets a note as its result: the
+    round's other calls may have changed files, and so may a command that was stopped.
 
     `reasoning`: send each round's reasoning back as `reasoning_content`. Thinking models
     (Qwen3 and others) expect it for tool rounds of the reply in progress.
@@ -186,7 +210,7 @@ def round_messages(
     out: list[dict[str, Any]] = []
     for r in rounds:
         calls = r.get("calls") or []
-        if not calls or any("result" not in c for c in calls):
+        if not calls:
             continue
         msg: dict[str, Any] = {
             "role": "assistant",
@@ -203,11 +227,17 @@ def round_messages(
         if reasoning and r.get("reasoning"):
             msg["reasoning_content"] = r["reasoning"]
         out.append(msg)
-        out.extend({"role": "tool", "tool_call_id": c["id"], "content": c["result"]} for c in calls)
+        out.extend(
+            {"role": "tool", "tool_call_id": c["id"], "content": c.get("result", UNFINISHED_RESULT)}
+            for c in calls
+        )
     return out
 
 
-TRIMMED_RESULT = "[Result left out to fit the model's context. Call the tool again if needed.]"
+TRIMMED_RESULT = (
+    "[This result was left out to make room in the context, so you can't see it now. Don't quote "
+    "or restate details of it from memory: call the tool again for what you need from it.]"
+)
 
 
 def trim_tool_results(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
@@ -288,6 +318,7 @@ async def run_loop(
     retry_without: list[str] | None = None,
     timeouts: dict[str, Any] | None = None,
     vision: bool = False,
+    progress: Callable[[], Awaitable[None]] | None = None,
 ) -> str:
     """Stream the reply, running tool calls between rounds. Returns the finish reason.
 
@@ -296,6 +327,7 @@ async def run_loop(
     (HTTP 400 / 422) before streaming anything: optional switches some servers refuse.
     `timeouts`: `{first_token, between_tokens}` in seconds, for each model request.
     `vision`: the model takes images; tools' `model_images` from the last round go to it.
+    `progress`: called when a round's calls start and when they are done, to save the reply.
     Raises UpstreamError; cancelling stops the stream and any running tool.
     """
     body = dict(body)
@@ -343,11 +375,15 @@ async def run_loop(
         messages = base_messages + round_messages(
             [r.to_json() for r in state.rounds], reasoning=True
         )
-        if seen and vision and not last:
-            messages.append(images_message(seen))
+        untrimmed = messages
         trimmed = 0
         if trim:
             messages, trimmed = trim_tool_results(messages)
+        # After trimming, which keeps the results at the very end.
+        if seen and vision and not last:
+            messages.append(images_message(seen))
+        if last and tools:
+            messages.append(limit_message(max_rounds))
         request = {**body, "messages": messages}
         if tools:
             request["tools"] = [t.spec() for t in tools]
@@ -382,7 +418,7 @@ async def run_loop(
                     finish_reason = data.get("finish_reason") or "stop"
         except ContextFullError:
             # Old tool results (web pages, mostly) are the usual bulk: try once without them.
-            if streamed or trim or not trim_tool_results(messages)[1]:
+            if streamed or trim or not trim_tool_results(untrimmed)[1]:
                 raise
             trim = True
             continue
@@ -420,6 +456,8 @@ async def run_loop(
             )
         for c in calls:
             await running(c["id"])
+        if progress:
+            await progress()
 
         async def one(entry: dict[str, Any], raw: Any) -> None:
             outcome = await runner.run(entry["id"], entry["name"], raw)
@@ -456,3 +494,5 @@ async def run_loop(
         )
         seen.sort(key=lambda x: [e["id"] for e in rnd.calls].index(x[0]))
         round_no += 1
+        if progress:
+            await progress()

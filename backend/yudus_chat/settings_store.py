@@ -20,6 +20,8 @@ DEFAULTS: dict[str, Any] = {
     "tools_enabled": {},
     # Tool rounds per reply before the model must answer without tools.
     "max_tool_rounds": 8,
+    # The same for chats with a working folder, where one task takes many rounds.
+    "max_folder_rounds": 100,
     # Tool results longer than this many characters are cut off.
     "tool_result_limit": 12_000,
     # web_search options.

@@ -43,6 +43,7 @@ class SettingsPatch(BaseModel):
     confirm_temp_leave: bool | None = None
     tools_enabled: dict[str, bool] | None = None
     max_tool_rounds: int | None = Field(default=None, ge=1, le=50)
+    max_folder_rounds: int | None = Field(default=None, ge=1, le=500)
     tool_result_limit: int | None = Field(default=None, ge=1_000, le=200_000)
     search: SearchSettings | None = None
     text_tool_calls: bool | None = None

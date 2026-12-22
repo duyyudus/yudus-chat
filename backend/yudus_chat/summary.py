@@ -34,6 +34,8 @@ SUMMARY_PROMPT = (
     "</conversation>"
 )
 MAX_SUMMARY_TOKENS = 1500
+# For the second try, when a model that can't stop thinking spent the first one's tokens on it.
+THINKING_TOKENS = 8000
 DEFAULT_CONTEXT = 32_768  # when the model's context size isn't known
 CHARS_PER_TOKEN = 3  # cautious: most text is nearer 4
 TURN_LIMIT = 6_000  # characters kept from any one message
@@ -61,10 +63,12 @@ def shorten(text: str, limit: int) -> str:
 
 
 def transcript_turns(history: list[Message]) -> list[str]:
-    """The active branch as `User: …` / `Assistant: …` turns. Failed replies are left out."""
+    """The active branch as `User: …` / `Assistant: …` turns. Failed replies are left out,
+    unless their tools did something."""
     turns: list[str] = []
     for m in history:
-        if m.role == "assistant" and (m.stats or {}).get("status") == "error":
+        failed = m.role == "assistant" and (m.stats or {}).get("status") == "error"
+        if failed and not m.tool_calls:
             continue
         if m.role not in ("user", "assistant"):
             continue
@@ -105,10 +109,10 @@ def fit_transcript(turns: list[str], budget: int) -> str:
     return "\n\n".join([shorten(first, max(budget - 80, 0)), note, *kept])
 
 
-def budget_for(context_len: int | None) -> int:
+def budget_for(context_len: int | None, reply: int = MAX_SUMMARY_TOKENS) -> int:
     """Characters of transcript that fit with the instructions and the summary itself."""
     ctx = context_len or DEFAULT_CONTEXT
-    room = ctx - MAX_SUMMARY_TOKENS - 600  # summary + system prompt + instructions
+    room = ctx - reply - 600  # summary + system prompt + instructions
     return max(room, 500) * CHARS_PER_TOKEN
 
 
@@ -160,7 +164,8 @@ async def summarize(
     if not turns:
         raise UpstreamError("There's nothing to summarise yet.")
     budget = budget_for(context_len)
-    for _ in range(4):
+    max_tokens = MAX_SUMMARY_TOKENS
+    for _ in range(5):
         body = {
             "model": model,
             "messages": [
@@ -170,7 +175,7 @@ async def summarize(
                     "content": SUMMARY_PROMPT.format(transcript=fit_transcript(turns, budget)),
                 },
             ],
-            "max_tokens": MAX_SUMMARY_TOKENS,
+            "max_tokens": max_tokens,
             "temperature": 0.3,
         }
         try:
@@ -178,6 +183,12 @@ async def summarize(
         except ContextFullError as exc:
             budget = smaller_budget(budget, exc)
             log.info("summary didn't fit; trying %s characters", budget)
+            continue
+        if not text and max_tokens == MAX_SUMMARY_TOKENS:
+            max_tokens = max(
+                MAX_SUMMARY_TOKENS + 1, min(THINKING_TOKENS, (context_len or DEFAULT_CONTEXT) // 3)
+            )
+            budget = min(budget, budget_for(context_len, max_tokens))
             continue
         if not text:
             raise UpstreamError("The model wrote an empty summary. Try again.")

@@ -11,6 +11,7 @@ interface DesktopApi {
   attention?(): Promise<void>;
   zoom?(): Promise<number | null>;
   reset_zoom?(): Promise<number | null>;
+  step_zoom?(up: boolean): Promise<number | null>;
 }
 
 declare global {
@@ -48,6 +49,18 @@ export async function getZoom(): Promise<number | null> {
 
 export async function resetZoom(): Promise<number | null> {
   return (await desktopApi()?.reset_zoom?.()) ?? null;
+}
+
+/**
+ * Zoom the desktop window in, out or back to 100%. False in a browser tab, whose own keys do it:
+ * the desktop window has them turned off.
+ */
+export function zoomWindow(to: "in" | "out" | "reset"): boolean {
+  const api = desktopApi();
+  if (!api?.step_zoom || !api.reset_zoom) return false;
+  const done = to === "reset" ? api.reset_zoom() : api.step_zoom(to === "in");
+  void done.catch(() => {});
+  return true;
 }
 
 function downloadBlob(filename: string, blob: Blob) {

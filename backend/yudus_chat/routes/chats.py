@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .. import checkpoints, endpoint_store, model_store, settings_store, side, skills, summary
+from ..agent_loop import cancel_calls
 from ..chat_files import TOOL_IMAGES, image_type
 from ..chat_store import Attachment, Chat, Chats, Message, SideOf, new_id, now
 from ..generation import (
@@ -176,6 +177,7 @@ def _message_json(m: Message, running: Generation | None) -> dict[str, Any]:
     if stats.get("status") == "streaming" and (running is None or running.message_id != m.id):
         # The app stopped while this reply was streaming.
         data["stats"] = {**stats, "status": "error", "error": "The reply was interrupted"}
+        cancel_calls(data["tool_calls"] or [])
     return data
 
 

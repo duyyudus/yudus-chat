@@ -622,6 +622,8 @@ const TOOL_TEXT: Record<string, string> = {
     "Metasearch over public engines; returns titles, links and snippets the model can cite.",
   fetch_page:
     "Reads a web page as clean Markdown, or a PDF's text, in pages of about 12k characters. Blocks private and loopback addresses.",
+  todo_write:
+    "Keeps a task list for longer work, pinned above the message box. Only in chats that work in a folder.",
   draw: "Draws diagrams, infographics and illustrations as SVG. Scripts and outside links are taken out; models that take images see the result.",
   run_python:
     "Runs a snippet in a separate Python process with a time limit and returns its output. Not a sandbox, so it asks before each run.",
@@ -806,6 +808,16 @@ function ToolsSection() {
             min={1}
             max={50}
             onCommit={(v) => save({ max_tool_rounds: v })}
+          />
+        </label>
+        <label className={field}>
+          Max tool rounds in a folder
+          <CommitNumber
+            label="Max tool rounds in a folder"
+            value={settings.max_folder_rounds}
+            min={1}
+            max={500}
+            onCommit={(v) => save({ max_folder_rounds: v })}
           />
         </label>
         <label className={field}>

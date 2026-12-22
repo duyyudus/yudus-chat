@@ -22,7 +22,7 @@ from typing import Any
 import httpx
 
 from . import skills
-from .agent_loop import DEFAULT_MAX_ROUNDS, Approvals, ReplyState, round_messages, run_loop
+from .agent_loop import Approvals, ReplyState, round_messages, run_loop
 from .chat_files import UPLOADS
 from .chat_store import (
     Attachment,
@@ -263,6 +263,11 @@ def user_content(
     return parts
 
 
+# A reply still being written (a side question about it), or one the app closed on.
+UNFINISHED_NOTE = "[This reply isn't finished. What its tools did so far stands.]"
+FAILED_NOTE = "[An error cut this reply off here. What its tools did before that stands.]"
+
+
 def undone_note(files: list[str]) -> str:
     """What the model is told about a reply whose file changes the user undid."""
     names = ", ".join(files[:20]) + (f" and {len(files) - 20} more" if len(files) > 20 else "")
@@ -289,11 +294,17 @@ def build_messages(
         out.append({"role": "system", "content": system})
     for m in history:
         if m.role == "assistant":
-            # Failed replies aren't part of the conversation the model sees.
-            if (m.stats or {}).get("status") == "error":
+            # A failed reply isn't part of the conversation the model sees, except for what its
+            # tools did: files it changed stay changed.
+            cut = {"error": FAILED_NOTE, "streaming": UNFINISHED_NOTE}.get(
+                (m.stats or {}).get("status") or ""
+            )
+            if cut and not m.tool_calls:
                 continue
             out.extend(round_messages(m.tool_calls or []))
             text = m.text() if m.text().strip() else ""
+            if cut:
+                text = f"{text.rstrip()}\n\n{cut}" if text else cut
             undone = (m.stats or {}).get("undone")
             if undone:
                 # The model would otherwise go on as if its changes were still there.
@@ -619,6 +630,11 @@ async def run_reply(
         }
         await store.save_message(reply)
 
+    async def progress() -> None:
+        """Keep what the reply did so far, in case the app is closed before it ends."""
+        reply.tool_calls = [r.to_json() for r in state.rounds]
+        await store.save_message(reply)
+
     try:
         finish_reason = await run_loop(
             gen.emit,
@@ -640,7 +656,9 @@ async def run_reply(
                 uploads=[] if folder else [(a.name, a.mime, a.data) for a in files.values()],
             ),
             state=state,
-            max_rounds=int(settings.get("max_tool_rounds") or DEFAULT_MAX_ROUNDS),
+            max_rounds=int(
+                settings["max_folder_rounds" if work_dir is not None else "max_tool_rounds"]
+            ),
             text_tools=text_tools,
             # A server that rejects these optional fields gets the request again without them.
             retry_without=[
@@ -650,6 +668,7 @@ async def run_reply(
             approvals=gen.approvals,
             timeouts=settings.get("timeouts"),
             vision=bool((model_info or {}).get("vision")),
+            progress=progress,
         )
     except asyncio.CancelledError:
         status, finish_reason = "stopped", "cancelled"

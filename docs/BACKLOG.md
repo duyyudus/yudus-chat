@@ -24,8 +24,7 @@ Built and covered by tests, with no record of a try against the real thing:
 - **Think switch** on gpt-oss and Ollama.
 - **A remote HTTP MCP server**: only stdio was tried.
 - **Exa, and Tavily with a key**: written from their API docs; only their answer to a bad key was seen for real. Tavily without a key was tried.
-- **Skills** in the desktop window: the lists, the editor, and choosing a zip.
-- **Save dialogs** in the desktop window, by hand.
+- **Zooming the desktop window with Ctrl and the wheel**, by hand. The keys work.
 
 ## To fix or watch
 
@@ -34,6 +33,7 @@ Built and covered by tests, with no record of a try against the real thing:
 
 ## To decide
 
+- **What to leave out when the context is full**: every older tool result goes at once, also when dropping one or two would do. Dropping the oldest first keeps more, but changes the prompt more often, so the server reads it again more often.
 - **JS bundle size**: the main file is about 1.3 MB (Shiki and KaTeX). Loading the Markdown renderer on demand would help if start-up is ever slow.
 - **Request log**: the original plan had one line per request and tool call, without message content. It was never built. Worth it only if problems are hard to trace.
 - **Long chat lists**: the sidebar renders every chat. Virtualize it if it gets slow.

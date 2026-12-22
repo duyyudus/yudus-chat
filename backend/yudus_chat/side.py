@@ -28,11 +28,11 @@ def _parts(content: Any) -> list[Any]:
 
 
 def _says_nothing(m: Message) -> bool:
-    """A reply that failed, or has only just started: the model isn't shown it."""
+    """A reply with nothing in it, or that failed before any tool ran: the model isn't shown it."""
     if m.role != "assistant":
         return False
     failed = (m.stats or {}).get("status") == "error"
-    return failed or (not m.tool_calls and not m.text().strip())
+    return not m.tool_calls and (failed or not m.text().strip())
 
 
 def join_history(before: list[Message], quote: str, history: list[Message]) -> list[Message]:
