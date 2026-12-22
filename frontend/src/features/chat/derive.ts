@@ -34,7 +34,7 @@ export function contextNotes(m: Msg, size: number | null | undefined): string[] 
   }
   if (m.contextTrimmed) {
     const n = m.contextTrimmed;
-    notes.push(`${n} older tool result${n === 1 ? "" : "s"} left out to fit`);
+    notes.push(`${n} older tool call${n === 1 ? "" : "s"} shortened to fit`);
   }
   return notes;
 }

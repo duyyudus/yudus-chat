@@ -28,7 +28,7 @@ import pathspec
 from ..chat_files import IMAGE_TYPES
 from ..checkpoints import Checkpoint
 from . import edit_match
-from .registry import Tool, ToolContext, ToolResult
+from .registry import LEFT_OUT_TEXT, Tool, ToolContext, ToolResult
 
 GROUP = "Files"
 
@@ -405,26 +405,31 @@ def _glob(pattern: str) -> pathspec.GitIgnoreSpec:
         raise FileToolError(f"The glob {pattern!r} can't be used: {exc}") from None
 
 
+def _query(query: str, case_sensitive: bool) -> re.Pattern[str]:
+    """Matches the query as a regular expression or as the text it is: models write both
+    (`stop|cancel`, `foo(`) without saying which."""
+    flags = 0 if case_sensitive else re.IGNORECASE
+    text = re.escape(query)
+    try:
+        re.compile(query, flags)
+        return re.compile(f"{text}|(?:{query})", flags)
+    except re.error:
+        pass
+    try:
+        return re.compile(query, flags)  # valid only on its own: starts with (?i) and the like
+    except re.error:
+        return re.compile(text, flags)
+
+
 def search_text(
     folder: Folder,
     start: Path,
     query: str | None,
     glob: str | None,
-    regex: bool,
     case_sensitive: bool,
 ) -> tuple[str, dict[str, Any]]:
     names = _glob(glob) if glob else None
-    pattern = None
-    if query:
-        try:
-            pattern = re.compile(
-                query if regex else re.escape(query), 0 if case_sensitive else re.IGNORECASE
-            )
-        except re.error as exc:
-            raise FileToolError(
-                f"The pattern isn't a valid regular expression ({exc}). Escape special "
-                "characters, or leave regex off to search for the text as it is."
-            ) from None
+    pattern = _query(query, case_sensitive) if query else None
     if start.is_file():
         candidates: Iterator[tuple[Path, bool]] = iter([(start, False)])
         walk = None
@@ -516,7 +521,6 @@ async def search_files(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         start,
         query,
         glob,
-        bool(args.get("regex")),
         bool(args.get("case_sensitive")),
     )
     if "matches" in meta:
@@ -614,12 +618,22 @@ def write(
     return planned.text, planned.meta
 
 
+def _check_whole(*texts: str) -> None:
+    """The model may copy the note it sees in its older calls; that must not get into a file."""
+    if any(LEFT_OUT_TEXT in t for t in texts):
+        raise FileToolError(
+            "Nothing was changed: the text has the note that stands for text left out of the "
+            "conversation. Read the file and give the real text."
+        )
+
+
 def _write_args(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path, str]:
     folder = Folder.of(ctx)
     path = folder.resolve(args.get("path"))
     content = args.get("content")
     if not isinstance(content, str):
         raise FileToolError("Give the file's whole text as content.")
+    _check_whole(content)
     return folder, path, content
 
 
@@ -741,6 +755,7 @@ def _edit_args(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path, st
     old, new = args.get("old_text"), args.get("new_text")
     if not isinstance(old, str) or not isinstance(new, str):
         raise FileToolError("Give old_text (the exact text to replace) and new_text.")
+    _check_whole(old, new)
     return folder, path, old, new, bool(args.get("replace_all"))
 
 
@@ -834,17 +849,20 @@ SEARCH_FILES = _tool(
     title="Search files",
     description=(
         "Find text in the files of the chat's folder (query), find files by name (glob), or "
-        "both. Returns path:line: text for each matching line. The query is plain text unless "
-        "regex is true; case is ignored unless case_sensitive is true. Globs work like "
-        ".gitignore: *.py matches in every folder, src/**/*.ts only under src."
+        "both. Returns path:line: text for each matching line. The query is a regular "
+        "expression, and also finds the text as it is written. Case is ignored unless "
+        "case_sensitive is true. Globs work like .gitignore: *.py matches in every folder, "
+        "src/**/*.ts only under src."
     ),
     parameters={
         "type": "object",
         "properties": {
-            "query": {"type": "string", "description": "Text (or regex) to find in files"},
+            "query": {
+                "type": "string",
+                "description": "Text or regular expression to find, e.g. stop|cancel",
+            },
             "glob": {"type": "string", "description": "Which files, by name, e.g. *.py"},
             "path": {**_PATH, "description": "Search only in this folder or file"},
-            "regex": {"type": "boolean", "description": "Treat query as a regular expression"},
             "case_sensitive": {"type": "boolean"},
         },
     },

@@ -16,7 +16,7 @@ from test_tools import call_chunks, chat, client, llm  # noqa: F401 (fixtures)
 from yudus_chat.generation import tool_guidance
 from yudus_chat.tools import default_registry
 from yudus_chat.tools import files as ft
-from yudus_chat.tools.registry import CallRunner, ToolContext, ToolResult
+from yudus_chat.tools.registry import LEFT_OUT_TEXT, CallRunner, ToolContext, ToolResult
 
 PNG = bytes.fromhex(
     "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
@@ -191,8 +191,15 @@ async def test_search_text_regex_and_names(project: Path) -> None:
         "files": 1,
         "preview": r.text,
     }
-    r = await call("search_files", project, query=r"^def \w+", regex="true")
+    r = await call("search_files", project, query=r"^def \w+")
     assert "src/app/main.py:1: def main():" in r.text
+    # Patterns and plain text both work without saying which it is.
+    r = await call("search_files", project, query="def main|x = 1")
+    assert r.meta == {"matches": 2, "files": 2, "preview": r.text}
+    r = await call("search_files", project, query="print('hi')")  # as a pattern: print'hi'
+    assert r.meta["matches"] == 1
+    r = await call("search_files", project, query="(?i)DEF MAIN")
+    assert r.meta["matches"] == 1
     r = await call("search_files", project, query="X = 1", case_sensitive=False)
     assert "src/util.py:1" in r.text
     r = await call("search_files", project, query="x = 1", case_sensitive="true")
@@ -212,8 +219,8 @@ async def test_search_text_regex_and_names(project: Path) -> None:
 async def test_search_errors_and_caps(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     r = await call("search_files", project)
     assert not r.ok and "Give a query" in r.text
-    r = await call("search_files", project, query="(unclosed", regex=True)
-    assert not r.ok and "valid regular expression" in r.text
+    r = await call("search_files", project, query="(unclosed")
+    assert r.ok and r.meta["matches"] == 0  # not a pattern: searched as text
     (project / "many.txt").write_text("hit\n" * 10)
     monkeypatch.setattr(ft, "MAX_MATCHES", 3)
     r = await call("search_files", project, query="hit")
@@ -235,6 +242,20 @@ async def test_write_creates_and_replaces(project: Path) -> None:
     (project / ".git").mkdir()
     r = await call("write_file", project, path=".git/config", content="x")
     assert not r.ok and ".git" in r.text
+
+
+async def test_the_note_for_left_out_text_is_never_written(project: Path) -> None:
+    ctx = ctx_for(project)
+    (project / "keep.txt").write_text("one\ntwo\n")
+    note = f"a\n{LEFT_OUT_TEXT}\n"
+    for run, args in (
+        (ft.write_file, {"content": note}),
+        (ft.edit_file, {"old_text": "one", "new_text": note}),
+        (ft.edit_file, {"old_text": LEFT_OUT_TEXT, "new_text": "x"}),
+    ):
+        with pytest.raises(ft.FileToolError, match="Read the file"):
+            await run({"path": "keep.txt", **args}, ctx)
+    assert (project / "keep.txt").read_text() == "one\ntwo\n"
 
 
 async def test_edit_replaces_one_exact_match(project: Path) -> None:

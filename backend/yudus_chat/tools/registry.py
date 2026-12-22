@@ -38,6 +38,10 @@ class ToolResult:
     model_images: list[str] = field(default_factory=list)
 
 
+# What a call that takes long has done so far, for its card (it replaces the card's meta).
+Report = Callable[[dict[str, Any]], Awaitable[None]]
+
+
 @dataclass(slots=True)
 class ToolContext:
     """What a tool may use while it runs. One per reply."""
@@ -61,6 +65,8 @@ class ToolContext:
     # Instruction files in subfolders the model has been given in this chat (read_file adds
     # them to its result the first time, folder_context.nested).
     instructions_shown: set[str] = field(default_factory=set)
+    # Runs a helper agent: (prompt, report) → its result (helper.py). None: no helpers.
+    run_task: Callable[[str, Report | None], Awaitable[ToolResult]] | None = None
 
 
 class ArgumentError(ValueError):
@@ -73,7 +79,7 @@ class Tool:
     title: str  # short label for the UI
     description: str
     parameters: dict[str, Any]
-    run: Callable[[dict[str, Any], ToolContext], Awaitable[ToolResult]]
+    run: Callable[..., Awaitable[ToolResult]]  # (arguments, ToolContext[, Report])
     # Works out what a call that asks first would do, without doing it (a file change's diff).
     # Its dict goes to the card with the question; if it fails, the call fails without asking.
     preview: Callable[[dict[str, Any], ToolContext], Awaitable[dict[str, Any]]] | None = None
@@ -91,6 +97,11 @@ class Tool:
     timeout: float | None = 30.0  # seconds; None: the tool has limits of its own
     # Ask the user before each run (unless the chat allows it). Settings can override this.
     needs_approval: bool = False
+    # The call is a question to the user: `preview` is what the card shows, and `run` gets the
+    # answer as the argument `answer`.
+    asks_user: bool = False
+    # `run` takes a third argument, to report on its work while it runs.
+    reports: bool = False
     # On in a chat unless the chat turns it off.
     default_on: bool = True
     # Available app-wide unless Settings turns it off. Tools that can harm stay off until
@@ -255,10 +266,22 @@ class CallOutcome:
 # Asked before a tool that needs approval runs: (call id, tool, arguments) → run it?
 # (call_id, tool, arguments, what the tool's preview found) → whether to run it.
 Approve = Callable[[str, "Tool", dict[str, Any], dict[str, Any]], Awaitable[bool]]
+# The same for a tool that asks the user something: their answer, or None if they skip it.
+Ask = Callable[[str, "Tool", dict[str, Any], dict[str, Any]], Awaitable[str | None]]
 
+# Stands for the long texts of old file calls once they are left out (context_fit.py).
+LEFT_OUT_TEXT = (
+    "[This text was left out to make room in the context. Read the file for what it says now. "
+    "This note is not file text: never write it.]"
+)
 SKIPPED_TEXT = (
     "The user chose not to run this tool call. Don't call it again with the same arguments; "
     "continue without it or ask the user what they want."
+)
+
+UNANSWERED_TEXT = (
+    "The user chose not to answer. Don't ask again: go on with the most sensible choice and say "
+    "what you assumed, or stop and say what you need."
 )
 
 
@@ -310,10 +333,19 @@ class Registry:
 class CallRunner:
     """Runs one reply's tool calls. Identical calls within the reply reuse the first result."""
 
-    def __init__(self, tools: list[Tool], ctx: ToolContext, approve: Approve | None = None) -> None:
+    def __init__(
+        self,
+        tools: list[Tool],
+        ctx: ToolContext,
+        approve: Approve | None = None,
+        ask: Ask | None = None,
+        report: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
+    ) -> None:
         self.tools = {t.name: t for t in tools}
         self.ctx = ctx
         self.approve = approve
+        self.ask = ask
+        self.report = report
         self._cache: dict[str, ToolResult] = {}
 
     @property
@@ -351,6 +383,22 @@ class CallRunner:
         if tool.cache and key in self._cache:
             return done(self._cache[key], args, cached=True)
         run = partial(tool.run, args, self.ctx)
+        if tool.reports and self.report is not None:
+            run = partial(run, partial(self.report, call_id))
+        if tool.asks_user:
+            if self.ask is None or tool.preview is None:
+                nobody = "Error: the user can't be asked here."
+                return done(ToolResult(nobody, summary="Nobody to ask", ok=False), args)
+            try:
+                shown = await tool.preview(args, self.ctx)
+            except ArgumentError as exc:
+                return done(ToolResult(f"Error: {exc}", summary=str(exc), ok=False), args)
+            answer = await self.ask(call_id, tool, args, shown)
+            if answer is None:
+                unanswered = ToolResult(UNANSWERED_TEXT, summary="Skipped", meta=shown, ok=False)
+                return done(unanswered, args, skipped=True)
+            run = partial(tool.run, {**args, "answer": answer}, self.ctx)
+            started = time.perf_counter()
         unasked = None
         if tool.needs_approval and self.approve is not None and tool.unasked is not None:
             # If this can't be worked out, the user is asked.

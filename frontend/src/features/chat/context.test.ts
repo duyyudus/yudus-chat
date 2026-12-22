@@ -36,12 +36,12 @@ describe("contextNotes", () => {
     expect(contextNotes(full, null)).toEqual(["hit max tokens"]);
   });
 
-  it("mentions tool results left out", () => {
+  it("mentions tool calls that were shortened", () => {
     expect(contextNotes(reply({ contextTrimmed: 1 }), null)).toEqual([
-      "1 older tool result left out to fit",
+      "1 older tool call shortened to fit",
     ]);
     expect(contextNotes(reply({ contextTrimmed: 3 }), null)).toEqual([
-      "3 older tool results left out to fit",
+      "3 older tool calls shortened to fit",
     ]);
   });
 });

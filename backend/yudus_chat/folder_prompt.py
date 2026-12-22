@@ -6,10 +6,10 @@ One prompt for every model, built from all of opencode's agent prompts
 `packages/core/src/plugin/system-prompt/` (gpt, gpt-6.2, gpt-astra, gpt-astra-6.3, anthropic,
 meta, meta-ember, kimi, trinity). What holds for any model and fits this app was merged and
 rewritten for its tools and approvals; where they disagree one rule was picked (the final
-answer is short but complete; comments follow the code around them). Left out: subagents,
-skills, opencode's harness tags, commentary channels and its shell (SHELL, on running
-commands, is the app's own). A model that needs more
-gets it from its override in Settings (`instructions`), not from a prompt of its own.
+answer is short but complete; comments follow the code around them). Left out: opencode's
+harness tags, commentary channels and its shell (SHELL, on running commands, is the app's own).
+A model that needs more gets it from its override in Settings (`instructions`), not from a
+prompt of its own.
 
 opencode's licence:
 
@@ -68,11 +68,12 @@ features or files. Mention them in one line as possible next steps instead.
 - Don't invent rules or requirements that hold you back or narrow what you deliver.
 - When something fails, find out why and try another way that's allowed. Don't repeat a call \
 with the same arguments hoping for a different result; use what you already have.
-- In a long job, older tool results are left out of the conversation to make room, and a note \
-takes their place. When a result has something you'll need later or in your answer (a line to \
-quote, a number, a name), write it down exactly in your text before you go on: what you write \
-stays. If a result was left out before you noted what you need, call the tool again; never fill \
-it in from memory.
+- In a long job, older tool results and the texts of your older file edits are left out of the \
+conversation to make room, and a note takes their place. The edits themselves are done. When a \
+result has something you'll need later or in your answer (a line to quote, a number, a name), \
+write it down exactly in your text before you go on: what you write in your text stays. If a \
+result was left out before you noted what you need, call the tool again; never fill it in from \
+memory.
 - When the user points out a mistake or something missing, fix it, unless they only ask why.
 - When the user questions your work, weigh it on its merits: if you were right, say why; if \
 you're not sure, look again; if you were wrong, say what was wrong and correct it.
@@ -85,6 +86,17 @@ TODO = """
 list with todo_write, before the first step: the user sees it as your plan. Then mark each step \
 in_progress when you start it and completed as soon as it's done, and keep going until every \
 step is done."""
+
+# Added to TASK when the model has question.
+QUESTION = """
+- When you have to stop for a decision that is the user's, ask with question and go on from the \
+answer, instead of ending your reply with the question."""
+
+# Added to TASK when the model has task.
+HELPERS = """
+- When finding something out means reading or searching through many files, give it to a helper \
+with task and work from its report: that keeps this conversation short. Do small look-ups, and \
+all changes, yourself."""
 
 FILES = """\
 # Using the file tools
@@ -189,12 +201,15 @@ def folder_prompt(
     todo: bool = False,
     shell: dict[str, str] | None = None,
     skills: str = "",
+    question: bool = False,
+    helpers: bool = False,
 ) -> str:
     """The prompt's sections for a chat in `path`: the file tools' section if it has them,
     checking with run_python and run_command if it has them (`shell`, from
     run_command.prompt_note, when it has run_command), then `skills` (skills.prompt_section).
     `context` (folder_context.py) goes last."""
-    parts = [FOLDER.format(path=path), TASK + (TODO if todo else "")]
+    extras = ((TODO, todo), (QUESTION, question), (HELPERS, helpers))
+    parts = [FOLDER.format(path=path), TASK + "".join(text for text, has in extras if has)]
     runners = [n for n, has in (("run_python", python), ("run_command", shell)) if has]
     if files:
         python_not = (

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ from yudus_chat.context_fit import (
     tools_chars,
 )
 from yudus_chat.llm.client import ContextFullError
+from yudus_chat.tools.registry import LEFT_OUT_TEXT
 
 BIG = 7_000  # characters: 2,000 tokens at the ratio used before the server has said
 
@@ -61,6 +63,68 @@ def test_what_stays() -> None:
     fit.make_room(messages)
     # The skill, the short result and the one being answered.
     assert left(fit, messages) == "01-3"
+
+
+def edits(*sizes: int, name: str = "edit_file") -> list[dict]:
+    """A finished conversation with one round of file calls per size."""
+    out: list[dict] = [{"role": "user", "content": "q"}]
+    for i, size in enumerate(sizes):
+        args = {"path": f"{i}.py", "old_text": "old", "new_text": str(i) * size}
+        call = {"id": f"c{i}", "function": {"name": name, "arguments": json.dumps(args)}}
+        out.append({"role": "assistant", "content": "", "tool_calls": [call]})
+        out.append({"role": "tool", "tool_call_id": f"c{i}", "content": f"Edited {i}.py."})
+    return [*out, {"role": "assistant", "content": "a"}]
+
+
+def sent_arguments(fit: ContextFit, messages: list[dict]) -> list[dict]:
+    return [
+        json.loads(c["function"]["arguments"])
+        for m in fit.apply(messages)[0]
+        for c in m.get("tool_calls") or []
+    ]
+
+
+def test_the_texts_of_old_edits_go_too() -> None:
+    messages = edits(*[BIG] * 8)
+    before = json.dumps(messages)
+    fit = ContextFit(19_000)
+    fit.make_room(messages)
+    sent = sent_arguments(fit, messages)
+    assert [a["new_text"] == LEFT_OUT_TEXT for a in sent] == [True] * 3 + [False] * 5
+    assert sent[0]["path"] == "0.py" and sent[0]["old_text"] == "old"  # what is short stays
+    out, count = fit.apply(messages)
+    assert count == 3
+    assert out[2]["content"] == "Edited 0.py."
+    assert json.dumps(messages) == before  # the input is left alone
+
+
+def test_only_the_texts_of_file_calls_go() -> None:
+    messages = edits(BIG, BIG, name="run_python")
+    fit = ContextFit(1_000)
+    fit.make_room(messages)
+    assert fit.left_out == 0
+    broken = edits(BIG)
+    broken[1]["tool_calls"][0]["function"]["arguments"] = '{"path": "a", "content": "' + "x" * BIG
+    fit.make_room(broken)
+    assert fit.left_out == 0
+
+
+def test_one_of_several_calls_in_a_round() -> None:
+    call = edits(BIG)[1]["tool_calls"][0]
+    read = {"id": "r", "function": {"name": "read_file", "arguments": "{}"}}
+    messages = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [read, call]},
+        {"role": "tool", "tool_call_id": "r", "content": "r" * 100},
+        {"role": "tool", "tool_call_id": "c0", "content": "Edited."},
+        {"role": "assistant", "content": "a"},
+    ]
+    fit = ContextFit(1_000)
+    fit.make_room(messages)
+    out, count = fit.apply(messages)
+    assert count == 1
+    assert out[1]["tool_calls"][0] == read
+    assert LEFT_OUT_TEXT in out[1]["tool_calls"][1]["function"]["arguments"]
 
 
 def test_small_gains_are_not_worth_a_changed_prompt() -> None:

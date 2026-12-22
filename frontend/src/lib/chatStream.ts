@@ -39,6 +39,8 @@ export type ChatEvent =
       meta?: Record<string, unknown>;
       started_at?: number;
     }
+  /** What a long call (a helper) has done so far. */
+  | { type: "tool_progress"; call_id: string; meta: Record<string, unknown> }
   | {
       type: "tool_result";
       call_id: string;
@@ -64,6 +66,7 @@ const KNOWN = new Set([
   "content_delta",
   "tool_call",
   "tool_status",
+  "tool_progress",
   "tool_result",
   "usage",
   "done",

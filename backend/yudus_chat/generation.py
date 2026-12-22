@@ -40,6 +40,7 @@ from .context_fit import ContextFit, from_stats
 from .endpoint_store import Endpoint
 from .folder_context import Prepared, prepare
 from .folder_prompt import folder_prompt
+from .helper import helper_tools, make_runner
 from .llm.client import UpstreamError, complete
 from .tools import run_command
 from .tools.registry import Tool, ToolContext
@@ -173,6 +174,8 @@ def tool_guidance(
             uploads,
             folder_context,
             todo="todo_write" in names,
+            question="question" in names,
+            helpers="task" in names,
             shell=shell,
             skills=skills,
         )
@@ -599,6 +602,10 @@ async def run_reply(
     found = [s for s in known if has_tool and s.name not in names_off]
     if not found:
         tools = [t for t in tools if t.name != "skill"]
+    # A helper needs a way to look at the folder.
+    for_helpers = helper_tools(tools, settings) if work_dir is not None else []
+    if not for_helpers:
+        tools = [t for t in tools if t.name != "task"]
     body = build_body(
         chat,
         settings,
@@ -661,6 +668,29 @@ async def run_reply(
         uploads=[] if folder else [(a.name, a.mime, a.data) for a in files.values()],
     )
 
+    timeouts, vision = settings.get("timeouts"), bool((model_info or {}).get("vision"))
+    # A server that rejects these optional fields gets the request again without them.
+    optional = [
+        *think_fields(chat.params.get("think"), model, (model_info or {}).get("kind")),
+        "return_progress",
+    ]
+    if work_dir is not None and any(t.name == "task" for t in tools):
+        ctx.run_task = make_runner(
+            http=http,
+            ep=ep,
+            body=body,
+            tools=for_helpers,
+            ctx=ctx,
+            work_dir=work_dir,
+            folder_context=context.text,
+            instructions=str(override.get("instructions") or "").strip(),
+            context_len=(model_info or {}).get("context_len"),
+            text_tools=text_tools,
+            retry_without=optional,
+            timeouts=timeouts,
+            vision=vision,
+        )
+
     def forget_instructions(left_out: int) -> None:
         rounds = [r.to_json() for r in state.rounds]
         ctx.instructions_shown = instructions_shown(history, rounds, left_out)
@@ -682,14 +712,10 @@ async def run_reply(
                 settings["max_folder_rounds" if work_dir is not None else "max_tool_rounds"]
             ),
             text_tools=text_tools,
-            # A server that rejects these optional fields gets the request again without them.
-            retry_without=[
-                *think_fields(chat.params.get("think"), model, (model_info or {}).get("kind")),
-                "return_progress",
-            ],
+            retry_without=optional,
             approvals=gen.approvals,
-            timeouts=settings.get("timeouts"),
-            vision=bool((model_info or {}).get("vision")),
+            timeouts=timeouts,
+            vision=vision,
             progress=progress,
             fit=fit,
         )

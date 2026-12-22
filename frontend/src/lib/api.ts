@@ -469,11 +469,18 @@ export const stopChat = (id: string) => apiPost<{ stopped: boolean }>(`/chats/${
 
 export const listTools = () => apiGet<ToolInfo[]>("/tools");
 
-export const answerToolCall = (chatId: string, callId: string, approve: boolean, always = false) =>
+export const answerToolCall = (
+  chatId: string,
+  callId: string,
+  approve: boolean,
+  always = false,
+  answer?: string,
+) =>
   apiPost<{ ok: boolean; tool: string }>(`/chats/${chatId}/tool-approval`, {
     call_id: callId,
     approve,
     always,
+    ...(answer !== undefined ? { answer } : {}),
   });
 
 /** What undoing a reply's file changes does: the replies it takes back (oldest first; the

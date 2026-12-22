@@ -2,7 +2,18 @@
 
 from __future__ import annotations
 
-from . import draw, fetch_page, files, run_command, run_python, skill, todo, web_search
+from . import (
+    draw,
+    fetch_page,
+    files,
+    question,
+    run_command,
+    run_python,
+    skill,
+    task,
+    todo,
+    web_search,
+)
 from .registry import Registry
 
 
@@ -16,6 +27,8 @@ def default_registry() -> Registry:
             draw.TOOL,
             *files.TOOLS,
             todo.TOOL,
+            question.TOOL,
+            task.TOOL,
             skill.TOOL,
         ]
     )

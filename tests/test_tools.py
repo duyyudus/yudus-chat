@@ -908,7 +908,7 @@ def test_tools_listed_and_toggled(client: TestClient) -> None:
     files = ["list_files", "read_file", "search_files", "write_file", "edit_file"]
     names = [
         *("web_search", "fetch_page", "run_python", "run_command", "draw"),
-        *(*files, "todo_write", "skill"),
+        *(*files, "todo_write", "question", "task", "skill"),
     ]
     assert [t["name"] for t in tools] == names
     web = tools[:2]
@@ -919,8 +919,9 @@ def test_tools_listed_and_toggled(client: TestClient) -> None:
     assert tools[10]["needs_folder"] and tools[10]["group"] is None
     client.put("/api/settings", json={"tools_enabled": {"fetch_page": False}})
     available = [t["available"] for t in client.get("/api/tools").json()]
-    assert available == [True, False, False, False, True, *[True] * 7]
-    assert tools[11]["name"] == "skill" and not tools[11]["needs_folder"]
+    assert available == [True, False, False, False, True, *[True] * 9]
+    assert all(t["needs_folder"] and not t["needs_approval"] for t in tools[11:13])
+    assert tools[13]["name"] == "skill" and not tools[13]["needs_folder"]
     r = client.put("/api/settings", json={"search": {"max_results": 99}})
     assert r.status_code == 422
 

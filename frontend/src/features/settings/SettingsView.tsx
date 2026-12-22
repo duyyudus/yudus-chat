@@ -624,6 +624,9 @@ const TOOL_TEXT: Record<string, string> = {
     "Reads a web page as clean Markdown, or a PDF's text, in pages of about 12k characters. Blocks private and loopback addresses.",
   todo_write:
     "Keeps a task list for longer work, pinned above the message box. Only in chats that work in a folder.",
+  question:
+    "Lets the model ask you something in the middle of its work, with answers to pick from. Only in chats that work in a folder.",
+  task: "Lets the model send helpers to look things up in the folder and report back, so the chat's context stays free. They only read, and never change anything.",
   draw: "Draws diagrams, infographics and illustrations as SVG. Scripts and outside links are taken out; models that take images see the result.",
   run_python:
     "Runs a snippet in a separate Python process with a time limit and returns its output. Not a sandbox, so it asks before each run.",

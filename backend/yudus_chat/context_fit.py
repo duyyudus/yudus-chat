@@ -7,24 +7,33 @@ prompt again. What was left out stays out: the conversation's tool results are n
 and each reply saves how many from the start are left out by then. A branch builds on its own
 replies, so it has its own number.
 
-The user's messages, the model's text and its calls stay. So do loaded skills, which are
-instructions, and the results the model is answering now.
+With the result of a `write_file` or `edit_file` goes the text its call wrote or replaced: the
+file has it, and in a long coding job these texts are the bulk.
+
+The user's messages, the model's text and its other calls stay. So do loaded skills, the
+user's answers, helpers' reports and the results the model is answering now.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from .llm.client import ContextFullError
+from .tools.registry import LEFT_OUT_TEXT
 
 TRIMMED_RESULT = (
     "[This result was left out to make room in the context, so you can't see it now. Don't quote "
     "or restate details of it from memory: call the tool again for what you need from it.]"
 )
 MIN_RESULT = 2 * len(TRIMMED_RESULT)  # shorter ones aren't worth it
-KEEP_TOOLS = {"skill"}
+# Instructions, the user's answers, and reports that took a helper long to write.
+KEEP_TOOLS = {"skill", "question", "task"}
+# Tools whose long arguments are a file's text, so they can be read there.
+FILE_TEXT_TOOLS = {"write_file", "edit_file"}
+MIN_TEXT = 2 * len(LEFT_OUT_TEXT)
 
 START = 0.8  # share of the context at which results are left out…
 TARGET = 0.6  # …until it is down to this
@@ -47,20 +56,58 @@ def message_chars(m: dict[str, Any]) -> int:
     return n
 
 
-def _droppable(messages: list[dict[str, Any]]) -> list[tuple[int, bool]]:
-    """Every tool result's place in `messages`, and whether it may be left out."""
-    out: list[tuple[int, bool]] = []
-    names: list[str] = []
+def _short_arguments(name: str, arguments: str) -> str | None:
+    """A file call's arguments without the long texts, or None if there is nothing to leave out."""
+    if name not in FILE_TEXT_TOOLS or len(arguments) <= MIN_TEXT:
+        return None
+    try:
+        args = json.loads(arguments)
+    except ValueError:
+        return None
+    if not isinstance(args, dict):
+        return None
+    # Not by name: the model may have used another one (registry.normalize_arguments).
+    short = {
+        k: LEFT_OUT_TEXT if isinstance(v, str) and len(v) > MIN_TEXT else v for k, v in args.items()
+    }
+    return json.dumps(short, ensure_ascii=False) if short != args else None
+
+
+@dataclass
+class _Trim:
+    """What leaving out one tool result does."""
+
+    at: int  # the result's place in the messages
+    result: bool  # its text is replaced
+    call: tuple[int, int] | None = None  # its call: the message's place, and which call in it
+    arguments: str | None = None  # what the call's arguments become, if they change
+    saved: int = 0  # characters
+
+
+def _trims(messages: list[dict[str, Any]]) -> list[_Trim]:
+    """One for every tool result, in order; those with nothing `saved` stay as they are."""
+    out: list[_Trim] = []
+    calls: list[tuple[int, int, dict[str, Any]]] = []
     for i, m in enumerate(messages):
         if m.get("role") != "tool":
-            calls = m.get("tool_calls") or []
-            names = [(c.get("function") or {}).get("name") or "" for c in calls]
+            calls = [
+                (i, k, c.get("function") or {}) for k, c in enumerate(m.get("tool_calls") or [])
+            ]
             continue
         # Results follow their calls in the same order (agent_loop.round_messages).
-        name = names.pop(0) if names else ""
+        at, k, function = calls.pop(0) if calls else (-1, 0, {})
+        name = function.get("name") or ""
         content = m.get("content")
-        long = isinstance(content, str) and len(content) > MIN_RESULT
-        out.append((i, long and name not in KEEP_TOOLS))
+        trim = _Trim(i, result=False)
+        if isinstance(content, str) and len(content) > MIN_RESULT and name not in KEEP_TOOLS:
+            trim.result = True
+            trim.saved = len(content) - len(TRIMMED_RESULT)
+        arguments = function.get("arguments") or ""
+        short = _short_arguments(name, arguments)
+        if short is not None:
+            trim.call, trim.arguments = (at, k), short
+            trim.saved += len(arguments) - len(short)
+        out.append(trim)
     return out
 
 
@@ -85,10 +132,18 @@ class ContextFit:
         """The messages without what is left out, and how many results this reply added to it."""
         out = list(messages)
         new = 0
-        for n, (i, ok) in enumerate(_droppable(messages)[: self.left_out]):
-            if ok:
-                out[i] = {**messages[i], "content": TRIMMED_RESULT}
-                new += n >= self._before
+        for n, t in enumerate(_trims(messages)[: self.left_out]):
+            if t.result:
+                out[t.at] = {**messages[t.at], "content": TRIMMED_RESULT}
+            if t.call:
+                at, k = t.call
+                calls = list(out[at]["tool_calls"])
+                calls[k] = {
+                    **calls[k],
+                    "function": {**calls[k]["function"], "arguments": t.arguments},
+                }
+                out[at] = {**out[at], "tool_calls": calls}
+            new += n >= self._before and bool(t.saved)
         return out, new
 
     def _leave_out(self, messages: list[dict[str, Any]], chars: float, least: float = 0) -> bool:
@@ -98,11 +153,11 @@ class ContextFit:
         while end > 0 and messages[end - 1].get("role") == "tool":
             end -= 1
         saved, upto = 0, self.left_out
-        for n, (i, ok) in enumerate(_droppable(messages)):
-            if saved >= chars or i >= end:
+        for n, t in enumerate(_trims(messages)):
+            if saved >= chars or t.at >= end:
                 break
-            if n >= self.left_out and ok:
-                saved += len(messages[i]["content"]) - len(TRIMMED_RESULT)
+            if n >= self.left_out and t.saved:
+                saved += t.saved
                 upto = n + 1
         if not saved or saved < least:
             return False

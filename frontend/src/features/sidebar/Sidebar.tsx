@@ -263,7 +263,7 @@ export function Sidebar() {
 /** A reply in a chat that isn't open: being written, waiting for the user, or ready. */
 function ReplyDot({ chat, unseen }: { chat: ChatSummary; unseen: boolean }) {
   const [label, color] = chat.needs_approval
-    ? ["Waiting for you to allow a tool", "bg-warn"]
+    ? ["Waiting for you", "bg-warn"]
     : chat.generating
       ? ["Writing a reply", "bg-text-faint animate-pulse"]
       : unseen

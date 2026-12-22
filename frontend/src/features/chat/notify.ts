@@ -35,7 +35,7 @@ interface News {
 const TEXT: Record<NewsKind, string> = {
   finished: "Reply ready",
   failed: "The reply failed",
-  approval: "Waiting for you to allow a tool",
+  approval: "Waiting for you",
 };
 
 const away = () => document.hidden || !document.hasFocus();

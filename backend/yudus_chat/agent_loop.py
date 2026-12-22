@@ -8,6 +8,7 @@ message per call, as the OpenAI API expects.
 
 Events, beyond the plain streaming ones:
     tool_call    {round, call_id, name, arguments, think_ms}  # first call of a round closes it
+    tool_progress {call_id, meta}  # what a long call (a helper) has done so far
     tool_status  {call_id, status: "running" | "needs_approval", started_at?, arguments?, meta?}
                  # started_at in ms, when running; arguments and meta (the tool's preview,
                  # such as a diff) with needs_approval
@@ -136,7 +137,7 @@ class Approvals:
 
     def __init__(self, allowed: list[str] | None = None) -> None:
         self.allowed: set[str] = set(allowed or [])
-        self._pending: dict[str, tuple[str, asyncio.Future[bool]]] = {}
+        self._pending: dict[str, tuple[str, asyncio.Future[bool | str]]] = {}
 
     def is_allowed(self, tool_name: str) -> bool:
         return tool_name in self.allowed
@@ -148,22 +149,26 @@ class Approvals:
         entry = self._pending.get(call_id)
         return entry[0] if entry else None
 
-    async def wait(self, call_id: str, tool_name: str) -> bool:
-        fut: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+    async def wait(self, call_id: str, tool_name: str) -> bool | str:
+        """True to run the call, False to skip it; the answer, for a question."""
+        fut: asyncio.Future[bool | str] = asyncio.get_running_loop().create_future()
         self._pending[call_id] = (tool_name, fut)
         try:
             return await fut
         finally:
             self._pending.pop(call_id, None)
 
-    def answer(self, call_id: str, approve: bool, always: bool = False) -> bool:
-        """Resolve a waiting call. False if no such call is waiting."""
+    def answer(
+        self, call_id: str, approve: bool, always: bool = False, text: str | None = None
+    ) -> bool:
+        """Resolve a waiting call. False if no such call is waiting. `text`: the answer to a
+        question."""
         entry = self._pending.get(call_id)
         if entry is None:
             return False
         name, fut = entry
         if not fut.done():
-            fut.set_result(approve)
+            fut.set_result(text if approve and text is not None else approve)
         if approve and always:
             self.allowed.add(name)
             for other, (n, f) in list(self._pending.items()):
@@ -322,6 +327,22 @@ async def run_loop(
     ) -> bool:
         if approvals.is_allowed(tool.name):
             return True
+        return bool(await wait_for_user(call_id, tool, args, preview))
+
+    async def ask(
+        call_id: str, tool: Tool, args: dict[str, Any], preview: dict[str, Any]
+    ) -> str | None:
+        answer = await wait_for_user(call_id, tool, args, preview)
+        return answer if isinstance(answer, str) else None
+
+    async def report(call_id: str, meta: dict[str, Any]) -> None:
+        if entry := entries.get(call_id):
+            entry["meta"] = meta
+        await emit("tool_progress", {"call_id": call_id, "meta": meta})
+
+    async def wait_for_user(
+        call_id: str, tool: Tool, args: dict[str, Any], preview: dict[str, Any]
+    ) -> bool | str:
         entry = entries.get(call_id)
         if entry is not None:
             # The card shows the arguments as the tool will get them, and what the tool's
@@ -331,12 +352,12 @@ async def run_loop(
             "tool_status",
             {"call_id": call_id, "status": "needs_approval", "arguments": args, "meta": preview},
         )
-        ok = await approvals.wait(call_id, tool.name)
-        if ok:
+        answer = await approvals.wait(call_id, tool.name)
+        if answer is not False:
             await running(call_id)
-        return ok
+        return answer
 
-    runner = CallRunner(tools, ctx, approve)
+    runner = CallRunner(tools, ctx, approve, ask, report)
     base_messages = list(body["messages"])
     finish_reason = "stop"
     round_no = 0

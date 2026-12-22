@@ -17,8 +17,11 @@ import {
 import { Markdown } from "@/components/Markdown";
 import { useThisChat, type ToolCall } from "./store";
 import { useFileLink } from "@/features/preview/store";
+import { QuestionCard } from "./QuestionCard";
+import { TaskCard } from "./TaskCard";
 import { TodoItems } from "./TaskList";
 import { doneCount, type Todo } from "./todos";
+import { arg, card, row, smallLabel } from "./toolCard";
 import { ToolImages, type ToolImage } from "./ToolImages";
 
 export interface SearchResult {
@@ -27,9 +30,6 @@ export interface SearchResult {
   url: string;
   snippet: string;
 }
-
-const card = "overflow-hidden rounded-xl border border-surface-2 bg-card text-[13.5px]";
-const row = "flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left";
 
 function hostOf(url: string): string {
   try {
@@ -68,15 +68,6 @@ function Running({ startedAt }: { startedAt?: number }) {
   );
 }
 
-function arg(call: ToolCall, key: string): string {
-  const a = call.arguments;
-  if (a && typeof a === "object" && key in a) {
-    const v = (a as Record<string, unknown>)[key];
-    return typeof v === "string" ? v : JSON.stringify(v);
-  }
-  return "";
-}
-
 function Spinner() {
   return (
     <span
@@ -87,7 +78,7 @@ function Spinner() {
 }
 
 /** The right-hand status text: spinner while running, else the summary and timing. */
-function Status({ call, extra }: { call: ToolCall; extra?: string }) {
+export function Status({ call, extra }: { call: ToolCall; extra?: string }) {
   if (call.status === "needs_approval") {
     return <span className="ml-auto shrink-0 pl-2 text-xs text-accent-soft">Waiting for you</span>;
   }
@@ -200,7 +191,6 @@ export function FetchPageCard({ call }: { call: ToolCall }) {
 
 const pre =
   "max-h-60 overflow-auto rounded-lg bg-sidebar p-3 font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-text-soft";
-const smallLabel = "mb-1 text-[11.5px] tracking-wide text-text-faint uppercase";
 
 /** Run / Skip buttons for a call that waits for the user. */
 function ApprovalBar({
@@ -713,6 +703,8 @@ function TodoCard({ call }: { call: ToolCall }) {
 
 function Card({ call }: { call: ToolCall }) {
   if (call.name === "todo_write") return <TodoCard call={call} />;
+  if (call.name === "question") return <QuestionCard call={call} />;
+  if (call.name === "task") return <TaskCard call={call} />;
   if (call.name === "web_search") return <WebSearchCard call={call} />;
   if (call.name === "fetch_page") return <FetchPageCard call={call} />;
   if (call.name === "run_python") return <PythonCard call={call} />;
@@ -742,6 +734,8 @@ function kindOf(call: ToolCall): string {
   if (call.name === "skill") return "skill";
   if (call.name === "draw") return "drawing";
   if (call.name === "todo_write") return "task list";
+  if (call.name === "question") return "question";
+  if (call.name === "task") return "helper";
   if (call.name in FILE_TOOLS) return FILE_TOOLS[call.name]!.kind;
   const split = call.name.indexOf("__");
   return split > 0 ? call.name.slice(split + 2) : call.name;

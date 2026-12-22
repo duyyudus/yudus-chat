@@ -4,6 +4,70 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-22: Old edits make room too
+
+When the context fills up, the texts of old `write_file` and `edit_file` calls are now replaced by a note, together with the old tool results. Before, they stayed, and the reply below that failed was stuck because of them. Its three refused requests, of 40,000 tokens each, come to about 29,000 now.
+
+The coding job of the comparison below was run three more times with the same 40,000 tokens. All three finished: two without a miss, one with the miss opencode had (still offering `context`). No request was refused, but one of 41,900 tokens slipped past the test's own limit, which counts a little low; a real server would have refused it, and the app would have made more room and tried again.
+
+**Surprises**
+- The model does copy the note into new edits: 7 of 152 file calls. `write_file` and `edit_file` refuse a text with the note in it and say to read the file; no file got it, and the model went on by itself.
+
+Not tested: any model but Muse-Glimmer. A job long enough still fills the context: the user's messages, the model's own text and other calls are never left out (see automatic compaction in the backlog).
+
+## 2026-12-22: Long jobs in opencode and in this app
+
+Three jobs of three or four messages each, in this app and in opencode 2.6.4, with Muse-Glimmer on the same server and everything inside the job's folder approved. A script checked the files afterwards. "Limits": a vague request in a small expense tracker, then a change of mind, an undo command and one more change. "Minutes": the decisions about 16 topics from a year of meeting notes, with later questions about them. "Search": new parameters for `search_files` in a copy of this app, with a change of course halfway. Minutes and search ran with a context of only 40,000 tokens, to see what happens when it fills up.
+
+| Average | Runs each | Jobs without a miss, app / opencode | Seconds | Tokens written |
+|---|---|---|---|---|
+| Limits | 3 | 3 / 3 | 285 / 315 | 24,000 / 27,800 |
+| Minutes, small context | 3 | 3 / 3 | 263 / 436 | 27,300 / 47,200 |
+| Search, small context | 2 | 1 / 1 | 460 / 751 | 36,300 / 134,800 |
+
+- **The app's miss**: the last reply of one search run stopped with "no longer fits in the model's context", with one test still failing. Every tool result that could go had been left out, but the texts of the model's own past edits, about 15,000 of the 40,000 tokens, are never left out. opencode finished both runs; it wrote a summary and went on in one of them.
+- **opencode's miss**: told that `context` goes away, it still offered it to the model in one run.
+- **README**: opencode added the new commands to the README in all three limits runs, unasked. The app never did, and mentioned it once: its prompt says not to add documentation nobody asked for. Not counted as a miss.
+
+Four checks were corrected after reading the results, because they failed answers that were right: a quote without its full stop, a decision that repeated the old date, a function with "budget" in its name, and a change in `registry.py`. All runs were scored again with the corrected checks.
+
+**Surprises**
+- In a first try opencode left its job folder and edited three files of this repository: the prompt held a path to the repository's Python, and everything was approved. The files were restored and matched a fingerprint taken before. The runs above used a Python of their own, refused opencode's file tools anything outside the folder, and checked this repository around every message.
+
+Not tested: any model but Muse-Glimmer, a full 500,000-token context, and search more than twice.
+
+## 2026-12-22: The same jobs in opencode, and search patterns
+
+Four jobs, three times each, in this app and in opencode 2.6.4 (the program inside its desktop app, with data of its own), with Muse-Glimmer on the same server and everything approved. A script checked the results: a bug fix and a feature in a small repository with house rules, a table of facts about this app's tools from its code, a sales report from CSV files with traps, and a new parameter for `search_files` in a copy of this app.
+
+| Average of 3 | Checks passed, app / opencode | Seconds of model time | Context at the end, tokens |
+|---|---|---|---|
+| Fix and feature | all / all | 39 / 43 | 17,000 / 24,100 |
+| Table of facts | all / all | 39 / 52 | 34,200 / 67,700 |
+| Sales report | all / all | 30 / 29 | 29,700 / 32,200 |
+| New parameter | all / all | 93 / 108 | 51,100 / 61,500 |
+
+All 378 checks passed in each. So on jobs of this size the two do equally well; these jobs were too easy to show which is better. The app uses less context. About 3,500 tokens of opencode's are the user's own 19 skills, which it finds in the home folder; in the table job it read large files whole in two of three runs.
+
+Before this, `search_files` took a query as plain text unless `regex` was set, and models wrote `stop|cancel` without it and found nothing. The query now matches as a regular expression or as it is written, and `regex` is gone.
+
+**Surprises**
+- opencode gave Muse no task list tool, and neither app's model used helpers or asked a question in these jobs.
+
+Not tested: long jobs that fill the context, vague requests, changing course halfway, and any model but Muse-Glimmer.
+
+## 2026-12-22: Questions and helpers
+
+Two new tools in chats with a folder. With `question` the model asks the user something in the middle of its work, with options to click. With `task` it sends a helper, with a conversation of its own, to look something up in the folder and report back; helpers can only read.
+
+Tried with Muse-Glimmer. It asked three fitting questions when told to find out what was wanted, and none on two clear jobs ("add an export command", a question about one function). One broad question about a copy of this app's backend, answered without and with three helpers: the chat held 53,000 tokens without and 17,000 to 24,000 with, but it took 89 s without and 200 to 256 s with (two runs). Stopping a reply stopped its helper at once.
+
+**Surprises**
+- Muse didn't use helpers by itself for that broad question, only when asked to. With its 524,000-token context and faster answers without them, that was a fair choice, so the prompt wasn't changed.
+- Two of the three helpers' reports lost their end: the limit for web pages (12,000 characters) applied to them. They have their own limit now.
+
+Not tested: any model but Muse-Glimmer, helpers with a small context, and whether the answers with helpers are better.
+
 ## 2026-12-22: Room in the context before it is full
 
 The oldest tool results are now left out when a request would fill 80 % of the context, down to 60 %, and they stay out in later replies (`context_fit.py`). Before, nothing happened until the server refused a request; then every older result went at once, the model saw only the latest round's results for the rest of the reply, and the next reply started with a refused request again.

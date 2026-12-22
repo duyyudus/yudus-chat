@@ -28,6 +28,7 @@ from ..generation import (
 )
 from ..llm.client import UpstreamError
 from ..pdf import MAX_PDF_BYTES, extract_pdf
+from ..tools import question
 from ..tools import skill as skill_tool
 from ..tools.files import _file_locks, _lock_key
 from ..work_dir import FolderError, check_folder
@@ -109,6 +110,8 @@ class ToolApproval(BaseModel):
     approve: bool
     # Also run this tool without asking for the rest of the chat.
     always: bool = False
+    # The answer, when the call is a question (tools/question.py).
+    answer: str | None = Field(default=None, max_length=20_000)
 
 
 # Images models can take; anything else must be a UTF-8 text file.
@@ -655,12 +658,18 @@ async def stop(request: Request, chat_id: str) -> dict[str, bool]:
 
 @router.post("/chats/{chat_id}/tool-approval")
 async def tool_approval(request: Request, chat_id: str, body: ToolApproval) -> dict[str, Any]:
-    """Run or skip a tool call that is waiting for approval."""
+    """Run or skip a tool call that is waiting for approval, or answer the model's question."""
     store, chat = await _find(request, chat_id)
     gen = _gens(request).get(chat_id)
     tool = gen.approvals.tool_of(body.call_id) if gen else None
     if gen is None or tool is None:
         raise HTTPException(404, "No tool call is waiting for approval")
+    if tool == question.TOOL.name:
+        text = (body.answer or "").strip()
+        if body.approve and not text:
+            raise HTTPException(422, "The answer is empty")
+        gen.approvals.answer(body.call_id, body.approve, text=text)
+        return {"ok": True, "tool": tool}
     if body.approve and body.always and tool not in chat.allow_tools:
         await store.update(chat_id, allow_tools=[*chat.allow_tools, tool])
     gen.approvals.answer(body.call_id, body.approve, body.always)

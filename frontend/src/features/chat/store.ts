@@ -142,6 +142,8 @@ export interface ChatState {
   stop: () => void;
   /** Run or skip a tool call that waits for approval; `always` allows the tool in this chat. */
   answerTool: (callId: string, approve: boolean, always?: boolean) => Promise<void>;
+  /** Answer the model's question (the question tool), or skip it with null. */
+  answerQuestion: (callId: string, answer: string | null) => Promise<boolean>;
   /** Undo a reply's file changes, and those of `replies` (the later ones the user was shown). */
   undo: (messageId: string, replies: string[]) => Promise<void>;
   /** System prompt, sampling or title; before the chat exists this edits the draft. */
@@ -515,6 +517,9 @@ const chatState =
                 }));
               }
               break;
+            case "tool_progress":
+              if (replyId) patchCall(chatId, replyId, ev.call_id, () => ({ meta: ev.meta }));
+              break;
             case "tool_result":
               if (replyId) {
                 patchCall(chatId, replyId, ev.call_id, () => ({
@@ -847,6 +852,18 @@ const chatState =
               c.status === "running" || c.status === "skipped" ? { status: "needs_approval" } : {},
             );
           }
+        }
+      },
+
+      async answerQuestion(callId, answer) {
+        const chat = get().chat;
+        if (!chat) return false;
+        // The card keeps its buttons until the stream confirms, so a failure loses nothing typed.
+        try {
+          await answerToolCall(chat.id, callId, answer !== null, false, answer ?? undefined);
+          return true;
+        } catch {
+          return false;
         }
       },
 
