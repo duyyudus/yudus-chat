@@ -261,7 +261,7 @@ async def test_documents_are_not_written_as_text(folder: Path) -> None:
     ctx = ctx_for(folder)
     for run, args in (
         (ft.write_file, {"path": "new.docx", "content": "hi"}),
-        (ft.edit_file, {"path": "lease.docx", "old_text": "rent", "new_text": "price"}),
+        (ft.edit_file, {"path": "lease.pdf", "old_text": "rent", "new_text": "price"}),
     ):
         with pytest.raises(ft.FileToolError, match="isn't text"):
             await run(args, ctx)

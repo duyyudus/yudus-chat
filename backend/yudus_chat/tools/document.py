@@ -462,8 +462,7 @@ TOOL = Tool(
         "![what it shows](charts/sales.png). A line with only \\pagebreak starts a new page. "
         "Write the text as it should be in the document, without notes about it. It writes the "
         "whole file: an existing one is replaced, and its own formatting, pictures and comments "
-        "are lost, so don't use it to change a document the user made unless they agree; write a "
-        "new file."
+        "are lost. To change a document, use edit_file."
     ),
     parameters={
         "type": "object",

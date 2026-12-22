@@ -10,7 +10,7 @@ Work in a folder is built (2026-12-21), the preview pane included: how it works 
 
 - **A browser the agent drives** (for computer use): Chromium through Playwright, run by the backend. The pane shows its screen (the DevTools screencast) and sends the user's clicks and keys back, and the agent uses the same browser through tools, so both see one browser. An iframe can't do this: most sites refuse frames and a frame can't be driven. pywebview can't put a second web view inside its window. This brings a large download, so it is chosen when wanted, not bundled.
 
-- **Changing a Word file in place** (some text, keeping formatting): `write_document` only writes whole files. Without it, Muse needed nine calls and a script of its own to change a discount in a letter.
+- **More of a Word file to change:** headers and footers, notes and comments, new tables and pictures, rows in or out where cells are merged over rows, and changes marked as tracked. Empty table rows aren't in the text the model reads, so it can't take them out.
 - **More changes to workbooks**: `edit_workbook` can't change formatting and charts.
 - **Slides as they look** in the preview pane, which shows what is on them, not the layout. It would take LibreOffice or a rendering library.
 - **Attached documents as files**: only their text is stored, so `run_python` can't open an attached workbook, and an attached scan is refused. In a folder both work.

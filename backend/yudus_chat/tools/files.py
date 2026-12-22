@@ -29,7 +29,7 @@ import pathspec
 from .. import documents
 from ..chat_files import IMAGE_TYPES
 from ..checkpoints import Checkpoint
-from . import edit_match
+from . import document_edit, edit_match
 from .registry import LEFT_OUT_TEXT, Tool, ToolContext, ToolResult
 
 GROUP = "Files"
@@ -704,6 +704,9 @@ def _check_whole(*texts: str) -> None:
         )
 
 
+WORD = (".docx", ".docm")  # edit_file changes their text
+
+
 def _check_kind(path: Path) -> None:
     suffix = path.suffix.lower()
     if suffix in documents.KINDS or suffix in documents.OLD_KINDS:
@@ -711,7 +714,8 @@ def _check_kind(path: Path) -> None:
             ".xlsx": "To make a workbook, use write_workbook; to change one, edit_workbook. "
             "Otherwise use",
             ".xlsm": "To change it, use edit_workbook. Otherwise use",
-            ".docx": "To make a document, use write_document. To change one, use",
+            ".docx": "To make a document, use write_document; to change one, edit_file. Otherwise "
+            "use",
         }.get(suffix, "Use")
         raise FileToolError(
             f"This tool only makes text files, and a {suffix} file isn't text. {how} run_python or "
@@ -758,13 +762,21 @@ def plan_edit(folder: Folder, path: Path, old: str, new: str, replace_all: bool)
     if old == new:
         raise FileToolError("old_text and new_text are the same, so there's nothing to change.")
     data = path.read_bytes()
-    if _is_binary(data[:8192]):
-        raise FileToolError(f"{rel} is a binary file, not text.")
+    word = path.suffix.lower() in WORD
     bom = data.startswith(b"\xef\xbb\xbf")
-    try:
-        text = data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        raise FileToolError(f"{rel} isn't UTF-8 text, so it can't be edited here.") from None
+    if word:
+        try:
+            documents.check(path.name, data)
+            text = documents.extract(path.name, data)
+        except documents.DocumentError as exc:
+            raise FileToolError(f"{rel}: {exc}.") from None
+    elif _is_binary(data[:8192]):
+        raise FileToolError(f"{rel} is a binary file, not text.")
+    else:
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise FileToolError(f"{rel} isn't UTF-8 text, so it can't be edited here.") from None
     found = edit_match.find(text, old, new)
     count = len(found.matches)
     if count == 0:
@@ -799,13 +811,27 @@ def plan_edit(folder: Folder, path: Path, old: str, new: str, replace_all: bool)
             f"The edit leaves {rel} as it is. Line ends follow the file; to change them, "
             "make old_text and new_text differ only in \\r."
         )
-    data = (b"\xef\xbb\xbf" if bom else b"") + changed.encode("utf-8")
+    note = ""
+    if word:
+        chosen = found.matches if replace_all else found.matches[:1]
+        edits = [(m.start, m.end, found.replace(m)) for m in chosen]
+        try:
+            data, note = document_edit.apply(path.name, data, text, edits)
+            changed = documents.extract(path.name, data)
+        except (document_edit.EditError, documents.DocumentError) as exc:
+            raise FileToolError(f"Nothing was changed in {rel}. {exc}") from None
+        except (LookupError, ValueError, TypeError, AttributeError, SyntaxError) as exc:
+            raise FileToolError(
+                f"Nothing was changed: {rel} is built in a way this tool can't change."
+            ) from exc
+    else:
+        data = (b"\xef\xbb\xbf" if bom else b"") + changed.encode("utf-8")
     first = _line_of(text, found.matches[0].start)
     n = count if replace_all else 1
     meta = {"path": rel, "replacements": n, "line": first, "match": found.how}
     meta.update(file_diff(text, changed))
     where = f"line {first}" if n == 1 else f"{n} places, first at line {first}"
-    result = f"Edited {rel}: replaced the text at {where}{_loose(found.how)}."
+    result = f"Edited {rel}: replaced the text at {where}{_loose(found.how)}.{note}"
     return Planned(path, data, result, meta)
 
 
@@ -844,7 +870,8 @@ def _edit_args(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path, st
     old, new = args.get("old_text"), args.get("new_text")
     if not isinstance(old, str) or not isinstance(new, str):
         raise FileToolError("Give old_text (the exact text to replace) and new_text.")
-    _check_kind(path)
+    if path.suffix.lower() not in WORD:
+        _check_kind(path)
     _check_whole(old, new)
     return folder, path, old, new, bool(args.get("replace_all"))
 
@@ -1016,7 +1043,10 @@ EDIT_FILE = _tool(
         "something). Read the file first, and copy old_text from it without read_file's line "
         "numbers. Write line breaks as \\n: the file's own line ends are kept. If there's no "
         "exact match, typographic quotes, dashes and spaces, spaces at line ends, and "
-        "indentation that is off by the same amount on every line are forgiven."
+        "indentation that is off by the same amount on every line are forgiven. It works on Word "
+        "files (.docx) too, and keeps their formatting: give the text as read_file shows it, with "
+        "# before headings, - before list items and | cells | of table rows |. A new paragraph "
+        "or row is made like the ones around it."
     ),
     parameters={
         "type": "object",

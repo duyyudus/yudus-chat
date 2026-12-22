@@ -4,6 +4,17 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-22: Changing Word files in place
+
+`edit_file` now changes text, paragraphs, list items and table rows in Word files, and keeps the formatting. It is the tool models already know, not a new one.
+
+Tried with Muse-Glimmer, twice each: another discount in a letter, a product added to its table with new totals and a paragraph, a task added to minutes in Vietnamese, a report without its last section and with another title. All eight were right. The discount took five and six calls, without a script; before, nine and a script. One result of each was looked at as LibreOffice shows it. A test makes 150 random changes one after another and reads the file after each. Also tried on a file with tracked changes, content controls, comments, a page number, a text box and merged cells.
+
+**Surprises**
+- Asked to take out an empty table row if there was one, Muse looked in the file's XML with scripts: empty rows aren't in the text it reads.
+
+Not tested: Word itself, files saved by it, macOS and Linux.
+
 ## 2026-12-22: Rows and columns in and out of workbooks
 
 `edit_workbook` can now delete rows and insert and delete columns too.
