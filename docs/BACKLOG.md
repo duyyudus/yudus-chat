@@ -9,7 +9,6 @@ Work in a folder is built (2026-12-21), the preview pane included: how it works 
 ### If wanted
 
 - **Read-only commands without asking**: let a short list run by themselves (`git status`, `git diff`, `git log`, `ls`), so checking doesn't need a click each time. Needs care: a harmless-looking command can be chained with others.
-- **Skills**: Markdown files of instructions in a folder; the model sees their names and descriptions and reads one when it needs it.
 - **A browser the agent drives** (for computer use): Chromium through Playwright, run by the backend. The pane shows its screen (the DevTools screencast) and sends the user's clicks and keys back, and the agent uses the same browser through tools, so both see one browser. An iframe can't do this: most sites refuse frames and a frame can't be driven. pywebview can't put a second web view inside its window. This brings a large download, so it is chosen when wanted, not bundled.
 
 ### To decide before building
@@ -17,6 +16,14 @@ Work in a folder is built (2026-12-21), the preview pane included: how it works 
 - What happens to a branch's changes when the user switches to another version of a reply: nothing for now (the files are as they are; the other version's undo button still works). Offer undo on switching?
 - Files the model must not touch inside the folder beyond `.git` (written by nothing now): `.env`, keys. Refuse them, or ask every time even when the chat allows writing?
 - Should `edit_file` refuse a file the model hasn't read in this reply, or that changed since it read it?
+
+## Skills: later
+
+Skills are built (2026-12-22), with switches in Settings and per chat: see [BRIEF.md](BRIEF.md). If wanted:
+
+- **Pick a skill yourself**: type `/release-notes` in the message box to have the model use that skill, with a list of the chat's skills while typing. First in line, as smaller local models may not pick the right skill on their own. Until then, asking in words ("use the release-notes skill") does it.
+- **Create and edit skills in the app**: today a skill is a folder with a `SKILL.md`, made by hand in the folder Settings shows.
+- **Install skills from the internet**: from a Git address or a zip. The model follows what a skill says and may run its scripts, so show the whole content before it is added. Copying the folder in by hand works today.
 
 ## To verify
 
@@ -26,6 +33,7 @@ Built and covered by tests, with no record of a try against the real thing:
 - **Think switch** on gpt-oss and Ollama.
 - **A remote HTTP MCP server**: only stdio was tried.
 - **Exa, and Tavily with a key**: written from their API docs; only their answer to a bad key was seen for real. Tavily without a key was tried.
+- **Skills**: the skill lists in the desktop window.
 - **Save dialogs** in the desktop window, by hand.
 
 ## To fix or watch

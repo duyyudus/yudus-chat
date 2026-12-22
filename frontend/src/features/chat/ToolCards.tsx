@@ -12,6 +12,7 @@ import {
   SearchIcon,
   WrenchIcon,
   TerminalIcon,
+  BookIcon,
 } from "@/components/icons";
 import { Markdown } from "@/components/Markdown";
 import { useThisChat, type ToolCall } from "./store";
@@ -332,6 +333,50 @@ export function PythonCard({ call }: { call: ToolCall }) {
         call={call}
         what={packages ? "this code and install its packages" : "this code"}
       />
+    </div>
+  );
+}
+
+/** skill: which skill (or file of one) was loaded, and its text. */
+export function SkillCard({ call }: { call: ToolCall }) {
+  const [open, setOpen] = useState(false);
+  const m = call.meta ?? {};
+  const name = (m.name as string | undefined) ?? arg(call, "name");
+  const file = (m.file as string | null | undefined) ?? (arg(call, "file") || null);
+  const text = (m.text as string | undefined) ?? "";
+  const inFolder = m.source === "folder";
+  const title =
+    call.status === "running" ? "Loading a skill" : file ? "Read from the skill" : "Used the skill";
+  return (
+    <div className={card}>
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        disabled={!text}
+        className={`${row} hover:bg-surface/40 disabled:cursor-default`}
+      >
+        <BookIcon size={16} className="shrink-0 text-accent" />
+        <span className="shrink-0">{title}</span>
+        <span className="min-w-0 truncate font-mono text-[12px] text-text-muted">
+          {name}
+          {file ? ` · ${file}` : ""}
+        </span>
+        {inFolder && <span className="shrink-0 text-[11.5px] text-text-faint">this folder</span>}
+        <Status call={call} extra={call.ok === false ? call.summary : undefined} />
+        {text && (
+          <ChevronDownIcon
+            size={12}
+            strokeWidth={2.4}
+            className={`shrink-0 text-text-muted ${open ? "rotate-180" : ""}`}
+          />
+        )}
+      </button>
+      {open && text && (
+        <div className="px-3.5 pb-3">
+          <pre className={pre}>{text}</pre>
+        </div>
+      )}
     </div>
   );
 }
@@ -670,6 +715,7 @@ function Card({ call }: { call: ToolCall }) {
   if (call.name === "fetch_page") return <FetchPageCard call={call} />;
   if (call.name === "run_python") return <PythonCard call={call} />;
   if (call.name === "run_command") return <CommandCard call={call} />;
+  if (call.name === "skill") return <SkillCard call={call} />;
   if (call.name in FILE_TOOLS) return <FileToolCard call={call} />;
   return <GenericToolCard call={call} />;
 }
@@ -691,6 +737,7 @@ function kindOf(call: ToolCall): string {
   if (call.name === "fetch_page") return "page read";
   if (call.name === "run_python") return "Python run";
   if (call.name === "run_command") return "command";
+  if (call.name === "skill") return "skill";
   if (call.name === "draw") return "drawing";
   if (call.name === "todo_write") return "task list";
   if (call.name in FILE_TOOLS) return FILE_TOOLS[call.name]!.kind;

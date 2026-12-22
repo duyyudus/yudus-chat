@@ -49,7 +49,7 @@ beforeEach(() => {
     }),
   );
   useSide.setState({ sides: {} });
-  main("c1", { tools: { web_search: true }, system_prompt: "Be kind." });
+  main("c1", { tools: { web_search: true }, skills: { pdf: false }, system_prompt: "Be kind." });
   useSide.getState().open({ chatId: "c1", messageId: "m1", quote: "China" });
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -60,6 +60,7 @@ it("is a chat about the passage, with the main chat's settings", async () => {
   expect(calls[0]!.body).toMatchObject({
     side: { chat_id: "c1", message_id: "m1", quote: "China" },
     tools: { web_search: true },
+    skills: { pdf: false },
     system_prompt: "Be kind.",
   });
   expect(useChat.getState().chat?.id).toBe("c1");

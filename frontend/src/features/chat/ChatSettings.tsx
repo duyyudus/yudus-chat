@@ -3,6 +3,7 @@ import { XIcon } from "@/components/icons";
 import type { Params } from "@/lib/api";
 import { useSettings } from "./actions";
 import { useThisChat } from "./store";
+import { ChatSkills } from "./ChatSkills";
 import { FolderField } from "./WorkFolder";
 
 type SamplingKey = Exclude<keyof Params, "think">;
@@ -182,6 +183,16 @@ export function ChatSettingsPanel({ onClose }: { onClose: () => void }) {
           className="resize-y rounded-lg border border-border bg-bg px-2.5 py-2 text-[13.5px] leading-relaxed text-text outline-none placeholder:text-text-faint focus:border-text-faint"
         />
       </label>
+
+      <ChatSkills
+        workDir={(chat ? chat.work_dir : draft.work_dir) ?? null}
+        switches={(chat ? chat.skills : draft.skills) ?? {}}
+        toolOff={
+          settings?.tools_enabled.skill === false ||
+          (chat ? chat.tools : draft.tools)?.skill === false
+        }
+        onChange={(skills) => void save({ skills })}
+      />
 
       <h3 className="mt-4 mb-2 text-[12.5px] text-text-muted">Sampling</h3>
       <SamplingFields

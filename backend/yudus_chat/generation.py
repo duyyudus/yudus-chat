@@ -21,6 +21,7 @@ from typing import Any
 
 import httpx
 
+from . import skills
 from .agent_loop import DEFAULT_MAX_ROUNDS, Approvals, ReplyState, round_messages, run_loop
 from .chat_files import UPLOADS
 from .chat_store import (
@@ -139,10 +140,12 @@ def tool_guidance(
     uploads: Path | None = None,
     folder_context: str = "",
     shell: dict[str, str] | None = None,
+    skills: str = "",
 ) -> str:
     """What the system prompt says about the tools. `work_dir` is the chat's folder on the
     computer, if it has one; `uploads` is where its attachments are then. A chat in a folder
-    gets the longer prompt in folder_prompt.py after the usual paragraph."""
+    gets the longer prompt in folder_prompt.py after the usual paragraph. `skills` is the list
+    of skills (skills.prompt_section)."""
     names = {t.name for t in tools}
     parts = [f"Today's date is {date.today().isoformat()}."]
     if names & {"web_search", "fetch_page"}:
@@ -170,7 +173,10 @@ def tool_guidance(
             folder_context,
             todo="todo_write" in names,
             shell=shell,
+            skills=skills,
         )
+    elif skills:
+        text += "\n\n" + skills
     return text
 
 
@@ -321,6 +327,7 @@ def build_body(
     uploads: Path | None = None,
     folder_context: str = "",
     notes: dict[str, str] | None = None,
+    skills_section: str = "",
 ) -> dict[str, Any]:
     info = model_info or {}
     override = (info.get("override") or {}).get("params") or {}
@@ -331,7 +338,9 @@ def build_body(
         else None
     )
     guidance = (
-        tool_guidance(tools, keeps_files, work_dir, uploads, folder_context, shell) if tools else ""
+        tool_guidance(tools, keeps_files, work_dir, uploads, folder_context, shell, skills_section)
+        if tools
+        else ""
     )
     # What the user wrote in this model's override goes last, so it can correct the rest.
     instructions = override.get("instructions")
@@ -556,6 +565,17 @@ async def run_reply(
         if work_dir is not None and tools
         else Prepared("")
     )
+    # The skill tool only comes with something to load. Without the tool every skill is off.
+    has_tool = any(t.name == "skill" for t in tools)
+    known = (
+        await asyncio.to_thread(skills.find, data_dir, work_dir)
+        if has_tool or (work_dir is not None and tools)
+        else []
+    )
+    names_off = skills.off_of(settings)
+    found = [s for s in known if has_tool and s.name not in names_off]
+    if not found:
+        tools = [t for t in tools if t.name != "skill"]
     body = build_body(
         chat,
         settings,
@@ -569,6 +589,7 @@ async def run_reply(
         uploads=folder / UPLOADS if folder is not None and work_dir is not None else None,
         folder_context=context.text,
         notes=context.notes,
+        skills_section=skills.prompt_section(found, [s for s in known if s not in found]),
     )
     override = ((model_info or {}).get("override") or {}).get("params") or {}
     text_tools = bool(override.get("text_tool_calls", settings.get("text_tool_calls")))

@@ -34,6 +34,8 @@ DEFAULTS: dict[str, Any] = {
     # run_command: the shell ("auto": PowerShell on Windows, bash elsewhere; "git-bash") and
     # the time limit in seconds when the model doesn't give one.
     "run_command": {"shell": "auto", "timeout": 120},
+    # Skills (skills.py) the model isn't told about, by name.
+    "skills_off": [],
     # Seconds to wait for a model's first token (it may be loading, or reading a long prompt),
     # and then between chunks of its reply before giving up.
     "timeouts": {"first_token": 600, "between_tokens": 180},

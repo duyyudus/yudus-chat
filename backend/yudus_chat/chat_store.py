@@ -88,6 +88,8 @@ class Chat:
     system_prompt: str | None = None
     params: dict[str, Any] = field(default_factory=dict)
     tools: dict[str, Any] | None = None
+    # Skill name → on/off in this chat; skills not listed follow Settings (skills.py).
+    skills: dict[str, bool] | None = None
     # Tools that run without asking in this chat ("Always allow in this chat").
     allow_tools: list[str] = field(default_factory=list)
     active_leaf_id: str | None = None
@@ -107,6 +109,7 @@ class Chat:
             "system_prompt": self.system_prompt,
             "params": self.params,
             "tools": self.tools,
+            "skills": self.skills,
             "allow_tools": self.allow_tools,
             "active_leaf_id": self.active_leaf_id,
             "pinned": self.pinned,
@@ -134,6 +137,7 @@ CHAT_FIELDS = (
     "system_prompt",
     "params",
     "tools",
+    "skills",
     "allow_tools",
     "active_leaf_id",
     "pinned",
@@ -141,7 +145,12 @@ CHAT_FIELDS = (
 )
 
 # Chat fields stored as JSON, and their columns.
-JSON_COLUMNS = {"params": "params_json", "tools": "tools_json", "allow_tools": "allow_tools_json"}
+JSON_COLUMNS = {
+    "params": "params_json",
+    "tools": "tools_json",
+    "skills": "skills_json",
+    "allow_tools": "allow_tools_json",
+}
 
 
 @dataclass(slots=True)
@@ -227,6 +236,7 @@ def _chat_row(r: aiosqlite.Row) -> Chat:
         system_prompt=r["system_prompt"],
         params=_loads(r["params_json"]) or {},
         tools=_loads(r["tools_json"]),
+        skills=_loads(r["skills_json"]),
         allow_tools=_loads(r["allow_tools_json"]) or [],
         active_leaf_id=r["active_leaf_id"],
         pinned=bool(r["pinned"]),
@@ -303,8 +313,8 @@ class SqliteChats:
     async def _insert_chat(self, chat: Chat) -> None:
         await self.db.execute(
             "INSERT INTO chats (id, title, endpoint_id, model_id, system_prompt, params_json,"
-            " tools_json, allow_tools_json, active_leaf_id, pinned, work_dir, created_at,"
-            " updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " tools_json, skills_json, allow_tools_json, active_leaf_id, pinned, work_dir,"
+            " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 chat.id,
                 chat.title,
@@ -313,6 +323,7 @@ class SqliteChats:
                 chat.system_prompt,
                 _dumps(chat.params or {}),
                 _dumps(chat.tools),
+                _dumps(chat.skills),
                 _dumps(chat.allow_tools or []),
                 chat.active_leaf_id,
                 chat.pinned,

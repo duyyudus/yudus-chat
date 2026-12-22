@@ -183,11 +183,12 @@ def folder_prompt(
     context: str = "",
     todo: bool = False,
     shell: dict[str, str] | None = None,
+    skills: str = "",
 ) -> str:
     """The prompt's sections for a chat in `path`: the file tools' section if it has them,
     checking with run_python and run_command if it has them (`shell`, from
-    run_command.prompt_note, when it has run_command). `context` (folder_context.py) goes
-    last."""
+    run_command.prompt_note, when it has run_command), then `skills` (skills.prompt_section).
+    `context` (folder_context.py) goes last."""
     parts = [FOLDER.format(path=path), TASK + (TODO if todo else "")]
     runners = [n for n, has in (("run_python", python), ("run_command", shell)) if has]
     if files:
@@ -209,6 +210,8 @@ def folder_prompt(
         notes = f"\n- {shell['notes']}" if shell.get("notes") else ""
         parts.append(SHELL.format(where=shell["where"], notes=notes, timeout=shell["timeout"]))
     parts.append(REPORT)
+    if skills:
+        parts.append(skills)
     if context:
         parts.append(context)
     return "\n\n".join(parts)

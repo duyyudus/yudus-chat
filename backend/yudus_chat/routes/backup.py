@@ -251,6 +251,11 @@ async def import_all(request: Request) -> dict[str, Any]:
                 system_prompt=c.get("system_prompt"),
                 params=c.get("params") if isinstance(c.get("params"), dict) else {},
                 tools=c.get("tools") if isinstance(c.get("tools"), dict) else None,
+                skills=(
+                    {str(k): v is True for k, v in c["skills"].items()}
+                    if isinstance(c.get("skills"), dict)
+                    else None
+                ),
                 allow_tools=[str(t) for t in c.get("allow_tools") or []],
                 active_leaf_id=c.get("active_leaf_id"),
                 pinned=c.get("pinned") is True,

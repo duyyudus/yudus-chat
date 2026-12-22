@@ -50,6 +50,7 @@ export const useSide = create<SideState>()((set, get) => ({
         system_prompt: own?.system_prompt ?? null,
         params: own?.params ?? {},
         tools: own?.tools ?? null,
+        skills: own?.skills ?? null,
       }),
     };
     set((s) => ({ sides: { ...s.sides, [chatId]: side } }));

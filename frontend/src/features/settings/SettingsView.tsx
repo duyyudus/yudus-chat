@@ -6,6 +6,7 @@ import {
   ChevronLeftIcon,
   CodeIcon,
   TerminalIcon,
+  BookIcon,
   FolderIcon,
   GlobeIcon,
   ImageIcon,
@@ -43,6 +44,7 @@ import { enableNotifications, useNotify } from "@/features/chat/notify";
 import { McpSection } from "./McpServers";
 import { ModelsSection } from "./ModelsSection";
 import { CommandToolOptions } from "./CommandTool";
+import { SkillsList } from "./SkillsList";
 import { PythonToolOptions } from "./PythonTool";
 import { SearchKeyFields } from "./SearchKeys";
 
@@ -611,6 +613,7 @@ const TOOL_ICONS: Record<string, typeof GlobeIcon> = {
   fetch_page: PageIcon,
   run_python: CodeIcon,
   run_command: TerminalIcon,
+  skill: BookIcon,
   draw: ImageIcon,
 };
 
@@ -622,6 +625,8 @@ const TOOL_TEXT: Record<string, string> = {
   draw: "Draws diagrams, infographics and illustrations as SVG. Scripts and outside links are taken out; models that take images see the result.",
   run_python:
     "Runs a snippet in a separate Python process with a time limit and returns its output. Not a sandbox, so it asks before each run.",
+  skill:
+    "Loads a skill's instructions when a request fits it. Only given to the model when there's a skill to load.",
   run_command:
     "Runs one shell command in the chat's folder (tests, builds, git) with a time limit and returns its output. Only in chats with a folder. Not a sandbox, so it asks before each run.",
 };
@@ -774,6 +779,7 @@ function ToolsSection() {
               {t.name === "run_command" && available && (
                 <CommandToolOptions settings={settings} save={save} />
               )}
+              {t.name === "skill" && available && <SkillsList settings={settings} save={save} />}
             </div>
           );
         })}

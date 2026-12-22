@@ -38,6 +38,7 @@ const meta = (over: Partial<ChatFull> = {}): ChatFull => ({
   system_prompt: null,
   params: {},
   tools: null,
+  skills: null,
   allow_tools: [],
   pinned: false,
   work_dir: null,

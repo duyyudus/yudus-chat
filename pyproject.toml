@@ -18,6 +18,7 @@ dependencies = [
     "pypdf>=6",
     "resvg-py>=0.5.0",
     "pathspec>=0.12",
+    "pyyaml>=6",
 ]
 
 [project.scripts]

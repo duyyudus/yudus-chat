@@ -48,6 +48,7 @@ class SettingsPatch(BaseModel):
     tool_approval: dict[str, Literal["ask", "auto"]] | None = None
     run_python: PythonSettings | None = None
     run_command: CommandSettings | None = None
+    skills_off: list[str] | None = Field(default=None, max_length=1000)
     timeouts: TimeoutSettings | None = None
     mcp_enabled: bool | None = None
 

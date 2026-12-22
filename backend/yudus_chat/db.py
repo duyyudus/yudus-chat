@@ -139,6 +139,10 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE chats ADD COLUMN work_dir TEXT;
     """,
+    # Skills switched on or off in a chat, by name; others follow Settings.
+    """
+    ALTER TABLE chats ADD COLUMN skills_json TEXT;
+    """,
 ]
 
 

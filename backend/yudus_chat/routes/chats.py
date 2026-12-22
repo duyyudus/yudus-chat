@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from .. import checkpoints, endpoint_store, model_store, settings_store, side, summary
+from .. import checkpoints, endpoint_store, model_store, settings_store, side, skills, summary
 from ..chat_files import TOOL_IMAGES, image_type
 from ..chat_store import Attachment, Chat, Chats, Message, SideOf, new_id, now
 from ..generation import (
@@ -53,6 +53,8 @@ class ChatCreate(BaseModel):
     params: dict[str, Any] | None = None
     # Tool name → on/off for this chat; tools not listed use their default.
     tools: dict[str, bool] | None = None
+    # Skill name → on/off for this chat; skills not listed follow Settings.
+    skills: dict[str, bool] | None = Field(default=None, max_length=1000)
     # The folder on the computer the chat works in (saved chats only).
     work_dir: str | None = Field(default=None, max_length=4096)
 
@@ -66,6 +68,8 @@ class ChatPatch(BaseModel):
     params: dict[str, Any] | None = None
     # Tool name → on/off; null resets every tool to its default.
     tools: dict[str, bool] | None = None
+    # Skill name → on/off; null makes every skill follow Settings.
+    skills: dict[str, bool] | None = Field(default=None, max_length=1000)
     # Tools that run without asking in this chat; null clears the list.
     allow_tools: list[str] | None = Field(default=None, max_length=1000)
     active_leaf_id: str | None = None
@@ -476,6 +480,8 @@ async def _start_reply(
         **await settings_store.get_all(db),
         "search_keys": await settings_store.search_keys(db),
     }
+    # The chat's own switches count over the app's, for the prompt and the skill tool alike.
+    settings["skills_off"] = sorted(skills.off_in_chat(settings, chat.skills))
     info = await model_info(request, ep, model)
     # A model marked as not handling tools gets none (Settings, Models).
     tools = (

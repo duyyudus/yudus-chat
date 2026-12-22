@@ -108,6 +108,8 @@ export interface Draft {
   system_prompt: string | null;
   params: Params;
   tools: ToolSwitches | null;
+  /** Skills switched on or off for this chat; others follow Settings. */
+  skills?: ToolSwitches | null;
   /** The folder to work in (checked already); a temporary chat can't have one. */
   work_dir?: string | null;
 }
@@ -144,7 +146,14 @@ export interface ChatState {
   update: (
     patch: Pick<
       ChatPatch,
-      "title" | "system_prompt" | "params" | "tools" | "allow_tools" | "pinned" | "work_dir"
+      | "title"
+      | "system_prompt"
+      | "params"
+      | "tools"
+      | "skills"
+      | "allow_tools"
+      | "pinned"
+      | "work_dir"
     >,
   ) => Promise<void>;
   keep: () => Promise<void>;
@@ -600,6 +609,7 @@ const chatState =
         ...(draft.system_prompt !== null ? { system_prompt: draft.system_prompt } : {}),
         ...(Object.keys(draft.params).length ? { params: draft.params } : {}),
         ...(draft.tools ? { tools: draft.tools } : {}),
+        ...(draft.skills ? { skills: draft.skills } : {}),
         ...(draft.work_dir && !temporary && !about ? { work_dir: draft.work_dir } : {}),
       });
       if (closed) {
@@ -845,6 +855,7 @@ const chatState =
                 patch.system_prompt !== undefined ? patch.system_prompt : s.draft.system_prompt,
               params: patch.params !== undefined ? (patch.params ?? {}) : s.draft.params,
               tools: patch.tools !== undefined ? patch.tools : s.draft.tools,
+              skills: patch.skills !== undefined ? patch.skills : s.draft.skills,
               work_dir: patch.work_dir !== undefined ? patch.work_dir : s.draft.work_dir,
             },
             ...(patch.work_dir ? { temporary: false } : {}),

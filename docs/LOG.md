@@ -4,6 +4,30 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-22: Skills per chat
+
+- Chat settings has a Skills list with a switch for each skill of the app and of the chat's folder. A chat keeps only the ones it changed; the others follow Settings.
+- With Muse-Glimmer and the release-notes skill off in Settings: a chat that switched it on loaded and followed it, and the same request in another chat didn't load it.
+- In a folder with two skills of its own, the list showed both as soon as the folder was set, the folder's release-notes in place of the app's. The model followed the folder's version, left a skill alone that was off, and used it from the next reply once it was switched on.
+- A skill whose answer comes from its Python script, in a folder with a space in its name: Muse-Glimmer ran it with run_command in a folder chat and with run_python in a plain chat, with the right answer each time.
+
+**Surprises**
+- The model sees the file of a switched-off skill in the folder's listing. It left it alone, but considered reading it, so the prompt now names the folder's skills that are off. Asked again, it took the skill as off straight away.
+- In the plain chat the model first searched its working directory for the script. The skill tool now says where the skill's folder is in plain words, and gives a file's full path when it reads one; three more tries all went straight to the script.
+
+Not tested: the desktop window.
+
+## 2026-12-21: Skills
+
+- Skills in the Agent Skills format: the app's own in `<data dir>/skills/`, and in a chat with a folder that folder's (`.agents/skills`, `.claude/skills`, `.opencode/skills`). The prompt lists names and descriptions; the `skill` tool loads one, or another file of it. Settings lists the app's skills with switches and says why a folder isn't used.
+- With Muse-Glimmer, a request for release notes loaded the release-notes skill, read its `template.md` as told, and followed both; an unrelated question loaded nothing.
+
+**Surprises**
+- PyYAML was only there through another package; it is now a direct dependency.
+- SKILL.md files written on Windows have CRLF line ends, which reached the model; they are turned into LF.
+
+Not tested: the desktop window.
+
 ## 2026-12-21: A shell tool
 
 - `run_command` runs one shell command in the chat's folder: tests, builds, git. Off until turned on in Settings, asks before every run, and only in chats with a folder.

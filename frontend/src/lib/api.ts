@@ -278,6 +278,8 @@ export interface ChatMeta {
   params: Params;
   /** Tool name → on/off for this chat; null means every tool's default. */
   tools: ToolSwitches | null;
+  /** Skill name → on/off for this chat; skills not listed follow Settings. */
+  skills: ToolSwitches | null;
   /** Tools that run without asking in this chat. */
   allow_tools: string[];
   active_leaf_id: string | null;
@@ -302,6 +304,8 @@ export interface ChatPatch {
   system_prompt?: string | null;
   params?: Params | null;
   tools?: ToolSwitches | null;
+  /** null makes every skill follow Settings. */
+  skills?: ToolSwitches | null;
   /** null clears the list. */
   allow_tools?: string[] | null;
   active_leaf_id?: string;
@@ -339,6 +343,8 @@ export interface Settings {
   tool_approval: Record<string, "ask" | "auto">;
   run_python: PythonSettings;
   run_command: CommandSettings;
+  /** Skills the model isn't told about, by name. */
+  skills_off: string[];
   /** Seconds to wait for the model: until its first token, then between chunks. */
   timeouts: { first_token: number; between_tokens: number };
   mcp_enabled: boolean;
@@ -432,7 +438,7 @@ export const createChat = (
     side?: { chat_id: string; message_id: string; quote: string };
     endpoint_id?: string;
     model_id?: string;
-  } & Pick<ChatPatch, "system_prompt" | "params" | "tools" | "work_dir">,
+  } & Pick<ChatPatch, "system_prompt" | "params" | "tools" | "skills" | "work_dir">,
 ) => apiPost<ChatFull>("/chats", input);
 /** The folder as a chat would store it (full, resolved path); fails saying why it can't be one. */
 export const checkFolder = (path: string) => apiPost<{ path: string }>("/folders/check", { path });
@@ -478,6 +484,30 @@ export const undoReply = (chatId: string, messageId: string, replies: string[]) 
     replies,
   });
 
+/** A skill (SKILL.md in its folder): the model sees its name and description. */
+export interface SkillInfo {
+  name: string;
+  description: string;
+  folder: string;
+  source: "app" | "folder";
+  on: boolean;
+}
+
+export interface SkillsList {
+  /** The app's skills folder: a folder per skill, each with a SKILL.md. */
+  folder: string;
+  skills: SkillInfo[];
+  /** Folders in it that couldn't be used, and why. */
+  problems: { folder: string; message: string }[];
+}
+
+/** The skills a chat could use: the app's, and the folder's if it works in one. `on` is
+ * what Settings says, without the chat's own switches. */
+export const getAvailableSkills = (workDir: string | null) =>
+  apiGet<SkillInfo[]>(
+    `/skills/available${workDir ? `?work_dir=${encodeURIComponent(workDir)}` : ""}`,
+  );
+export const getSkills = () => apiGet<SkillsList>("/skills");
 export const getCommandShells = () => apiGet<CommandShells>("/tools/run_command/shells");
 export const getPythonEnv = () => apiGet<PythonEnv>("/tools/run_python/env");
 export const setupPythonEnv = (packages: string, reset = false) =>

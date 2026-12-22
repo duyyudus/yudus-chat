@@ -56,6 +56,7 @@ export async function continueInNewChat(chat: ChatMeta): Promise<void> {
         system_prompt: chat.system_prompt,
         params: chat.params,
         tools: chat.tools,
+        skills: chat.skills,
         work_dir: chat.work_dir,
       },
     });
