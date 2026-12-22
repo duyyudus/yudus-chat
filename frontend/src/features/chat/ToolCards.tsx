@@ -505,6 +505,7 @@ const FILE_TOOLS: Record<
   read_file: { label: "Read", verb: "read", kind: "file read", Icon: PageIcon },
   search_files: { label: "Searched", verb: "search", kind: "file search", Icon: SearchIcon },
   write_file: { label: "Wrote", verb: "write", kind: "file write", Icon: PencilIcon },
+  write_workbook: { label: "Wrote", verb: "write", kind: "file write", Icon: PencilIcon },
   edit_file: { label: "Edited", verb: "edit", kind: "file edit", Icon: PencilIcon },
 };
 
@@ -570,6 +571,12 @@ export function FileToolCard({ call }: { call: ToolCall }) {
             the text below.
           </p>
         )}
+        {call.meta?.replaces_workbook === true && (
+          <p className="text-[12.5px] text-danger">
+            {path} is there already. This replaces all of it: formatting, charts and sheets not
+            given here are lost.
+          </p>
+        )}
         {diff ? (
           <DiffView diff={diff} />
         ) : (
@@ -603,7 +610,7 @@ export function FileToolCard({ call }: { call: ToolCall }) {
     body = <pre className={pre}>{preview}</pre>;
   }
   const question =
-    call.name === "write_file"
+    call.name === "write_file" || call.name === "write_workbook"
       ? `Write ${path}?`
       : call.name === "edit_file"
         ? `Make this change to ${path}?`
@@ -611,7 +618,7 @@ export function FileToolCard({ call }: { call: ToolCall }) {
   // A file it read or wrote can be opened in the preview pane (chats with a folder).
   const canShow =
     !!showFile &&
-    ["read_file", "write_file", "edit_file"].includes(call.name) &&
+    ["read_file", "write_file", "edit_file", "write_workbook"].includes(call.name) &&
     call.status === "done" &&
     call.ok !== false &&
     path !== ".";

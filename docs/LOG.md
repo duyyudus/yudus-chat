@@ -4,6 +4,20 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-22: Making Excel files, and documents in the preview pane
+
+`write_workbook` makes an Excel file from rows and formulas, without Python. The preview pane shows PDF, Word, Excel and PowerPoint files.
+
+Tried with Muse-Glimmer: a CSV turned into a workbook with totals per category and month, household budgets, a copy of a workbook with an extra column, loan plans, and a change to an existing file, which was then undone. LibreOffice opened the first three files, and every value it calculated was right. The pane was looked at in Edge with files of all four kinds; the Word file and the slides had been saved by LibreOffice.
+
+**Surprises**
+- The model can't see what its formulas give, and Muse filled the gap from its head: it told the user savings were 530 a month where the file's formula gives 1,530. The tool's answer now says not to state results that weren't calculated. After that, one of two budget replies still said 530, before it had written the file. Calculating formulas is in the backlog.
+- Number formats by column weren't enough: a budget has its percentages in a row, and Muse went to Python for that. With formats for rows and ranges, the same request took one call and 14 seconds instead of seven and 51.
+- Claude's built-in browser blocks the fully sandboxed frame, so the pane is blank there. Edge shows it.
+- After a click inside a shown file, Ctrl+P goes to that file's page and doesn't open the file picker (HTML pages always did this). The pane's search button works.
+
+Not tested: Excel itself (LibreOffice stood in for it), files saved by Microsoft Office or Google Docs, the pane in the desktop window, macOS and Linux.
+
 ## 2026-12-22: PDF, Word, Excel and PowerPoint files
 
 A comparison of tools with OpenWork (its source, 0.18.82; not run) showed the app level with it on text and code, and behind on documents: `read_file` refused them. It now reads the four kinds, `search_files` finds text in them, and the message box takes them as attachments. PDF pages can be looked at as pictures.

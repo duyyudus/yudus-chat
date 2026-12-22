@@ -60,6 +60,8 @@ export function waitLabel(
 /** Whether a reply changed files in the chat's folder (so it may have something to undo). */
 export function changesFiles(m: Msg): boolean {
   return m.rounds.some((r) =>
-    r.calls.some((c) => (c.name === "write_file" || c.name === "edit_file") && c.status === "done"),
+    r.calls.some(
+      (c) => ["write_file", "edit_file", "write_workbook"].includes(c.name) && c.status === "done",
+    ),
   );
 }

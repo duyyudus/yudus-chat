@@ -28,8 +28,9 @@ from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 
+from .. import document_view, documents
 from ..tools.files import FileToolError, Folder, Walk
 
 router = APIRouter()
@@ -63,6 +64,10 @@ TYPES = {
 }
 TEXT_TYPES = ("text/", "application/json", "application/javascript", "application/xml")
 
+# Documents are shown as a page made from them (document_view.py), which needs no rights at all.
+# Its own address is where a PDF's page pictures come from.
+VIEW_POLICY = "sandbox; default-src 'none'; img-src data: {origin}; style-src 'unsafe-inline'"
+
 HTML = {".html", ".htm"}
 IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico", ".bmp"}
 MARKDOWN = {".md", ".markdown"}
@@ -92,8 +97,10 @@ def _is_binary(path: Path) -> bool:
 
 
 def kind(path: Path, size: int) -> str:
-    """How the pane shows a file: html, image, markdown, text, or other (not shown)."""
+    """How the pane shows a file: html, image, document, markdown, text, or other (not shown)."""
     ext = path.suffix.lower()
+    if ext in documents.KINDS:
+        return "document" if size <= documents.MAX_DOCUMENT_BYTES else "other"
     if ext in HTML:
         return "html"
     if ext in IMAGES:
@@ -228,10 +235,24 @@ async def preview_info(request: Request, chat_id: str, path: str) -> dict[str, A
 
 
 @router.get(PREFIX + "{chat_id}/{token}/{path:path}", include_in_schema=False)
-async def preview_file(request: Request, chat_id: str, token: str, path: str) -> FileResponse:
+async def preview_file(
+    request: Request,
+    chat_id: str,
+    token: str,
+    path: str,
+    view: bool = False,
+    page: int | None = None,
+) -> Response:
+    """A file as it is; or with `view`, a document as a page; or `page`, a PDF's page as a
+    picture."""
     if not hmac.compare_digest(token, key(_secret(request), chat_id)):
         raise HTTPException(404, "Not found")
     found = await _locate(request, chat_id, path or ".")
+    if view or page is not None:
+        if kind(found.path, found.path.stat().st_size) != "document":
+            raise HTTPException(404, "Not a document")
+        origin = f"{request.url.scheme}://{request.url.netloc}"
+        return await asyncio.to_thread(_document, found.path, page, origin)
     return FileResponse(
         found.path,
         media_type=content_type(found.path),
@@ -245,3 +266,24 @@ async def preview_file(request: Request, chat_id: str, token: str, path: str) ->
             "Cache-Control": "no-store",
         },
     )
+
+
+def _document(path: Path, page: int | None, origin: str) -> Response:
+    headers = {
+        "Content-Security-Policy": VIEW_POLICY.format(origin=origin),
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "no-store",
+    }
+    raw = path.read_bytes()
+    try:
+        if page is None:
+            return HTMLResponse(document_view.page(path.name, raw), headers=headers)
+        if documents.kind_of(path) != "pdf":
+            raise HTTPException(404, "Not a PDF")
+        _, _, [picture] = documents.pdf_pages(raw, str(page))
+        return Response(picture, media_type="image/png", headers=headers)
+    except documents.DocumentError as exc:
+        if page is not None:
+            raise HTTPException(404, str(exc)) from None
+        return HTMLResponse(document_view.message(f"{exc}."), headers=headers)

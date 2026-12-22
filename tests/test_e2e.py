@@ -285,6 +285,46 @@ def test_attach_documents(base_url: str) -> None:
         expect(page.get_by_role("alert")).to_contain_text("Save it as .xlsx")
 
 
+def test_documents_in_the_preview_pane(
+    base_url: str, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    from playwright.sync_api import expect
+
+    folder = tmp_path_factory.mktemp("work")  # not in the app's data folder
+    (folder / "two.pdf").write_bytes(make_pdf("Tea", "Coffee"))
+    book = Workbook()
+    book.active.append(["Tea", 3])
+    book.create_sheet("Stock").append(["Oolong", "<script>alert(1)</script>"])
+    book.save(folder / "teas.xlsx")
+    api = f"{base_url}/api"
+    endpoint = httpx.get(f"{api}/endpoints").json()[0]["id"]
+    chat = httpx.post(
+        f"{api}/chats", json={"endpoint_id": endpoint, "model_id": "fake-model"}
+    ).json()["id"]
+    httpx.patch(f"{api}/chats/{chat}", json={"work_dir": str(folder)}).raise_for_status()
+
+    with open_app(f"{base_url}/chat/{chat}") as page:
+        expect(page.get_by_role("button", name="Tools")).to_be_visible()
+
+        def show(name: str, button: str) -> Any:
+            page.get_by_role("button", name=button).click()
+            page.get_by_label("File name").fill(name)
+            page.get_by_role("option", name=name).click()
+            return page.frame_locator(f'iframe[title="{name}"]')
+
+        frame = show("teas.xlsx", "Open a file in the preview")
+        expect(frame.get_by_role("cell", name="Tea")).to_be_visible()
+        frame.get_by_text("Stock").click()  # sheets switch without a script
+        expect(frame.get_by_role("cell", name="Oolong")).to_be_visible()
+        expect(frame.get_by_role("cell", name="Tea")).to_be_hidden()
+
+        frame = show("two.pdf", "Open another file")
+        expect(frame.get_by_role("img")).to_have_count(2)
+        # The page's picture got through its own policy.
+        expect(frame.get_by_role("img", name="Page 1")).to_have_js_property("complete", True)
+        assert frame.get_by_role("img", name="Page 1").evaluate("i => i.naturalWidth") > 100
+
+
 def test_side_question(base_url: str) -> None:
     from playwright.sync_api import expect
 

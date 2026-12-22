@@ -1,7 +1,7 @@
 /**
  * The preview pane beside the chat: one file of the chat's folder, shown as it is. HTML runs in
  * a sandboxed frame (its own opaque origin: it can't reach the app's API), images show as
- * images, Markdown rendered, other text highlighted. It asks every second or so whether the file
+ * images, PDF and Office files as a page made from them, Markdown rendered, other text highlighted. It asks every second or so whether the file
  * changed, and reloads when it did.
  *
  * `PaneFrame` is the pane (header, resizing, closing); `PreviewBody` is what it shows, so a
@@ -198,6 +198,19 @@ function PreviewBody({ info, version }: { info: PreviewInfo; version: string }) 
         title={info.path}
         src={info.url}
         sandbox={SANDBOX}
+        referrerPolicy="no-referrer"
+        className="size-full border-0 bg-white"
+      />
+    );
+  }
+  if (info.kind === "document") {
+    // A page the backend makes from the PDF or Office file; it needs no rights.
+    return (
+      <iframe
+        key={version}
+        title={info.path}
+        src={`${info.url}?view=1`}
+        sandbox=""
         referrerPolicy="no-referrer"
         className="size-full border-0 bg-white"
       />

@@ -137,6 +137,11 @@ def _lock_key(path: Path) -> str:
 # --- walking ---------------------------------------------------------------------------
 
 
+def lock(path: Path) -> asyncio.Lock:
+    """Held while a file is changed."""
+    return _file_locks.setdefault(_lock_key(path), asyncio.Lock())
+
+
 def _ignore_spec(folder: Path) -> pathspec.GitIgnoreSpec | None:
     try:
         text = (folder / ".gitignore").read_text(encoding="utf-8", errors="replace")
@@ -675,13 +680,19 @@ def write(
     folder: Folder, path: Path, content: str, keep: Checkpoint | None = None
 ) -> tuple[str, dict[str, Any]]:
     planned = plan_write(folder, path, content)
+    store(planned, keep)
+    return planned.text, planned.meta
+
+
+def store(planned: Planned, keep: Checkpoint | None) -> None:
+    """Write a planned change, keeping the file as it was for undo."""
+    path = planned.path
     if keep is not None:
         keep.before(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(planned.data)
     if keep is not None:
         keep.after(path, planned.data)
-    return planned.text, planned.meta
 
 
 def _check_whole(*texts: str) -> None:
@@ -696,9 +707,12 @@ def _check_whole(*texts: str) -> None:
 def _check_kind(path: Path) -> None:
     suffix = path.suffix.lower()
     if suffix in documents.KINDS or suffix in documents.OLD_KINDS:
+        how = (
+            "To make a workbook, use write_workbook. Otherwise use" if suffix == ".xlsx" else "Use"
+        )
         raise FileToolError(
-            f"This tool only makes text files, and a {suffix} file isn't text. Use run_python "
-            "or a command with a library for that format, or tell the user it isn't possible."
+            f"This tool only makes text files, and a {suffix} file isn't text. {how} run_python or "
+            "a command with a library for that format, or tell the user it isn't possible."
         )
 
 
@@ -715,7 +729,7 @@ def _write_args(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path, s
 
 async def write_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     folder, path, content = _write_args(args, ctx)
-    async with _file_locks.setdefault(_lock_key(path), asyncio.Lock()):
+    async with lock(path):
         text, meta = await asyncio.to_thread(write, folder, path, content, ctx.checkpoint)
     return ToolResult(text, summary="Created" if meta["created"] else "Replaced", meta=meta)
 
@@ -801,11 +815,7 @@ def edit(
     keep: Checkpoint | None = None,
 ) -> tuple[str, dict[str, Any]]:
     planned = plan_edit(folder, path, old, new, replace_all)
-    if keep is not None:
-        keep.before(path)
-    path.write_bytes(planned.data)
-    if keep is not None:
-        keep.after(path, planned.data)
+    store(planned, keep)
     return planned.text, planned.meta
 
 
@@ -838,7 +848,7 @@ def _edit_args(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path, st
 
 async def edit_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     folder, path, old, new, replace_all = _edit_args(args, ctx)
-    async with _file_locks.setdefault(_lock_key(path), asyncio.Lock()):
+    async with lock(path):
         text, meta = await asyncio.to_thread(
             edit, folder, path, old, new, replace_all, ctx.checkpoint
         )

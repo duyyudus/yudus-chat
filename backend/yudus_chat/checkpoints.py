@@ -1,6 +1,6 @@
 """Undo per reply: files as they were before a reply changed them.
 
-Before `write_file` or `edit_file` first changes a file in a reply, the file is copied to
+Before a file tool first changes a file in a reply, the file is copied to
 `<chat folder>/checkpoints/<reply id>/` (chat_files.py), with a `manifest.json` that says what
 each copy is. A file the reply made has no copy: undoing it deletes the file, and the folders
 made for it if they are empty. Each change also records a hash of what it wrote, so undo can

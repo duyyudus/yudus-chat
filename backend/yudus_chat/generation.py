@@ -132,7 +132,14 @@ PYTHON_FILES = (
     "was slow to get, and read it again instead of fetching it twice."
 )
 
-FILE_TOOLS = {"list_files", "read_file", "search_files", "write_file", "edit_file"}
+FILE_TOOLS = {
+    "list_files",
+    "read_file",
+    "search_files",
+    "write_file",
+    "edit_file",
+    "write_workbook",
+}
 
 
 def tool_guidance(

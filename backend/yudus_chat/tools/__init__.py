@@ -13,6 +13,7 @@ from . import (
     task,
     todo,
     web_search,
+    workbook,
 )
 from .registry import Registry
 
@@ -26,6 +27,7 @@ def default_registry() -> Registry:
             run_command.TOOL,
             draw.TOOL,
             *files.TOOLS,
+            workbook.TOOL,
             todo.TOOL,
             question.TOOL,
             task.TOOL,

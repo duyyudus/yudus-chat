@@ -20,6 +20,8 @@ import zipfile
 import zlib
 from collections import OrderedDict
 from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -57,8 +59,8 @@ def kind_of(name: str | Path) -> str | None:
     return KINDS.get(Path(name).suffix.lower())
 
 
-def extract(name: str, raw: bytes) -> str:
-    """A document's text. `name` says what kind it is. Raises DocumentError."""
+def check(name: str, raw: bytes) -> str:
+    """What kind of document it is, if it's one that can be opened. Raises DocumentError."""
     suffix = Path(name).suffix.lower()
     if suffix in OLD_KINDS:
         raise DocumentError(
@@ -69,20 +71,36 @@ def extract(name: str, raw: bytes) -> str:
     if kind is None:
         raise DocumentError("Only PDF, Word, Excel and PowerPoint files can be read")
     if kind == "pdf":
-        try:
-            return extract_pdf(raw)[1]
-        except DocumentError:
-            raise
-        except RuntimeError as exc:
-            raise DocumentError(str(exc)) from exc
+        return kind
     if raw.startswith(b"\xd0\xcf\x11\xe0"):
         raise DocumentError("This file is protected with a password")
+    try:
+        with zipfile.ZipFile(BytesIO(raw)) as z:
+            parts = z.infolist()
+    except Exception as exc:
+        raise DocumentError("This file is damaged and can't be read") from exc
+    if sum(i.file_size for i in parts) > MAX_UNPACKED_BYTES:
+        raise DocumentError("This file unpacks to too much data to read")
+    # Read whole, unlike a workbook's sheets.
+    if kind != "xlsx" and any(
+        i.file_size > MAX_PART_BYTES for i in parts if i.filename.endswith((".xml", ".rels"))
+    ):
+        raise DocumentError("This file is too big to read")
+    return kind
+
+
+def extract(name: str, raw: bytes) -> str:
+    """A document's text. `name` says what kind it is. Raises DocumentError."""
+    kind = check(name, raw)
+    if kind == "pdf":
+        try:
+            return extract_pdf(raw)[1]
+        except RuntimeError as exc:
+            raise DocumentError(str(exc)) from exc
     read = {"docx": _word, "xlsx": _excel, "pptx": _slides}[kind]
     # Broken files raise all sorts of exceptions from deep inside, hence the broad except.
     try:
         with zipfile.ZipFile(BytesIO(raw)) as z:
-            if sum(i.file_size for i in z.infolist()) > MAX_UNPACKED_BYTES:
-                raise DocumentError("This file unpacks to too much data to read")
             text = _clean(read(_Package(z), raw)).strip()
     except DocumentError:
         raise
@@ -344,31 +362,58 @@ def _runs(e: Any) -> Iterator[str]:
 # --- PowerPoint --------------------------------------------------------------------------
 
 
+@dataclass(slots=True)
+class Item:
+    """One thing on a slide."""
+
+    text: str  # a title as "# …", a table as rows, a picture as "[picture: …]"
+    picture: tuple[str, bytes] | None = None  # file name and data
+
+
+@dataclass(slots=True)
+class Slide:
+    number: int
+    total: int
+    hidden: bool
+    items: list[Item]
+    notes: str
+
+
+def slides(raw: bytes) -> Iterator[Slide]:
+    """A presentation's slides, with their pictures."""
+    with zipfile.ZipFile(BytesIO(raw)) as z:
+        yield from _read_slides(_Package(z), pictures=True)
+
+
 def _slides(pkg: _Package, raw: bytes) -> str:
+    out = []
+    for s in _read_slides(pkg):
+        lines = [f"## Slide {s.number} of {s.total}{' (hidden)' if s.hidden else ''}"]
+        lines += [i.text for i in s.items]
+        if s.notes:
+            lines.append(f"Speaker notes: {s.notes}")
+        out.append("\n\n".join(lines))
+    return "\n\n".join(out)
+
+
+def _read_slides(pkg: _Package, pictures: bool = False) -> Iterator[Slide]:
     main = pkg.main()
     root = pkg.xml(main)
     rels = pkg.rels(main)
     listed = _child(root, "sldIdLst")
     ids = [_attr_r(s) for s in listed] if listed is not None else []
-    slides = [rels[i][1] for i in ids if i in rels]
-    out = []
-    for n, part in enumerate(slides, 1):
+    parts = [rels[i][1] for i in ids if i in rels]
+    for n, part in enumerate(parts, 1):
         slide = pkg.xml(part)
         if slide is None:
             continue
         own = pkg.rels(part)
-        hidden = " (hidden)" if slide.get("show") in ("0", "false") else ""
-        lines = [f"## Slide {n} of {len(slides)}{hidden}"]
-        lines += _shapes(_child(slide, "cSld", "spTree"), pkg, own)
+        notes = ""
         for kind, target in own.values():
-            if kind != "notesSlide":
-                continue
-            notes = pkg.xml(target)
-            text = "\n".join(_notes(_child(notes, "cSld", "spTree")))
-            if text:
-                lines.append(f"Speaker notes: {text}")
-        out.append("\n\n".join(lines))
-    return "\n\n".join(out)
+            if kind == "notesSlide":
+                notes = "\n".join(_notes(_child(pkg.xml(target), "cSld", "spTree")))
+        items = list(_shapes(_child(slide, "cSld", "spTree"), pkg, own, pictures))
+        yield Slide(n, len(parts), slide.get("show") in ("0", "false"), items, notes)
 
 
 def _attr_r(e: Any) -> str:
@@ -390,24 +435,32 @@ def _notes(tree: Any | None) -> Iterator[str]:
             yield from _paragraphs(_child(shape, "txBody"))
 
 
-def _shapes(tree: Any | None, pkg: _Package, rels: dict[str, tuple[str, str]]) -> Iterator[str]:
+def _shapes(
+    tree: Any | None, pkg: _Package, rels: dict[str, tuple[str, str]], pictures: bool
+) -> Iterator[Item]:
     for shape in tree if tree is not None else []:
         tag = _tag(shape)
         if tag == "grpSp":
-            yield from _shapes(shape, pkg, rels)
+            yield from _shapes(shape, pkg, rels, pictures)
         elif tag == "AlternateContent":
-            yield from _shapes(_child(shape, "Choice"), pkg, rels)
+            yield from _shapes(_child(shape, "Choice"), pkg, rels, pictures)
         elif tag == "sp":
             kind = _placeholder(shape)
             if kind in ("sldNum", "dt", "ftr"):
                 continue
             text = "\n".join(_paragraphs(_child(shape, "txBody")))
             if text:
-                yield f"# {text}" if kind in ("title", "ctrTitle") else text
+                yield Item(f"# {text}" if kind in ("title", "ctrTitle") else text)
         elif tag == "pic":
             what = _child(shape, "nvPicPr", "cNvPr")
             descr = " ".join((what.get("descr") or "").split())[:300] if what is not None else ""
-            yield f"[picture: {descr}]" if descr else "[picture]"
+            picture = None
+            if pictures:
+                blip = _child(shape, "blipFill", "blip")
+                part = rels.get(_attr(blip, "embed") or "", ("", ""))[1] if blip is not None else ""
+                if part in pkg.names and pkg.z.getinfo(part).file_size <= MAX_PART_BYTES:
+                    picture = (part, pkg.z.read(part))
+            yield Item(f"[picture: {descr}]" if descr else "[picture]", picture)
         elif tag == "graphicFrame":
             data = _child(shape, "graphic", "graphicData")
             for c in data if data is not None else []:
@@ -418,17 +471,17 @@ def _shapes(tree: Any | None, pkg: _Package, rels: dict[str, tuple[str, str]]) -
                         )
                         for tr in _all(c, "tr")
                     ]
-                    yield "\n".join(rows)
+                    yield Item("\n".join(rows))
                 elif _tag(c) == "chart":
                     chart = pkg.xml(rels.get(_attr_r(c), ("", ""))[1])
                     if chart is not None:
-                        yield _chart(chart)
+                        yield Item(_chart(chart))
                 elif _tag(c) == "relIds":  # SmartArt
                     part = rels.get(_attr(c, "dm") or "", ("", ""))[1]
                     diagram = pkg.xml(part)
                     if diagram is not None:
                         texts = [t for t in (_text(p) for p in diagram.iter("{*}p")) if t]
-                        yield "[diagram]\n" + "\n".join(f"- {t}" for t in texts)
+                        yield Item("[diagram]\n" + "\n".join(f"- {t}" for t in texts))
 
 
 def _all(e: Any, name: str) -> list[Any]:
@@ -502,55 +555,81 @@ def _number(text: str) -> str:
 # --- Excel -------------------------------------------------------------------------------
 
 
-def _excel(pkg: _Package, raw: bytes) -> str:
+@dataclass(slots=True)
+class Sheet:
+    name: str
+    hidden: bool
+    rows: list[tuple[int, list[str]]]  # the number and cells of each row that isn't empty
+    width: int
+    formulas: list[str]  # "B8 =SUM(B2:B7)", the first MAX_FORMULAS
+    more_formulas: int
+    cut: bool  # there are more rows
+
+
+def workbook(raw: bytes, max_rows: int | None = None) -> Iterator[Sheet]:
+    """An Excel file's sheets. After SHEET_SECONDS the rest come without rows, as `cut`."""
     import warnings
 
     from openpyxl import load_workbook
 
     deadline = time.monotonic() + SHEET_SECONDS
+    room = MAX_TEXT_CHARS
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # about parts it can't keep, which only matter for saving
         values = load_workbook(BytesIO(raw), read_only=True, data_only=True)
         formulas = load_workbook(BytesIO(raw), read_only=True, data_only=False)
-        out: list[str] = []
-        chars = 0
-        cut = False
         for ws in values.worksheets:
-            if cut:
-                out.append(f"## Sheet: {ws.title}\n[Not read: it would take too long]")
+            if room < 0 or time.monotonic() > deadline:
+                yield Sheet(ws.title, ws.sheet_state != "visible", [], 0, [], 0, True)
                 continue
-            lines, cut = _sheet(ws, formulas[ws.title], deadline, MAX_TEXT_CHARS - chars)
-            out.append("\n".join(lines))
-            chars += len(out[-1])
+            sheet = _sheet(ws, formulas[ws.title], deadline, room, max_rows)
+            room -= sum(len(c) + 3 for _, cells in sheet.rows for c in cells)
+            yield sheet
+
+
+def _excel(pkg: _Package, raw: bytes) -> str:
+    from openpyxl.utils import get_column_letter
+
+    out = []
+    for s in workbook(raw):
+        lines = [f"## Sheet: {s.name}{' (hidden)' if s.hidden else ''}"]
+        if s.rows:
+            lines.append(_row(["row", *(get_column_letter(i) for i in range(1, s.width + 1))]))
+            lines += [_row([str(n), *cells]) for n, cells in s.rows]
+            if s.cut:
+                last = s.rows[-1][0]
+                lines.append(f"[Only the rows up to {last} were read: the sheet is too big]")
+        else:
+            lines.append("[Not read: it would take too long]" if s.cut else "(empty)")
+        if s.formulas:
+            lines += ["Formulas:", *s.formulas]
+            if s.more_formulas:
+                lines.append(f"(and {s.more_formulas} more)")
+        out.append("\n".join(lines))
     return "\n\n".join(out)
 
 
-def _sheet(ws: Any, with_formulas: Any, deadline: float, room: int) -> tuple[list[str], bool]:
-    """A sheet's rows as lines, and whether it had to stop early."""
+def _sheet(ws: Any, with_formulas: Any, deadline: float, room: int, max_rows: int | None) -> Sheet:
     from openpyxl.utils import get_column_letter
 
     for s in (ws, with_formulas):
         s.reset_dimensions()  # some programs write a wrong size, and cells past it would be lost
-    rows: list[tuple[int, list[str]]] = []
-    formulas: list[str] = []
-    more = 0
-    width = 0
-    cut = False
+    out = Sheet(ws.title, ws.sheet_state != "visible", [], 0, [], 0, False)
     for n, (row, frow) in enumerate(
         zip(ws.iter_rows(), with_formulas.iter_rows(), strict=False), 1
     ):
         if n % 200 == 0 and (time.monotonic() > deadline or room < 0):
-            cut = True
+            out.cut = True
             break
         cells = []
         for i, (c, f) in enumerate(zip(row, frow, strict=False), 1):
             value = f.value
             formula = getattr(value, "text", None) or value  # an array formula is an object
             if f.data_type == "f" and isinstance(formula, str):
-                if len(formulas) < MAX_FORMULAS:
-                    formulas.append(f"{get_column_letter(i)}{n} {formula}")
+                if len(out.formulas) < MAX_FORMULAS:
+                    out.formulas.append(f"{get_column_letter(i)}{n} {formula}")
                 else:
-                    more += 1
+                    out.more_formulas += 1
                 # A program that doesn't calculate leaves formulas without a value.
                 cells.append(_cell(c) if c.value is not None else formula)
             else:
@@ -558,23 +637,13 @@ def _sheet(ws: Any, with_formulas: Any, deadline: float, room: int) -> tuple[lis
         while cells and not cells[-1]:
             cells.pop()
         if cells:
-            rows.append((n, cells))
-            width = max(width, len(cells))
+            if max_rows is not None and len(out.rows) >= max_rows:
+                out.cut = True
+                break
+            out.rows.append((n, cells))
+            out.width = max(out.width, len(cells))
             room -= sum(map(len, cells)) + 3 * len(cells)
-    state = " (hidden)" if ws.sheet_state != "visible" else ""
-    lines = [f"## Sheet: {ws.title}{state}"]
-    if not rows:
-        return [*lines, "(empty)"], cut
-    lines.append(_row(["row", *(get_column_letter(i) for i in range(1, width + 1))]))
-    lines += [_row([str(n), *cells]) for n, cells in rows]
-    if cut:
-        lines.append(f"[Only the rows up to {rows[-1][0]} were read: the sheet is too big]")
-    if formulas:
-        lines.append("Formulas:")
-        lines += formulas
-        if more:
-            lines.append(f"(and {more} more)")
-    return lines, cut
+    return out
 
 
 def _cell(c: Any) -> str:
@@ -617,9 +686,8 @@ def page_numbers(spec: str, total: int) -> list[int]:
     return out
 
 
-def pdf_pages(raw: bytes, spec: str | None) -> tuple[list[int], int, list[bytes]]:
-    """Pages as PNGs: (their numbers, the PDF's page count, the pictures). Without `spec`, the
-    first ones."""
+@contextmanager
+def _open_pdf(raw: bytes) -> Iterator[Any]:
     import pypdfium2 as pdfium
 
     with _pdfium:
@@ -632,25 +700,34 @@ def pdf_pages(raw: bytes, spec: str | None) -> tuple[list[int], int, list[bytes]
                 else "This PDF is damaged and can't be read"
             ) from exc
         try:
-            total = len(pdf)
-            pages = page_numbers(spec, total) if spec else list(range(1, min(total, MAX_PAGES) + 1))
-            out = []
-            for n in pages:
-                page = pdf[n - 1]
-                scale = PAGE_PIXELS / max(*page.get_size(), 1)
-                bitmap = page.render(scale=scale, rev_byteorder=True, prefer_bgrx=False)
-                out.append(
-                    _png(
-                        bitmap.width, bitmap.height, bitmap.stride, bitmap.n_channels, bitmap.buffer
-                    )
-                )
-                bitmap.close()
-                page.close()
-            return pages, total, out
+            yield pdf
         except pdfium.PdfiumError as exc:
             raise DocumentError("This PDF is damaged and can't be read") from exc
         finally:
             pdf.close()
+
+
+def pdf_sizes(raw: bytes) -> list[tuple[float, float]]:
+    """Each page's width and height, in points."""
+    with _open_pdf(raw) as pdf:
+        return [pdf.get_page_size(i) for i in range(len(pdf))]
+
+
+def pdf_pages(raw: bytes, spec: str | None) -> tuple[list[int], int, list[bytes]]:
+    """Pages as PNGs: (their numbers, the PDF's page count, the pictures). Without `spec`, the
+    first ones."""
+    with _open_pdf(raw) as pdf:
+        total = len(pdf)
+        pages = page_numbers(spec, total) if spec else list(range(1, min(total, MAX_PAGES) + 1))
+        out = []
+        for n in pages:
+            page = pdf[n - 1]
+            scale = PAGE_PIXELS / max(*page.get_size(), 1)
+            b = page.render(scale=scale, rev_byteorder=True, prefer_bgrx=False)
+            out.append(_png(b.width, b.height, b.stride, b.n_channels, b.buffer))
+            b.close()
+            page.close()
+        return pages, total, out
 
 
 def _png(width: int, height: int, stride: int, channels: int, data: Any) -> bytes:

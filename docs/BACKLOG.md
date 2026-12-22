@@ -10,8 +10,9 @@ Work in a folder is built (2026-12-21), the preview pane included: how it works 
 
 - **A browser the agent drives** (for computer use): Chromium through Playwright, run by the backend. The pane shows its screen (the DevTools screencast) and sends the user's clicks and keys back, and the agent uses the same browser through tools, so both see one browser. An iframe can't do this: most sites refuse frames and a frame can't be driven. pywebview can't put a second web view inside its window. This brings a large download, so it is chosen when wanted, not bundled.
 
-- **Making Excel files** with a tool of their own (rows and formulas in, a workbook out), so it doesn't take `run_python` and a library. OpenWork has one.
-- **Word, Excel and PowerPoint in the preview pane**: they only get "open in a new tab" now.
+- **Calculating formulas** in the workbooks `write_workbook` makes. Until Excel or LibreOffice saves such a file, the model and the preview pane see formulas without results, and the model may state a number it worked out in its head: Muse twice said savings of 530 where the file's formula gives 1,530.
+- **Changing a workbook in place** (some cells, keeping formatting and charts): `write_workbook` only writes whole files.
+- **Slides as they look** in the preview pane, which shows what is on them, not the layout. It would take LibreOffice or a rendering library.
 - **Attached documents as files**: only their text is stored, so `run_python` can't open an attached workbook, and an attached scan is refused. In a folder both work.
 - **Commands that go on in the background** (`run_command`): dev servers and long builds.
 

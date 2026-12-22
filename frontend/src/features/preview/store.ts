@@ -5,7 +5,7 @@ import { apiGet } from "@/lib/api";
 
 /** The preview pane: which file of which chat's folder it shows, and how wide it is. */
 
-export type PreviewKind = "html" | "image" | "markdown" | "text" | "other";
+export type PreviewKind = "html" | "image" | "document" | "markdown" | "text" | "other";
 
 export interface PreviewInfo {
   /** Relative to the chat's folder; a folder's `index.html` when a folder was asked for. */
