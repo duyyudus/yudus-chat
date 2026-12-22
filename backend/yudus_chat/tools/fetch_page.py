@@ -145,6 +145,7 @@ class GuardedProxy:
         self.server: asyncio.Server | None = None
         self.port = 0
         self._writers: set[asyncio.StreamWriter] = set()
+        self._handlers: set[asyncio.Task[Any]] = set()
 
     async def __aenter__(self) -> GuardedProxy:
         self.server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
@@ -154,10 +155,17 @@ class GuardedProxy:
     async def __aexit__(self, *exc: object) -> None:
         if self.server is not None:
             self.server.close()
+            # A connection a site keeps open would otherwise be waited for, for minutes.
+            handlers = list(self._handlers)
+            for task in handlers:
+                task.cancel()
             for writer in list(self._writers):
                 with contextlib.suppress(OSError):
                     writer.close()
-            await self.server.wait_closed()
+            if handlers:
+                await asyncio.wait(handlers, timeout=3)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self.server.wait_closed(), 3)
 
     @property
     def url(self) -> str:
@@ -165,6 +173,10 @@ class GuardedProxy:
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         remote: asyncio.StreamWriter | None = None
+        task = asyncio.current_task()
+        if task is not None:
+            self._handlers.add(task)
+            task.add_done_callback(self._handlers.discard)
         self._writers.add(writer)
         try:
             line = await reader.readline()
@@ -228,8 +240,8 @@ class GuardedProxy:
             for w in (remote, writer):
                 if w is not None:
                     w.close()
-                    with contextlib.suppress(OSError):
-                        await w.wait_closed()
+                    with contextlib.suppress(OSError, TimeoutError):
+                        await asyncio.wait_for(w.wait_closed(), 2)
 
 
 class GuardedBackend(httpcore.AsyncNetworkBackend):

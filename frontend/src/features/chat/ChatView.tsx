@@ -11,6 +11,7 @@ import {
   DotsIcon,
   DownloadIcon,
   EyeIcon,
+  GlobeIcon,
   PencilIcon,
   PinIcon,
   SidebarIcon,
@@ -25,6 +26,7 @@ import {
   pinChat,
   renameChat,
   useSettings,
+  useTools,
 } from "./actions";
 import { ChatSettingsPanel } from "./ChatSettings";
 import { FolderChip } from "./WorkFolder";
@@ -32,7 +34,7 @@ import { ModelPicker } from "./ModelPicker";
 import { AskAboutSelection } from "./SideQuestion";
 import { useChat, useSelection } from "./store";
 import { FilePicker } from "@/features/preview/FilePicker";
-import { PreviewPane } from "@/features/preview/PreviewPane";
+import { SidePane } from "@/features/preview/PreviewPane";
 import { FileLinkContext, usePreview } from "@/features/preview/store";
 import { TaskPanel } from "./TaskList";
 import { ChatComposer, Thread } from "./Thread";
@@ -223,6 +225,10 @@ function HeaderActions({
   const setTemporary = useChat((s) => s.setTemporary);
   const keep = useChat((s) => s.keep);
   const setPicker = usePreview((s) => s.setPicker);
+  const { showBrowser, closeBrowser } = usePreview();
+  const browserOpen = usePreview((s) => !!chat && s.browser === chat.id);
+  const { data: tools } = useTools();
+  const hasBrowser = tools?.some((t) => t.name === "browser_open" && t.available) ?? false;
   const [menu, setMenu] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [keepErr, setKeepErr] = useState<string | null>(null);
@@ -233,6 +239,18 @@ function HeaderActions({
   return (
     <div className="ml-auto flex shrink-0 items-center gap-1.5">
       <ZoomButton />
+      {chat && hasBrowser && (
+        <button
+          type="button"
+          aria-label="Browser"
+          aria-pressed={browserOpen}
+          data-tip="The browser the model uses, beside the chat"
+          onClick={() => (browserOpen ? closeBrowser(chat.id) : showBrowser(chat.id))}
+          className={iconBtn}
+        >
+          <GlobeIcon size={17} />
+        </button>
+      )}
       {chat?.work_dir && !chat.temporary && (
         <button
           type="button"
@@ -526,7 +544,7 @@ export function ChatView() {
         {settingsOpen && <ChatSettingsPanel onClose={() => setSettingsOpen(false)} />}
         {body}
       </main>
-      <PreviewPane chatId={folderChat} />
+      <SidePane chatId={chat?.id ?? null} folderChat={folderChat} />
       <FilePicker chatId={folderChat} />
     </FileLinkContext.Provider>
   );

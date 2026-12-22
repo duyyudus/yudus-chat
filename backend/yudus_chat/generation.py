@@ -23,6 +23,7 @@ import httpx
 
 from . import skills
 from .agent_loop import Approvals, ReplyState, round_messages, run_loop
+from .browser import ChatBrowser
 from .chat_files import UPLOADS
 from .chat_store import (
     Attachment,
@@ -108,6 +109,13 @@ WEB_GUIDANCE = (
     "found in them."
 )
 
+BROWSER_GUIDANCE = (
+    "You also have a real browser: browser_open, browser_read and browser_act. Reading with "
+    "fetch_page is quicker, so use the browser for pages that need clicking, filling in, signing "
+    "in or scripts, or when the user asks for it. The user sees it beside the chat and can use it "
+    "too: ask them to sign in there when a site needs it."
+)
+
 
 PYTHON_GUIDANCE = (
     "You can run Python code with run_python for calculations, data work and checking code. "
@@ -145,6 +153,7 @@ FILE_TOOLS = {
     "edit_file",
     "write_workbook",
     "edit_workbook",
+    "format_workbook",
     "write_document",
 }
 
@@ -166,6 +175,8 @@ def tool_guidance(
     parts = [f"Today's date is {date.today().isoformat()}."]
     if names & {"web_search", "fetch_page"}:
         parts.append(WEB_GUIDANCE)
+    if "browser_open" in names:
+        parts.append(BROWSER_GUIDANCE)
     if "draw" in names:
         parts.append(DRAW_GUIDANCE)
     if "calculate" in names:
@@ -596,6 +607,7 @@ async def run_reply(
     files: dict[str, Attachment] | None = None,
     folder: Path | None = None,
     work_dir: Path | None = None,
+    browser: ChatBrowser | None = None,
 ) -> None:
     """Stream one reply into `reply` (already stored, empty) and save it when it ends.
 
@@ -605,6 +617,7 @@ async def run_reply(
     `files` are attachments in `history` that belong to another chat (side chats).
     `folder` is the chat's folder; None for a temporary chat.
     `work_dir` is the folder on the computer the chat works in, if it has one (work_dir.py).
+    `browser` is the chat's browser, for the browser tools.
     """
     tools = tools or []
     ids = [i for m in history for i in attachment_ids(m.content)]
@@ -694,6 +707,7 @@ async def run_reply(
         checkpoint=Checkpoint(folder, reply.id, work_dir)
         if folder is not None and work_dir is not None
         else None,
+        browser=browser,
         uploads=[] if folder else [(a.name, a.mime, a.data) for a in files.values()],
     )
 

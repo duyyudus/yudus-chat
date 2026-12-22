@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import posixpath
+import re
 import struct
 import threading
 import time
@@ -22,7 +23,7 @@ import zlib
 from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -567,9 +568,11 @@ class Sheet:
     formulas: list[str]  # "B8 =SUM(B2:B7)", the first MAX_FORMULAS
     more_formulas: int
     cut: bool  # there are more rows
+    # How cells look, as CSS, for the preview: only with `looks`.
+    looks: dict[tuple[int, int], str] = field(default_factory=dict)
 
 
-def workbook(raw: bytes, max_rows: int | None = None) -> Iterator[Sheet]:
+def workbook(raw: bytes, max_rows: int | None = None, looks: bool = False) -> Iterator[Sheet]:
     """An Excel file's sheets. After SHEET_SECONDS the rest come without rows, as `cut`."""
     import warnings
 
@@ -586,14 +589,81 @@ def workbook(raw: bytes, max_rows: int | None = None) -> Iterator[Sheet]:
             if room < 0 or time.monotonic() > deadline:
                 yield Sheet(ws.title, ws.sheet_state != "visible", [], 0, [], 0, True)
                 continue
-            sheet = _sheet(ws, formulas[ws.title], deadline, room, max_rows, missing)
+            sheet = _sheet(ws, formulas[ws.title], deadline, room, max_rows, missing, looks)
             room -= sum(len(c) + 3 for _, cells in sheet.rows for c in cells)
             yield sheet
+
+
+_CHART_KINDS = {"barChart": "bar", "pieChart": "pie", "scatterChart": "scatter"}
+
+
+def chart_anchors(drawing: Any) -> Iterator[tuple[Any, str]]:
+    """Where a sheet's charts are, each with the id of its part."""
+    for anchor in drawing:
+        for chart in anchor.iter("{http://schemas.openxmlformats.org/drawingml/2006/chart}chart"):
+            yield anchor, _attr_r(chart)
+
+
+def chart_title(root: Any) -> str:
+    title = _child(root, "chart", "title")
+    if title is None:
+        return ""
+    text = " ".join(t for t in (_text(p) for p in title.iter("{*}p")) if t)
+    return text or " ".join(v.text or "" for v in title.iter("{*}v"))
+
+
+def about_chart(anchor: Any, root: Any) -> str:
+    """A chart in one line: 'column chart "Costs" at G2, from Costs!$B$2:$B$7'."""
+    from openpyxl.utils import get_column_letter
+
+    kinds, places = [], []
+    plot = _child(root, "chart", "plotArea")
+    for e in plot if plot is not None else []:
+        if not _tag(e).endswith("Chart"):
+            continue
+        kind = _CHART_KINDS.get(_tag(e), _tag(e).removesuffix("Chart"))
+        way = _child(e, "barDir")
+        if way is not None and _attr(way, "val") == "col":
+            kind = "column"
+        if (_attr(g, "val") if (g := _child(e, "grouping")) is not None else "") == "stacked":
+            kind = f"stacked {kind}"
+        kinds.append(kind)
+        for s in e:
+            values = _child(s, "val") if _child(s, "val") is not None else _child(s, "yVal")
+            places += [f.text or "" for f in (values.iter("{*}f") if values is not None else [])]
+    title = chart_title(root)
+    text = f"{' and '.join(dict.fromkeys(kinds)) or 'a'} chart" + (f' "{title}"' if title else "")
+    start = _child(anchor, "from")
+    if start is not None:
+        col, row = _child(start, "col"), _child(start, "row")
+        text += f" at {get_column_letter(int(col.text) + 1)}{int(row.text) + 1}"
+    return text + (f", from {', '.join(places[:8])}" if places else "")
+
+
+def _charts(pkg: _Package) -> dict[str, list[str]]:
+    """What charts each sheet has. Never a reason not to show the cells."""
+    out: dict[str, list[str]] = {}
+    try:
+        main = pkg.main()
+        rels = pkg.rels(main)
+        for s in _child(pkg.xml(main), "sheets"):
+            for kind, part in pkg.rels(rels.get(_attr_r(s), ("", ""))[1]).values():
+                if kind != "drawing":
+                    continue
+                links = pkg.rels(part)
+                for anchor, i in chart_anchors(pkg.xml(part)):
+                    chart = pkg.xml(links.get(i, ("", ""))[1])
+                    if chart is not None:
+                        out.setdefault(s.get("name"), []).append(about_chart(anchor, chart))
+    except Exception:
+        return out
+    return out
 
 
 def _excel(pkg: _Package, raw: bytes) -> str:
     from openpyxl.utils import get_column_letter
 
+    charts = _charts(pkg)
     out = []
     for s in workbook(raw):
         lines = [f"## Sheet: {s.name}{' (hidden)' if s.hidden else ''}"]
@@ -609,6 +679,8 @@ def _excel(pkg: _Package, raw: bytes) -> str:
             lines += ["Formulas:", *s.formulas]
             if s.more_formulas:
                 lines.append(f"(and {s.more_formulas} more)")
+        if own := charts.get(s.name):
+            lines += ["Charts:", *(f"{n}. {text}" for n, text in enumerate(own, 1))]
         out.append("\n".join(lines))
     return "\n\n".join(out)
 
@@ -696,12 +768,14 @@ def _sheet(
     room: int,
     max_rows: int | None,
     missing: _Missing,
+    looks: bool = False,
 ) -> Sheet:
     from openpyxl.utils import get_column_letter
 
     for s in (ws, with_formulas):
         s.reset_dimensions()  # some programs write a wrong size, and cells past it would be lost
     out = Sheet(ws.title, ws.sheet_state != "visible", [], 0, [], 0, False)
+    known: dict[Any, str] = {}
     for n, (row, frow) in enumerate(
         zip(ws.iter_rows(), with_formulas.iter_rows(), strict=False), 1
     ):
@@ -711,6 +785,8 @@ def _sheet(
         cells = []
         for i, (c, f) in enumerate(zip(row, frow, strict=False), 1):
             value = f.value
+            if looks and getattr(c, "has_style", False) and (css := _look(c, known)):
+                out.looks[n, i] = css
             formula = getattr(value, "text", None) or value  # an array formula is an object
             if f.data_type == "f" and isinstance(formula, str):
                 if len(out.formulas) < MAX_FORMULAS:
@@ -735,6 +811,36 @@ def _sheet(
             out.width = max(out.width, len(cells))
             room -= sum(map(len, cells)) + 3 * len(cells)
     return out
+
+
+def _look(c: Any, known: dict[Any, str]) -> str:
+    """A cell's own font, colors and alignment as CSS. Colors of the theme are left out."""
+    key = c._style_id
+    if key in known:
+        return known[key]
+    font, fill, align = c.font, c.fill, c.alignment
+    css = []
+    if font.b:
+        css.append("font-weight:600")
+    if font.i:
+        css.append("font-style:italic")
+    if font.u and font.u != "none":
+        css.append("text-decoration:underline")
+
+    def rgb(color: Any) -> str | None:
+        value = color.rgb if color is not None and color.type == "rgb" else None
+        ok = isinstance(value, str) and re.fullmatch(r"[0-9A-Fa-f]{8}", value)
+        return f"#{value[2:]}" if ok and value else None
+
+    if text := rgb(font.color):
+        css.append(f"color:{text}")
+    if fill.fill_type == "solid" and (back := rgb(fill.fgColor)):
+        # Without a text color of its own it is black, also in the app's dark theme.
+        css.append(f"background:{back}" + ("" if text else ";color:#000"))
+    if align.horizontal in ("left", "center", "right"):
+        css.append(f"text-align:{align.horizontal}")
+    known[key] = ";".join(css)
+    return known[key]
 
 
 def show_result(v: Any, number_format: str | None) -> str | None:

@@ -328,11 +328,7 @@ class _Sheet:
         """The last row that has something in it, not only a look."""
         return max((r for (r, _), cell in self.cells.items() if len(cell)), default=0)
 
-    def cell(self, r: int, c: int) -> Any:
-        from openpyxl.utils import get_column_letter
-
-        if (r, c) in self.cells:
-            return self.cells[r, c]
+    def row(self, r: int) -> Any:
         row = self.rows.get(r)
         if row is None:
             row = _make(self.data, "row", r=str(r))
@@ -346,6 +342,14 @@ class _Sheet:
                 else:
                     self.rows[before].addnext(row)
             self.rows[r] = row
+        return row
+
+    def cell(self, r: int, c: int) -> Any:
+        from openpyxl.utils import get_column_letter
+
+        if (r, c) in self.cells:
+            return self.cells[r, c]
+        row = self.row(r)
         row.attrib.pop("spans", None)
         cell = _make(row, "c", r=f"{get_column_letter(c)}{r}")
         before = max((k for n, k in self.cells if n == r and k < c), default=None)
@@ -409,6 +413,8 @@ class _Book:
         self.all_names = {s.get("name").lower() for s in _child(self.book, "sheets")}
         self.open: dict[str, _Sheet] = {}
         self.others: dict[str, Any] = {}  # changed parts that aren't sheets
+        self.new_types: dict[str, str] = {}  # new parts that aren't sheets, and what they are
+        self.gone: set[str] = set()  # parts to leave out
         self.fresh: set[Place] = set()  # cells that were empty before
         self.touched: set[Place] = set()  # formulas whose ranges have other cells in them now
         self.did: list[str] = []  # what to say about lines put in and deleted
@@ -677,7 +683,7 @@ class _Book:
         types = _parse(self.z.read("[Content_Types].xml"))
         # Which formulas to calculate in what order: Excel makes it again, and an entry for a
         # cell without a formula would be an error.
-        dropped = set()
+        dropped = set(self.gone)
         for rel in list(rels):
             if (rel.get("Type") or "").endswith("/calcChain"):
                 dropped.add(self.pkg.rels(self.main)[rel.get("Id")][1])
@@ -685,6 +691,8 @@ class _Book:
         for t in list(types):
             if (t.get("PartName") or "").lstrip("/") in dropped:
                 types.remove(t)
+        for part, kind in self.new_types.items():
+            types.append(_make(types, "Override", PartName=f"/{part}", ContentType=kind))
         sheets = _child(book, "sheets")
         for name in self.added:
             ids = {r.get("Id") for r in rels}
@@ -1096,8 +1104,8 @@ TOOL = Tool(
         "write_workbook (numbers, text, dates as 2026-06-30, 12.5%, formulas starting with =). "
         "The answer gives the new results of the formulas that depend on the changes. To add a "
         "line above a total, use insert_before: formulas, totals and charts in all sheets then "
-        "take the new rows in by themselves, and they follow a delete too. It can't change charts "
-        "and formatting."
+        "take the new rows in by themselves, and they follow a delete too. For looks and "
+        "charts, use format_workbook."
     ),
     parameters={
         "type": "object",

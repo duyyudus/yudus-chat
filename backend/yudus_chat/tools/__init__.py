@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from . import (
+    browser,
     calculate,
     document,
     draw,
@@ -17,6 +18,7 @@ from . import (
     web_search,
     workbook,
     workbook_edit,
+    workbook_format,
 )
 from .registry import Registry
 
@@ -26,6 +28,7 @@ def default_registry() -> Registry:
         [
             web_search.TOOL,
             fetch_page.TOOL,
+            *browser.TOOLS,
             run_python.TOOL,
             run_command.TOOL,
             draw.TOOL,
@@ -33,6 +36,7 @@ def default_registry() -> Registry:
             *files.TOOLS,
             workbook.TOOL,
             workbook_edit.TOOL,
+            workbook_format.TOOL,
             document.TOOL,
             todo.TOOL,
             question.TOOL,

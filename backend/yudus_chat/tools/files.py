@@ -761,7 +761,8 @@ def _check_kind(path: Path) -> None:
     suffix = path.suffix.lower()
     if suffix in documents.KINDS or suffix in documents.OLD_KINDS:
         how = {
-            ".xlsx": "To make a workbook, use write_workbook; to change one, edit_workbook. "
+            ".xlsx": "To make a workbook, use write_workbook; to change one, edit_workbook "
+            "and format_workbook. "
             "Otherwise use",
             ".xlsm": "To change it, use edit_workbook. Otherwise use",
             ".docx": "To make a document, use write_document; to change one, edit_file. Otherwise "

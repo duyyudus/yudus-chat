@@ -22,6 +22,17 @@ from yudus_chat.generation import (
 from yudus_chat.main import create_app
 from yudus_chat.settings_store import DEFAULTS
 
+NO_TOOLS = [
+    "web_search",
+    "fetch_page",
+    "browser_open",
+    "browser_read",
+    "browser_act",
+    "draw",
+    "calculate",
+]
+
+
 LLM = "http://llm.test"
 COMPLETIONS = f"{LLM}/v1/chat/completions"
 
@@ -103,9 +114,7 @@ def ep(client: TestClient) -> dict:
 def new_chat(client: TestClient, ep: dict) -> Callable[..., dict]:
     def make(**kw: object) -> dict:
         # Tools off unless a test turns them on: these tests check the plain conversation.
-        kw.setdefault(
-            "tools", {"web_search": False, "fetch_page": False, "draw": False, "calculate": False}
-        )
+        kw.setdefault("tools", dict.fromkeys(NO_TOOLS, False))
         r = client.post("/api/chats", json={"endpoint_id": ep["id"], "model_id": "m", **kw})
         assert r.status_code == 201
         return r.json()

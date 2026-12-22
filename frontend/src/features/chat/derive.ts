@@ -63,6 +63,7 @@ export const FILE_WRITERS = [
   "edit_file",
   "write_workbook",
   "edit_workbook",
+  "format_workbook",
   "write_document",
 ];
 

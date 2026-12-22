@@ -133,7 +133,7 @@ def _workbook(raw: bytes) -> str:
     from openpyxl.utils import get_column_letter
 
     inputs, tabs, sheets, rules = [], [], [], []
-    for i, s in enumerate(documents.workbook(raw, MAX_ROWS)):
+    for i, s in enumerate(documents.workbook(raw, MAX_ROWS, looks=True)):
         # Radio buttons switch sheets without a script.
         inputs.append(f'<input type="radio" name="s" id="t{i}"{"" if i else " checked"}>')
         name = escape(s.name) + (" (hidden)" if s.hidden else "")
@@ -156,7 +156,7 @@ def _workbook(raw: bytes) -> str:
         head = "".join(f"<th>{get_column_letter(c)}</th>" for c in range(1, width + 1))
         rows = "".join(
             f"<tr><th>{n}</th>"
-            + "".join(_grid_cell(c) for c in cells[:width])
+            + "".join(_grid_cell(c, s.looks.get((n, k))) for k, c in enumerate(cells[:width], 1))
             + "<td></td>" * (width - len(cells))
             + "</tr>"
             for n, cells in s.rows
@@ -170,14 +170,15 @@ def _workbook(raw: bytes) -> str:
     )
 
 
-def _grid_cell(text: str) -> str:
+def _grid_cell(text: str, look: str | None = None) -> str:
+    style = f' style="{look}"' if look else ""
     if m := _NUMBER.fullmatch(text):
         if m[1] and len(m[1]) > 5 and not m[2]:  # more than 4 decimals
             short = f"{float(text.rstrip('%')):.4f}" + "%" * text.endswith("%")
-            return f'<td class="n" title="{text}">{short}</td>'
-        return f'<td class="n">{text}</td>'
+            return f'<td class="n" title="{text}"{style}>{short}</td>'
+        return f'<td class="n"{style}>{text}</td>'
     # A formula shows itself when the file was never calculated.
-    return f"<td{' class="f"' if text[:1] == '=' else ''}>{escape(text)}</td>"
+    return f"<td{' class="f"' if text[:1] == '=' else ''}{style}>{escape(text)}</td>"
 
 
 def _deck(raw: bytes) -> str:

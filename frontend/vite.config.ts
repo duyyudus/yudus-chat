@@ -13,7 +13,7 @@ export default defineConfig({
   server: {
     port: 5173,
     // SSE responses stream through the proxy unbuffered.
-    proxy: { "/api": { target: backend, changeOrigin: true } },
+    proxy: { "/api": { target: backend, changeOrigin: true, ws: true } },
   },
   build: {
     // The Python package serves the built SPA from here.

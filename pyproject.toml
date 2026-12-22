@@ -25,6 +25,7 @@ dependencies = [
     "mammoth>=1.9",
     "python-docx>=1.2.0",
     "markdown-it-py>=3",
+    "websockets>=14",
 ]
 
 [project.scripts]

@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from .. import checkpoints, endpoint_store, model_store, settings_store, side, skills, summary
 from ..agent_loop import cancel_calls
+from ..browser import find_browser
 from ..chat_files import TOOL_IMAGES, image_type
 from ..chat_store import Attachment, Chat, Chats, Message, SideOf, new_id, now
 from ..documents import MAX_DOCUMENT_BYTES, DocumentError, extract
@@ -286,9 +287,11 @@ async def update_chat(request: Request, chat_id: str, body: ChatPatch) -> dict[s
 
 
 async def _stop_all(request: Request, ids: list[str]) -> None:
-    """Stop the replies being written in these chats and in their side chats."""
+    """Before deleting chats: stop the replies being written in them and in their side chats,
+    and close their browser tabs."""
     for chat_id in [*ids, *_chats(request).temp.sides_of(ids)]:
         await _gens(request).stop(chat_id)
+        await request.app.state.browsers.forget(chat_id)
 
 
 @router.delete("/chats/{chat_id}", status_code=204)
@@ -499,6 +502,9 @@ async def _start_reply(
         if model_store.caps_of(info)["tools"]
         else []
     )
+    # The pane shows the main chat's browser, so a side chat has none.
+    if chat.side or not await asyncio.to_thread(find_browser):
+        tools = [t for t in tools if t.group != "Browser"]
 
     chat_files = _chats(request).files
 
@@ -520,6 +526,9 @@ async def _start_reply(
             files=files,
             folder=chat_files.folder(chat.id) if chat_files and not chat.temporary else None,
             work_dir=Path(chat.work_dir) if chat.work_dir and not chat.temporary else None,
+            browser=request.app.state.browsers.of(chat.id, private=chat.temporary)
+            if any(t.name == "browser_open" for t in tools)
+            else None,
         )
 
     return _stream(_gens(request).start(gen, run))

@@ -54,6 +54,7 @@ async def test_a_link_to_a_private_file_is_private(tmp_path: Path) -> None:
 
 def test_every_file_writer_has_the_check() -> None:
     names = {"write_file", "edit_file", "write_workbook", "edit_workbook", "write_document"}
+    names.add("format_workbook")
     tools = {t.name: t for t in default_registry().all()}
     assert all(tools[n].always_ask is ft.is_private_change for n in names)
 

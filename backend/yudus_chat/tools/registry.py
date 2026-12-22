@@ -17,12 +17,15 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
 from ..chat_files import store_images
 from ..checkpoints import Checkpoint
+
+if TYPE_CHECKING:
+    from ..browser import ChatBrowser
 
 DEFAULT_RESULT_LIMIT = 12_000
 
@@ -70,6 +73,8 @@ class ToolContext:
     files_seen: dict[str, str] = field(default_factory=dict)
     # Runs a helper agent: (prompt, report) → its result (helper.py). None: no helpers.
     run_task: Callable[[str, Report | None], Awaitable[ToolResult]] | None = None
+    # The chat's tabs in the app's browser (browser/). None: no browser.
+    browser: ChatBrowser | None = None
 
 
 class ArgumentError(ValueError):

@@ -14,6 +14,7 @@ import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import httpx
 import uvicorn
@@ -23,13 +24,14 @@ from fastapi.staticfiles import StaticFiles
 from platformdirs import user_data_dir
 
 from . import __version__, db, mcp_store, settings_store
+from .browser import Browsers
 from .chat_files import ChatFiles, move_in
 from .chat_store import Chats
 from .data_lock import DataLock
 from .db_backups import Backups
 from .generation import Generations
 from .guard import AccessGuard, is_loopback
-from .routes import backup, chats, endpoints, mcp, preview, settings, skills, tools
+from .routes import backup, browser, chats, endpoints, mcp, preview, settings, skills, tools
 from .tools import default_registry, run_command
 from .tools.fetch_page import close_client
 from .tools.mcp_tools import McpManager
@@ -52,6 +54,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        asyncio.get_running_loop().set_exception_handler(_ignore_resets)
         app.state.db = await db.connect(data_dir)
         # No default timeout: each call sets its own (model listing vs. long generations).
         app.state.http = httpx.AsyncClient(timeout=None, follow_redirects=True)
@@ -65,6 +68,7 @@ def create_app(
         if backups:
             backups.start()
         app.state.generations = Generations()
+        app.state.browsers = Browsers(data_dir)
         app.state.tools = default_registry()
         app.state.mcp = McpManager(app.state.tools)
         current = await settings_store.get_all(app.state.db)
@@ -81,6 +85,7 @@ def create_app(
         finally:
             warm.cancel()
             await app.state.generations.stop_all()
+            await app.state.browsers.close()
             if backups:
                 await backups.close()
             await app.state.mcp.close()
@@ -109,6 +114,7 @@ def create_app(
     api.include_router(chats.router)
     api.include_router(settings.router)
     api.include_router(tools.router)
+    api.include_router(browser.router)
     api.include_router(skills.router)
     api.include_router(mcp.router)
     api.include_router(backup.router)
@@ -128,6 +134,14 @@ def create_app(
 
     app.add_middleware(AccessGuard, token=token)
     return app
+
+
+def _ignore_resets(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+    """On Windows asyncio reports every connection a site drops while it is being closed. The
+    browser's sites do that all the time, and it would fill the log."""
+    if isinstance(context.get("exception"), ConnectionResetError):
+        return
+    loop.default_exception_handler(context)
 
 
 def _mount_spa(app: FastAPI, static_dir: Path) -> None:

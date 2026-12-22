@@ -4,6 +4,38 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-22: A browser the model and the user share
+
+`browser_open`, `browser_read` and `browser_act`, and a pane that shows the same page and can be used too. The plan was Playwright with its own Chromium; an installed Chrome or Edge, spoken to directly, does it with no download. New direct dependency: `websockets`, which uvicorn already brought.
+
+Tried with Muse-Glimmer on public sites, twelve jobs, all right: reading a shop's category, a page that needs scripts, a whole order form in one call, searching python.org, a page's questions, colors seen in a picture, two Vietnamese sites. It typed a user name and left the password to the user, and was refused a local address. In the pane: an address, a drop-down list, and a search the model finished from what was picked there.
+
+Frames from other sites are read and used like the rest of the page: the page's script runs in each of them too, and the texts are put together. The Guardian's cookie notice is such a frame, and Muse refused the cookies by itself. The frames of checks that the user is human are left to the user.
+
+The pane was also used in the desktop window: an address, clicking, typing with accents, paging, back and forward, a drop-down list. Closing the window closed the browser too.
+
+**Surprises**
+- The menu of a drop-down list is a window of its own, so it isn't in the pictures of the page.
+- A click that opens a page's question gets no answer until the question has one, so each step also watches for questions.
+- The model read the page again after getting only the changes, because it wasn't sure the numbers still held. The answer says so now.
+- Closing the browser could wait for minutes on a connection that a site kept open. It takes about three seconds now.
+- With a drop-down list open in the pane, Escape did nothing, and after closing the list the keys no longer reached the page. The list takes the arrow keys, Enter and Escape now.
+
+Not tested: signing in with a real account, sites that check for robots, the mouse wheel and copying from the page in the desktop window (the test tool's wheel didn't reach the window), typing with an input method, macOS and Linux, the packaged program.
+
+## 2026-12-22: Formatting and charts in workbooks
+
+`format_workbook` changes how an Excel file looks and its charts. `read_file` lists a sheet's charts, and the preview pane shows cells' fonts and colors.
+
+Tried with Muse-Glimmer: make a workbook look professional with a chart, highlight expenses over 400 including later ones, a header and a pie chart asked for in Vietnamese, and a new sales workbook with a line chart. All four were right, with one or two calls of the tool each. The results were looked at as LibreOffice shows them.
+
+**Surprises**
+- Muse gave a filter just the header row, which filters nothing. It reaches down to the data now.
+- "Red" as a fill left black text on dark red. Text on a dark fill gets white now.
+- Headers of `write_workbook` named no font, and LibreOffice showed them in a serif one.
+
+Not tested: Excel itself, workbooks saved by it, macOS and Linux.
+
 ## 2026-12-22: Private files ask, changed files are read again
 
 Changing `.env`, keys and other private files always asks. A file that the user, a command or an undo changed since the model last read it must be read again first.

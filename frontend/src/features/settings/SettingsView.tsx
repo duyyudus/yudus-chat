@@ -44,6 +44,7 @@ import { btn, CommitNumber, field, fieldInput, input, SettingRow, Toggle } from 
 import { enableNotifications, useNotify } from "@/features/chat/notify";
 import { McpSection } from "./McpServers";
 import { ModelsSection } from "./ModelsSection";
+import { BrowserToolsCard } from "./BrowserTool";
 import { CommandToolOptions } from "./CommandTool";
 import { SkillsList } from "./SkillsList";
 import { PythonToolOptions } from "./PythonTool";
@@ -792,6 +793,11 @@ function ToolsSection() {
             </div>
           );
         })}
+      <BrowserToolsCard
+        tools={(tools ?? []).filter((t) => t.group === "Browser")}
+        settings={settings}
+        save={save}
+      />
       <FileToolsCard
         tools={(tools ?? []).filter((t) => t.group === "Files")}
         onChange={(on) =>

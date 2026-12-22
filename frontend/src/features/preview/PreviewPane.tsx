@@ -4,15 +4,17 @@
  * images, PDF and Office files as a page made from them, Markdown rendered, other text highlighted. It asks every second or so whether the file
  * changed, and reloads when it did.
  *
- * `PaneFrame` is the pane (header, resizing, closing); `PreviewBody` is what it shows, so a
- * browser view can take the body's place later.
+ * `PreviewBody` is what it shows; the pane itself (PaneShell.tsx) is shared with the browser
+ * (BrowserPane.tsx), which takes its place while it is open.
  */
 
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import { Markdown } from "@/components/Markdown";
 import { EyeIcon, ExternalIcon, RefreshIcon, SearchIcon, XIcon } from "@/components/icons";
-import { getPreview, languageOf, PANE_WIDTH, usePreview, type PreviewInfo } from "./store";
+import { BrowserPane } from "./BrowserPane";
+import { iconButton, Note, PaneShell } from "./PaneShell";
+import { getPreview, languageOf, usePreview, type PreviewInfo } from "./store";
 
 const POLL_MS = 1500;
 const HIGHLIGHT_MAX = 300_000; // characters; past this, text shows plain
@@ -34,8 +36,21 @@ function useVisible(): boolean {
   return visible;
 }
 
-/** The pane for this chat, if the open file is one of its folder's. */
-export function PreviewPane({ chatId }: { chatId: string | null }) {
+/** The pane for this chat: its browser, or a file of its folder. `folderChat` is the chat if it
+ * has a folder. */
+export function SidePane({
+  chatId,
+  folderChat,
+}: {
+  chatId: string | null;
+  folderChat: string | null;
+}) {
+  const browser = usePreview((s) => s.browser);
+  if (chatId && browser === chatId) return <BrowserPane key={chatId} chatId={chatId} />;
+  return <PreviewPane chatId={folderChat} />;
+}
+
+function PreviewPane({ chatId }: { chatId: string | null }) {
   const target = usePreview((s) => s.target);
   if (!chatId || !target || target.chatId !== chatId) return null;
   return <OpenPane chatId={chatId} path={target.path} />;
@@ -86,17 +101,6 @@ function OpenPane({ chatId, path }: { chatId: string; path: string }) {
   );
 }
 
-function Note({ children }: { children: ReactNode }) {
-  return (
-    <div className="flex h-full items-center justify-center px-8 text-center text-[13px] text-text-muted">
-      <p>{children}</p>
-    </div>
-  );
-}
-
-const iconButton =
-  "flex size-8 shrink-0 items-center justify-center rounded-lg text-text-muted hover:bg-surface-2 hover:text-text";
-
 function PaneFrame({
   title,
   href,
@@ -112,91 +116,63 @@ function PaneFrame({
   onReload: () => void;
   children: ReactNode;
 }) {
-  const { width, setWidth, close } = usePreview();
-  const [dragging, setDragging] = useState(false);
-
-  // Keep the chat at least this wide beside the pane.
-  const max = () => Math.max(PANE_WIDTH.min, window.innerWidth - 420);
-  const onPointerDown = (e: React.PointerEvent) => {
-    e.preventDefault();
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
-    setDragging(true);
-  };
-  const onPointerMove = (e: React.PointerEvent) => {
-    if (!dragging) return;
-    setWidth(Math.min(max(), window.innerWidth - e.clientX));
-  };
-
+  const close = usePreview((s) => s.close);
   return (
-    <aside
-      aria-label="Preview"
-      // It gives way (down to 320px) before the chat gets narrower than 420px.
-      style={{ width }}
-      className="max-lg:!w-full relative flex min-w-[320px] shrink flex-col border-l border-surface-2 bg-bg max-lg:absolute max-lg:inset-0 max-lg:z-30"
-    >
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize the preview"
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={() => setDragging(false)}
-        onDoubleClick={() => setWidth(PANE_WIDTH.default)}
-        className={`absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize max-lg:hidden ${dragging ? "bg-accent/40" : "hover:bg-accent/20"}`}
-      />
-      <header className="flex h-14 shrink-0 items-center gap-1.5 px-3 shadow-[inset_0_-1px_0_var(--color-surface)]">
-        <EyeIcon size={16} className="ml-1 shrink-0 text-accent" />
-        <span
-          title={title}
-          className="min-w-0 flex-1 truncate pl-1.5 font-mono text-[12.5px] text-text-soft"
-        >
-          {title}
-        </span>
-        <button
-          type="button"
-          aria-label="Open another file"
-          title="Open another file"
-          onClick={onPick}
-          className={iconButton}
-        >
-          <SearchIcon size={15} />
-        </button>
-        <button
-          type="button"
-          aria-label="Reload"
-          title="Reload"
-          onClick={onReload}
-          className={iconButton}
-        >
-          <RefreshIcon size={15} className={busy ? "opacity-60" : ""} />
-        </button>
-        {href && (
-          <a
-            href={href}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="Open in a new tab"
-            title="Open in a new tab"
+    <PaneShell
+      label="Preview"
+      header={
+        <>
+          <EyeIcon size={16} className="ml-1 shrink-0 text-accent" />
+          <span
+            title={title}
+            className="min-w-0 flex-1 truncate pl-1.5 font-mono text-[12.5px] text-text-soft"
+          >
+            {title}
+          </span>
+          <button
+            type="button"
+            aria-label="Open another file"
+            title="Open another file"
+            onClick={onPick}
             className={iconButton}
           >
-            <ExternalIcon size={15} />
-          </a>
-        )}
-        <button
-          type="button"
-          aria-label="Close preview"
-          title="Close"
-          onClick={close}
-          className={iconButton}
-        >
-          <XIcon size={15} />
-        </button>
-      </header>
-      {/* While resizing, the frame mustn't swallow the pointer. */}
-      <div className={`min-h-0 flex-1 ${dragging ? "pointer-events-none select-none" : ""}`}>
-        {children}
-      </div>
-    </aside>
+            <SearchIcon size={15} />
+          </button>
+          <button
+            type="button"
+            aria-label="Reload"
+            title="Reload"
+            onClick={onReload}
+            className={iconButton}
+          >
+            <RefreshIcon size={15} className={busy ? "opacity-60" : ""} />
+          </button>
+          {href && (
+            <a
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Open in a new tab"
+              title="Open in a new tab"
+              className={iconButton}
+            >
+              <ExternalIcon size={15} />
+            </a>
+          )}
+          <button
+            type="button"
+            aria-label="Close preview"
+            title="Close"
+            onClick={close}
+            className={iconButton}
+          >
+            <XIcon size={15} />
+          </button>
+        </>
+      }
+    >
+      {children}
+    </PaneShell>
   );
 }
 

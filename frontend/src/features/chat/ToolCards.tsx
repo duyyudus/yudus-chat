@@ -17,7 +17,7 @@ import {
 } from "@/components/icons";
 import { Markdown } from "@/components/Markdown";
 import { useThisChat, type ToolCall } from "./store";
-import { useFileLink } from "@/features/preview/store";
+import { useFileLink, usePreview } from "@/features/preview/store";
 import { FILE_WRITERS } from "./derive";
 import { QuestionCard } from "./QuestionCard";
 import { TaskCard } from "./TaskCard";
@@ -187,6 +187,107 @@ export function FetchPageCard({ call }: { call: ToolCall }) {
         <span className="min-w-0 truncate font-mono text-[12.5px] text-text-muted">{label}</span>
       )}
       <Status call={call} extra={extra} />
+    </div>
+  );
+}
+
+const BROWSER_TOOLS = ["browser_open", "browser_read", "browser_act"];
+
+/** The browser tools: what the model did on which page, and the steps it wants to take. */
+export function BrowserCard({ call }: { call: ToolCall }) {
+  const chat = useThisChat((s) => s.chat);
+  const { offerBrowser, showBrowser } = usePreview();
+  const chatId = chat?.id ?? null;
+  const active = call.status === "running" || call.status === "needs_approval";
+  useEffect(() => {
+    if (active && chatId) offerBrowser(chatId);
+  }, [active, chatId, offerBrowser]);
+
+  const waiting = call.status === "needs_approval";
+  const m = call.meta ?? {};
+  const url = (m.url as string | undefined) || arg(call, "url");
+  const steps = (m.steps as string[] | undefined) ?? [];
+  const question = m.question as string | undefined;
+  const failed = m.failed as string | undefined;
+  const [opened, setOpen] = useState<boolean | null>(null);
+  const more = steps.length > 0 || !!failed;
+  const open = more && (opened ?? waiting);
+  const label = url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
+  const running = call.status === "running";
+  const find = m.find as string | undefined;
+  const title =
+    call.name === "browser_open"
+      ? running
+        ? "Opening"
+        : "Opened"
+      : call.name === "browser_read"
+        ? m.picture
+          ? "Looked at"
+          : find
+            ? `Searched for “${find}” in`
+            : running
+              ? "Reading"
+              : "Read"
+        : waiting
+          ? "Wants to use the page"
+          : running
+            ? "Using"
+            : steps.length === 1
+              ? steps[0]
+              : "Used";
+  return (
+    <div className={`${card} ${waiting ? "border-accent/60" : ""}`}>
+      <div className={row}>
+        <GlobeIcon size={16} className="shrink-0 text-accent" />
+        <span className="max-w-[60%] shrink-0 truncate" title={title}>
+          {title}
+        </span>
+        <button
+          type="button"
+          onClick={() => chatId && showBrowser(chatId)}
+          title={`Show the browser: ${(m.title as string | undefined) || url}`}
+          className="min-w-0 truncate font-mono text-[12.5px] text-text-muted hover:text-text"
+        >
+          {label}
+        </button>
+        <Status
+          call={call}
+          extra={
+            call.ok === false
+              ? call.summary
+              : failed
+                ? "Stopped early"
+                : steps.length > 1
+                  ? `${steps.length} steps`
+                  : ""
+          }
+        />
+        {more && (
+          <button
+            type="button"
+            aria-label="Show the steps"
+            aria-expanded={open}
+            onClick={() => setOpen(!open)}
+            className="shrink-0 text-text-muted"
+          >
+            <ChevronDownIcon size={12} strokeWidth={2.4} className={open ? "rotate-180" : ""} />
+          </button>
+        )}
+      </div>
+      {open && (
+        <div className="px-3.5 pb-3 text-[13px] text-text-soft">
+          {question && <p className="mb-2">The page asks: {question}</p>}
+          <ol className="list-decimal space-y-1 pl-5">
+            {steps.map((s, i) => (
+              <li key={i} className="break-words">
+                {s}
+              </li>
+            ))}
+          </ol>
+          {failed && <p className="mt-2 break-words text-text-muted">Stopped: {failed}</p>}
+        </div>
+      )}
+      <ApprovalBar call={call} what="" question="Do this on the page?" />
     </div>
   );
 }
@@ -516,6 +617,7 @@ const FILE_TOOLS: Record<
   write_file: { label: "Wrote", verb: "write", kind: "file write", Icon: PencilIcon },
   write_workbook: { label: "Wrote", verb: "write", kind: "file write", Icon: PencilIcon },
   edit_workbook: { label: "Edited", verb: "edit", kind: "file edit", Icon: PencilIcon },
+  format_workbook: { label: "Formatted", verb: "format", kind: "file edit", Icon: PencilIcon },
   write_document: { label: "Wrote", verb: "write", kind: "file write", Icon: PencilIcon },
   edit_file: { label: "Edited", verb: "edit", kind: "file edit", Icon: PencilIcon },
 };
@@ -628,7 +730,7 @@ export function FileToolCard({ call }: { call: ToolCall }) {
   }
   const question = ["write_file", "write_workbook", "write_document"].includes(call.name)
     ? `Write ${path}?`
-    : call.name === "edit_file" || call.name === "edit_workbook"
+    : ["edit_file", "edit_workbook", "format_workbook"].includes(call.name)
       ? `Make this change to ${path}?`
       : undefined;
   // A file it read or wrote can be opened in the preview pane (chats with a folder).
@@ -772,6 +874,7 @@ function Card({ call }: { call: ToolCall }) {
   if (call.name === "task") return <TaskCard call={call} />;
   if (call.name === "web_search") return <WebSearchCard call={call} />;
   if (call.name === "fetch_page") return <FetchPageCard call={call} />;
+  if (BROWSER_TOOLS.includes(call.name)) return <BrowserCard call={call} />;
   if (call.name === "run_python") return <PythonCard call={call} />;
   if (call.name === "run_command") return <CommandCard call={call} />;
   if (call.name === "skill") return <SkillCard call={call} />;
@@ -794,6 +897,7 @@ export function ToolCard({ call }: { call: ToolCall }) {
 function kindOf(call: ToolCall): string {
   if (call.name === "web_search") return "web search";
   if (call.name === "fetch_page") return "page read";
+  if (BROWSER_TOOLS.includes(call.name)) return "browser";
   if (call.name === "run_python") return "Python run";
   if (call.name === "run_command") return "command";
   if (call.name === "skill") return "skill";

@@ -273,7 +273,7 @@ def build(sheets: list[dict[str, Any]]) -> Built:
                             number_format = wanted
                     cell.number_format = number_format or "General"
                 if header:
-                    cell.font = Font(bold=True)
+                    cell.font = Font(name="Calibri", size=11, bold=True)
                 if not formula:
                     longest = max((len(x) for x in str(value).split("\n")), default=0)
                     widths[c] = max(widths.get(c, 0), longest)
@@ -466,7 +466,8 @@ TOOL = Tool(
         "formulas for totals and anything worked out from other cells, so the file stays right "
         "when a number changes; the answer gives their results. Row 1 is the header (bold and "
         "frozen). It writes the whole file: an existing one is replaced, and its formatting, "
-        "charts and other sheets are lost. To change a workbook, use edit_workbook."
+        "charts and other sheets are lost. To change a workbook, use edit_workbook; "
+        "for colors, borders and charts, format_workbook afterwards."
     ),
     parameters={
         "type": "object",

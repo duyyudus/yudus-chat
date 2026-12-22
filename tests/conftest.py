@@ -16,3 +16,9 @@ def _allow_testclient_host(request: pytest.FixtureRequest) -> Iterator[None]:
         yield
     finally:
         guard.LOOPBACK_HOSTS.discard("testserver")
+
+
+@pytest.fixture(autouse=True)
+def _browser_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replies are given the browser tools whether or not this computer has a browser."""
+    monkeypatch.setattr("yudus_chat.routes.chats.find_browser", lambda: "browser")

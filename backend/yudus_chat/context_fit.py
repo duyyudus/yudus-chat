@@ -37,6 +37,7 @@ FILE_TEXT_TOOLS = {
     "edit_file",
     "write_workbook",
     "edit_workbook",
+    "format_workbook",
     "write_document",
 }
 MIN_TEXT = 2 * len(LEFT_OUT_TEXT)

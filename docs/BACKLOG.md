@@ -8,10 +8,10 @@ Work in a folder is built (2026-12-21), the preview pane included: how it works 
 
 ### If wanted
 
-- **A browser the agent drives** (for computer use): Chromium through Playwright, run by the backend. The pane shows its screen (the DevTools screencast) and sends the user's clicks and keys back, and the agent uses the same browser through tools, so both see one browser. An iframe can't do this: most sites refuse frames and a frame can't be driven. pywebview can't put a second web view inside its window. This brings a large download, so it is chosen when wanted, not bundled.
+- **More of the browser**: saving downloads to the chat's folder, uploading files to a site, opening a page of the chat's folder or on the local network, tabs that survive a restart of the app.
 
 - **More of a Word file to change:** headers and footers, notes and comments, new tables and pictures, rows in or out where cells are merged over rows, and changes marked as tracked. Empty table rows aren't in the text the model reads, so it can't take them out.
-- **More changes to workbooks**: `edit_workbook` can't change formatting and charts.
+- **More of a workbook**: pictures, pivot tables, drop-down lists, print settings, a chart's colors and size. The preview pane shows cells' own fonts and colors, but not charts, theme colors, highlighting by value or widths. `read_file` lists charts, but not how cells look.
 - **Slides as they look** in the preview pane, which shows what is on them, not the layout. It would take LibreOffice or a rendering library.
 - **Attached documents as files**: only their text is stored, so `run_python` can't open an attached workbook, and an attached scan is refused. In a folder both work.
 - **Commands that go on in the background** (`run_command`): dev servers and long builds.
@@ -34,7 +34,6 @@ Built and covered by tests, with no record of a try against the real thing:
 ## To fix or watch
 
 - **Search engines.** On 2026-12-19 ddgs's DuckDuckGo endpoint, Mojeek and Startpage all answered with a bot check, so tier 1 uses Yahoo and our own DuckDuckGo Lite and Bing engines (`tools/ddgs_engines.py`), with Firefox fingerprints pinned; tier 2 keeps ddgs's engines as fallback. Run `uv run pytest -m live` now and then, and update `ddgs` when engines break. The live test passes as long as one search engine works. Drop `tools/yahoo.py` once ddgs fixes its Yahoo engine (its issues 499, 503 and 506).
-- **Log noise on Windows.** Sites that reset connections log harmless `ConnectionResetError`s from asyncio.
 
 ## To decide
 

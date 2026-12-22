@@ -3,7 +3,8 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { apiGet } from "@/lib/api";
 
-/** The preview pane: which file of which chat's folder it shows, and how wide it is. */
+/** The pane beside the chat: which file of which chat's folder it shows, or whose browser, and
+ * how wide it is. */
 
 export type PreviewKind = "html" | "image" | "document" | "markdown" | "text" | "other";
 
@@ -28,24 +29,46 @@ export const PANE_WIDTH = { min: 320, default: 560 };
 
 interface PreviewState {
   target: { chatId: string; path: string } | null;
+  /** The chat whose browser the pane shows, in place of a file. */
+  browser: string | null;
+  /** Chats whose browser the user closed: it doesn't open by itself there any more. */
+  browserClosed: string[];
   width: number;
   /** The file picker (any file of the folder), open for this chat. */
   picker: string | null;
   setPicker: (chatId: string | null) => void;
   show: (chatId: string, path: string) => void;
   close: () => void;
+  showBrowser: (chatId: string) => void;
+  /** The model started using the browser. */
+  offerBrowser: (chatId: string) => void;
+  closeBrowser: (chatId: string) => void;
   setWidth: (width: number) => void;
 }
 
 export const usePreview = create<PreviewState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       target: null,
+      browser: null,
+      browserClosed: [],
       width: PANE_WIDTH.default,
       picker: null,
       setPicker: (chatId) => set({ picker: chatId }),
-      show: (chatId, path) => set({ target: { chatId, path } }),
+      show: (chatId, path) => set({ target: { chatId, path }, browser: null }),
       close: () => set({ target: null }),
+      showBrowser: (chatId) =>
+        set((s) => ({
+          browser: chatId,
+          browserClosed: s.browserClosed.filter((id) => id !== chatId),
+        })),
+      offerBrowser: (chatId) => {
+        // On a narrow window the pane would cover the chat.
+        if (get().browserClosed.includes(chatId) || window.innerWidth < 1024) return;
+        set({ browser: chatId });
+      },
+      closeBrowser: (chatId) =>
+        set((s) => ({ browser: null, browserClosed: [...s.browserClosed, chatId] })),
       setWidth: (width) => set({ width: Math.max(PANE_WIDTH.min, Math.round(width)) }),
     }),
     { name: "yudus.preview", partialize: (s) => ({ width: s.width }) },
