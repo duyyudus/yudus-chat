@@ -25,7 +25,7 @@ from .tools.registry import Report, Tool, ToolContext, ToolResult, truncate
 MAX_ROUNDS = 40
 REPORT_LIMIT = 40_000  # characters; the helper is asked to stay far below
 AT_ONCE = 3  # more only wait for each other on a local server
-READ_TOOLS = ("list_files", "read_file", "search_files")
+READ_TOOLS = ("list_files", "read_file", "search_files", "calculate")
 
 PROMPT = """\
 You are a helper agent. Another agent works with the user in the folder {path} and has given you \

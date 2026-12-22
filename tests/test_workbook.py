@@ -100,7 +100,7 @@ async def test_what_it_says_about_formulas(tmp_path: Path) -> None:
 
 def test_formulas_are_checked() -> None:
     def check(text: str) -> str:
-        return wb._formula(text, {"raw data"}, "S!A1")
+        return wb.check_formula(text, {"raw data"}, "S!A1")
 
     assert check("=if(A1>1,\"a;b\",'Raw data'!B2)") == "=IF(A1>1,\"a;b\",'Raw data'!B2)"
     assert check("=XLOOKUP(A1,B:B,C:C)") == "=_xlfn.XLOOKUP(A1,B:B,C:C)"
@@ -109,6 +109,9 @@ def test_formulas_are_checked() -> None:
         ("=SUM(B2:B9", "check its brackets"),
         ('="a', "check its brackets"),
         ("=SUM(B2;B9)", "commas"),
+        ("=2**3", "missing before"),
+        ("=A1+", "ends with an operator"),
+        ("=SUM(A1+)", "missing before"),
         ("=SUMME(B2:B9)", "isn't an Excel function"),
         ("=Other!A1", "isn't in this workbook"),
         ("=UNIQUE(A:A)", "can't write"),

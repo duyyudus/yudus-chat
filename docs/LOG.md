@@ -4,6 +4,18 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-22: A calculate tool
+
+The model can now call the formula calculator by itself, with or without a workbook, instead of doing sums in its head.
+
+Tried with Muse-Glimmer: the budget request three times, two sums in a chat without a folder, and questions about two workbooks. It called the tool first each time, all seven answers were right, and none began with a wrong number, as two of four budget replies had before.
+
+**Surprises**
+- `=2**3` and `=A1+` passed the check of formulas, so `write_workbook` could have made a file Excel calls damaged. Both are refused now.
+- The tool is on in every chat, so a chat with all other tools off now gets a short system prompt. Turning it off in the Tools menu takes that away.
+
+Not tested: a model that calls tools poorly.
+
 ## 2026-12-22: Formula results, and Ctrl+P inside previews
 
 The app now calculates the common formulas itself (`calc.py`), so the model, the preview pane and programs that don't calculate see results. The two libraries for this, `formulas` and `pycel`, bring in numpy and more, hence our own. Ctrl+P opens the file picker also after a click inside a shown file.

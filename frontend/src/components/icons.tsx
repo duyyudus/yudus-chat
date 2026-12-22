@@ -114,6 +114,12 @@ export const ChecklistIcon = (p: IconProps) => (
     <path d="M11 6h10M11 12h10M11 18h10" />
   </Icon>
 );
+export const CalculatorIcon = (p: IconProps) => (
+  <Icon strokeWidth={1.8} {...p}>
+    <rect x="4" y="2" width="16" height="20" rx="2" />
+    <path d="M8 6h8M8 11h.01M12 11h.01M16 11h.01M8 15h.01M12 15h.01M16 15h.01M8 19h.01M12 19h4" />
+  </Icon>
+);
 export const EyeIcon = (p: IconProps) => (
   <Icon strokeWidth={1.8} {...p}>
     <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />

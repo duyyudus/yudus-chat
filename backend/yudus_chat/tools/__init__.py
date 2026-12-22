@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from . import (
+    calculate,
     draw,
     fetch_page,
     files,
@@ -26,6 +27,7 @@ def default_registry() -> Registry:
             run_python.TOOL,
             run_command.TOOL,
             draw.TOOL,
+            calculate.TOOL,
             *files.TOOLS,
             workbook.TOOL,
             todo.TOOL,

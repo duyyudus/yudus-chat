@@ -125,6 +125,11 @@ DRAW_GUIDANCE = (
 )
 
 
+CALCULATE_GUIDANCE = (
+    "Don't do sums in your head, not even short ones: call calculate before you write a number "
+    "you worked out yourself."
+)
+
 PYTHON_UPLOADS = "Files attached to the chat are in the folder uploads/ of the working directory."
 
 PYTHON_FILES = (
@@ -161,6 +166,8 @@ def tool_guidance(
         parts.append(WEB_GUIDANCE)
     if "draw" in names:
         parts.append(DRAW_GUIDANCE)
+    if "calculate" in names:
+        parts.append(CALCULATE_GUIDANCE)
     # The folder is only mentioned when the model has a way to reach it.
     files, python = bool(names & FILE_TOOLS), "run_python" in names
     if "run_command" not in names:

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useUi } from "@/app/ui";
 import { ZoomButton } from "@/app/ZoomButton";
 import {
+  CalculatorIcon,
   ChevronLeftIcon,
   CodeIcon,
   TerminalIcon,
@@ -615,6 +616,7 @@ const TOOL_ICONS: Record<string, typeof GlobeIcon> = {
   run_command: TerminalIcon,
   skill: BookIcon,
   draw: ImageIcon,
+  calculate: CalculatorIcon,
 };
 
 const TOOL_TEXT: Record<string, string> = {
@@ -628,6 +630,8 @@ const TOOL_TEXT: Record<string, string> = {
     "Lets the model ask you something in the middle of its work, with answers to pick from. Only in chats that work in a folder.",
   task: "Lets the model send helpers to look things up in the folder and report back, so the chat's context stays free. They only read, and never change anything.",
   draw: "Draws diagrams, infographics and illustrations as SVG. Scripts and outside links are taken out; models that take images see the result.",
+  calculate:
+    "Works out Excel formulas, by themselves or on a workbook in the chat's folder, so the model needn't do sums in its head. It only reads, and runs no code.",
   run_python:
     "Runs a snippet in a separate Python process with a time limit and returns its output. Not a sandbox, so it asks before each run.",
   skill:

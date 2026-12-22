@@ -629,14 +629,37 @@ class _Missing:
         return self.found.get((sheet, row, column))
 
     def _calculate(self) -> dict[tuple[str, int, int], Any]:
-        from openpyxl import load_workbook
-        from openpyxl.worksheet.formula import ArrayFormula
+        cells, known = workbook_cells(self.raw, CALC_SECONDS)
+        return calc.calculate(cells, CALC_SECONDS, known)
 
-        deadline = time.monotonic() + CALC_SECONDS
-        values = load_workbook(BytesIO(self.raw), read_only=True, data_only=True)
-        formulas = load_workbook(BytesIO(self.raw), read_only=True)
-        if formulas.epoch.year != 1899:  # dates counted from 1904
-            return {}
+
+def workbook_cells(
+    raw: bytes, seconds: float
+) -> tuple[dict[str, dict[calc.Cell, Any]], dict[tuple[str, int, int], Any]]:
+    """An Excel file's cells as calc.py takes them, by sheet, and the results the file has.
+    Raises DocumentError."""
+    try:
+        return _workbook_cells(raw, time.monotonic() + seconds)
+    except DocumentError:
+        raise
+    except Exception as exc:
+        raise DocumentError("This file is damaged and can't be read") from exc
+
+
+def _workbook_cells(
+    raw: bytes, deadline: float
+) -> tuple[dict[str, dict[calc.Cell, Any]], dict[tuple[str, int, int], Any]]:
+    import warnings
+
+    from openpyxl import load_workbook
+    from openpyxl.worksheet.formula import ArrayFormula
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        values = load_workbook(BytesIO(raw), read_only=True, data_only=True)
+        formulas = load_workbook(BytesIO(raw), read_only=True)
+        if formulas.epoch.year != 1899:
+            raise DocumentError("This workbook counts dates from 1904, which isn't supported")
         sheets: dict[str, dict[calc.Cell, Any]] = {}
         known: dict[tuple[str, int, int], Any] = {}
         for ws, with_formulas in zip(values.worksheets, formulas.worksheets, strict=True):
@@ -647,7 +670,7 @@ class _Missing:
                 zip(ws.iter_rows(), with_formulas.iter_rows(), strict=False), 1
             ):
                 if time.monotonic() > deadline:
-                    return {}
+                    raise DocumentError("This workbook is too big to calculate with")
                 for i, (c, f) in enumerate(zip(row, frow, strict=False), 1):
                     v = f.value
                     if v is None:
@@ -663,7 +686,7 @@ class _Missing:
                             error = c.data_type == "e"
                             known[ws.title, n, i] = calc.ExcelError(c.value) if error else c.value
                     cells[n, i] = v
-        return calc.calculate(sheets, CALC_SECONDS, known)
+        return sheets, known
 
 
 def _sheet(

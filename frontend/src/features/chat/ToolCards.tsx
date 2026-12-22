@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  CalculatorIcon,
   ChecklistIcon,
   ChevronDownIcon,
   CodeIcon,
@@ -669,6 +670,47 @@ export function FileToolCard({ call }: { call: ToolCall }) {
   );
 }
 
+/** Formulas and their results: the first formula in the header, all of them inside. */
+function CalculateCard({ call }: { call: ToolCall }) {
+  const [open, setOpen] = useState(false);
+  const results =
+    (call.meta?.calculations as { formula: string; result: string | null }[] | undefined) ?? [];
+  return (
+    <div className={card}>
+      <button
+        type="button"
+        onClick={() => results.length > 0 && setOpen(!open)}
+        aria-expanded={results.length > 0 ? open : undefined}
+        className={`${row} ${results.length > 0 ? "hover:bg-surface/40" : "cursor-default"}`}
+      >
+        <CalculatorIcon size={16} className="shrink-0 text-accent" />
+        <span className="shrink-0">Calculated</span>
+        <span className="min-w-0 truncate font-mono text-[12.5px] text-text-muted">
+          {results[0]?.formula}
+        </span>
+        <Status call={call} />
+        {results.length > 0 && (
+          <ChevronDownIcon
+            size={12}
+            strokeWidth={2.4}
+            className={`shrink-0 text-text-muted ${open ? "rotate-180" : ""}`}
+          />
+        )}
+      </button>
+      {open && (
+        <dl className="flex flex-col gap-1.5 px-3.5 pb-3 font-mono text-[12.5px]">
+          {results.map((r, i) => (
+            <div key={i} className="flex justify-between gap-4">
+              <dt className="min-w-0 break-all text-text-muted">{r.formula}</dt>
+              <dd className="shrink-0 max-w-[50%] break-words">{r.result ?? "no result"}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </div>
+  );
+}
+
 /** The model's task list as it sent it: counts in the header, the items inside. */
 function TodoCard({ call }: { call: ToolCall }) {
   const [open, setOpen] = useState(false);
@@ -710,6 +752,7 @@ function TodoCard({ call }: { call: ToolCall }) {
 
 function Card({ call }: { call: ToolCall }) {
   if (call.name === "todo_write") return <TodoCard call={call} />;
+  if (call.name === "calculate") return <CalculateCard call={call} />;
   if (call.name === "question") return <QuestionCard call={call} />;
   if (call.name === "task") return <TaskCard call={call} />;
   if (call.name === "web_search") return <WebSearchCard call={call} />;
@@ -741,6 +784,7 @@ function kindOf(call: ToolCall): string {
   if (call.name === "skill") return "skill";
   if (call.name === "draw") return "drawing";
   if (call.name === "todo_write") return "task list";
+  if (call.name === "calculate") return "calculation";
   if (call.name === "question") return "question";
   if (call.name === "task") return "helper";
   if (call.name in FILE_TOOLS) return FILE_TOOLS[call.name]!.kind;

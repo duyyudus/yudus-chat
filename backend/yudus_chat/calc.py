@@ -112,6 +112,31 @@ def calculate(
     return _Calculator(sheets, seconds, known or {}).run()
 
 
+def evaluate(
+    formulas: list[str],
+    sheets: dict[str, dict[Cell, Any]],
+    home: str | None,
+    seconds: float = 5,
+    known: dict[tuple[str, int, int], Any] | None = None,
+) -> list[Any]:
+    """Results of formulas that are in no cell, None where there is none. Cells without a sheet's
+    name are on `home`."""
+    asked = {(i, 1): Formula(f) for i, f in enumerate(formulas, 1)}
+    calculator = _Calculator({_ASKED: asked, **sheets}, seconds, known or {}, home)
+    found = calculator.run([_ASKED])
+    return [found.get((_ASKED, i, 1)) for i in range(1, len(formulas) + 1)]
+
+
+def has_references(formula: str) -> bool:
+    """Whether a formula uses cells."""
+    from openpyxl.formula import Tokenizer
+
+    return any(t.type == "OPERAND" and t.subtype == "RANGE" for t in Tokenizer(formula).items)
+
+
+_ASKED = "\0"  # the sheet evaluate() puts its formulas on; no sheet can have this name
+
+
 # --- reading a formula -------------------------------------------------------------------
 
 _REF = re.compile(r"\$?([A-Z]{1,3})\$?([1-9]\d{0,6})(?::\$?([A-Z]{1,3})\$?([1-9]\d{0,6}))?", re.I)
@@ -845,7 +870,9 @@ class _Calculator:
         sheets: dict[str, dict[Cell, Any]],
         seconds: float,
         known: dict[tuple[str, int, int], Any],
+        home: str | None = None,
     ) -> None:
+        self.home = home.lower() if home else None
         self.names = {n.lower(): n for n in sheets}
         self.cells = {n.lower(): cells for n, cells in sheets.items()}
         self.size = {
@@ -862,9 +889,11 @@ class _Calculator:
         self.kept = 0
         self.here = ("", 0, 0)
 
-    def run(self) -> dict[tuple[str, int, int], Any]:
+    def run(self, only: list[str] | None = None) -> dict[tuple[str, int, int], Any]:
+        """The formulas' results: all, or those of some sheets and what they need."""
         try:
-            for sheet, cells in self.cells.items():
+            for sheet in only or self.cells:
+                cells = self.cells[sheet]
                 for (r, c), v in cells.items():
                     if isinstance(v, Formula):
                         self.settle((sheet, r, c))
@@ -1002,7 +1031,8 @@ class _Calculator:
         if kind == "blank":
             return None
         if kind == "ref":
-            return Ref(node[1] or self.here[0], *node[2:])
+            sheet = node[1] or (self.home if self.here[0] == _ASKED else self.here[0])
+            return Ref(sheet or "", *node[2:])
         if kind == "op":
             sign = node[1]
             a, b = self.eval(node[2], array), self.eval(node[3], array)

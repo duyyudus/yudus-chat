@@ -57,8 +57,9 @@ _NEW_FUNCTIONS, _OLD_FUNCTIONS = set(_NEW.split()), set(_OLD.split())
 _SPILLING, _OUTSIDE = set(_SPILL.split()), set(_REACH.split())
 
 
-def _formula(text: str, sheets: set[str], where: str) -> str:
-    """The formula as it goes in the file, or FileToolError saying what is wrong with it."""
+def check_formula(text: str, sheets: set[str] | None, where: str) -> str:
+    """The formula as it goes in the file, or FileToolError saying what is wrong with it. `sheets`
+    has the names it may use, in lower case; None doesn't check them."""
     from openpyxl.formula import Tokenizer
     from openpyxl.utils import FORMULAE
 
@@ -69,6 +70,16 @@ def _formula(text: str, sheets: set[str], where: str) -> str:
         tokens = Tokenizer(text).items
     except Exception:
         raise bad("isn't a valid formula: check its brackets and quotes.") from None
+    waits = False  # an operator needs something after it: not 2**3, or "5+"
+    for t in tokens:
+        if t.type == "WHITE-SPACE":
+            continue
+        ends = t.type in ("OPERATOR-INFIX", "OPERATOR-POSTFIX", "SEP") or t.subtype == "CLOSE"
+        if waits and ends:
+            raise bad(f"isn't a valid formula: something is missing before {t.value}")
+        waits = t.type in ("OPERATOR-INFIX", "OPERATOR-PREFIX")
+    if waits:
+        raise bad("isn't a valid formula: it ends with an operator.")
     out = ["="]
     depth = arrays = 0
     for t in tokens:
@@ -96,7 +107,7 @@ def _formula(text: str, sheets: set[str], where: str) -> str:
             if "|" in value or (bang and "[" in sheet) or "\\" in value:
                 raise bad("refers to something outside the workbook; that isn't allowed.")
             name = sheet.strip("'").replace("''", "'").lower()
-            if bang and name not in sheets:
+            if bang and sheets is not None and name not in sheets:
                 raise bad(f"refers to a sheet {sheet} that isn't in this workbook.")
             if ";" in value:
                 raise bad("must have commas between arguments, not semicolons.")
@@ -193,7 +204,7 @@ def _value(v: Any, sheets: set[str], where: str) -> tuple[Any, str | None]:
     if len(v) > MAX_CELL_CHARS:
         raise FileToolError(f"{where}: a cell can hold at most {MAX_CELL_CHARS:,} characters.")
     if v.startswith("=") and len(v) > 1:
-        return _formula(v, sheets, where), None
+        return check_formula(v, sheets, where), None
     if _DATE.fullmatch(v):
         try:
             if len(v) == 10:

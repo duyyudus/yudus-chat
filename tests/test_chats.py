@@ -103,7 +103,9 @@ def ep(client: TestClient) -> dict:
 def new_chat(client: TestClient, ep: dict) -> Callable[..., dict]:
     def make(**kw: object) -> dict:
         # Tools off unless a test turns them on: these tests check the plain conversation.
-        kw.setdefault("tools", {"web_search": False, "fetch_page": False, "draw": False})
+        kw.setdefault(
+            "tools", {"web_search": False, "fetch_page": False, "draw": False, "calculate": False}
+        )
         r = client.post("/api/chats", json={"endpoint_id": ep["id"], "model_id": "m", **kw})
         assert r.status_code == 201
         return r.json()
