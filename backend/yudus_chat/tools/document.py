@@ -440,7 +440,7 @@ async def write_document(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     folder, path, content, options = _args(args, ctx)
     async with files.lock(path):
         planned = await asyncio.to_thread(plan, folder, path, content, options)
-        await asyncio.to_thread(files.store, planned, ctx.checkpoint)
+        await asyncio.to_thread(files.store, planned, ctx.checkpoint, folder)
     summary = "Created" if planned.meta["created"] else "Replaced"
     return ToolResult(planned.text, summary=summary, meta=planned.meta)
 
@@ -487,4 +487,5 @@ TOOL = Tool(
         "body": "content",
     },
     needs_approval=True,
+    always_ask=files.is_private_change,
 )

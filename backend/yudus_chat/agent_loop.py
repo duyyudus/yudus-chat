@@ -132,12 +132,13 @@ class Approvals:
     """Tool calls waiting for the user's Run / Skip, for one reply.
 
     `allowed` holds tools the chat runs without asking; "Always allow in this chat" adds to it
-    and also answers this reply's other waiting calls of the same tool.
+    and also answers this reply's other waiting calls of the same tool. Neither holds for calls
+    that always ask (changes to private files).
     """
 
     def __init__(self, allowed: list[str] | None = None) -> None:
         self.allowed: set[str] = set(allowed or [])
-        self._pending: dict[str, tuple[str, asyncio.Future[bool | str]]] = {}
+        self._pending: dict[str, tuple[str, asyncio.Future[bool | str], bool]] = {}
 
     def is_allowed(self, tool_name: str) -> bool:
         return tool_name in self.allowed
@@ -149,10 +150,14 @@ class Approvals:
         entry = self._pending.get(call_id)
         return entry[0] if entry else None
 
-    async def wait(self, call_id: str, tool_name: str) -> bool | str:
+    def always_asks(self, call_id: str) -> bool:
+        entry = self._pending.get(call_id)
+        return entry is not None and entry[2]
+
+    async def wait(self, call_id: str, tool_name: str, always_asks: bool = False) -> bool | str:
         """True to run the call, False to skip it; the answer, for a question."""
         fut: asyncio.Future[bool | str] = asyncio.get_running_loop().create_future()
-        self._pending[call_id] = (tool_name, fut)
+        self._pending[call_id] = (tool_name, fut, always_asks)
         try:
             return await fut
         finally:
@@ -166,13 +171,13 @@ class Approvals:
         entry = self._pending.get(call_id)
         if entry is None:
             return False
-        name, fut = entry
+        name, fut, always_asks = entry
         if not fut.done():
             fut.set_result(text if approve and text is not None else approve)
-        if approve and always:
+        if approve and always and not always_asks:
             self.allowed.add(name)
-            for other, (n, f) in list(self._pending.items()):
-                if n == name and not f.done():
+            for other, (n, f, asks) in list(self._pending.items()):
+                if n == name and not asks and not f.done():
                     f.set_result(True)
                     self._pending.pop(other, None)
         return True
@@ -325,7 +330,7 @@ async def run_loop(
     async def approve(
         call_id: str, tool: Tool, args: dict[str, Any], preview: dict[str, Any]
     ) -> bool:
-        if approvals.is_allowed(tool.name):
+        if approvals.is_allowed(tool.name) and not preview.get("always_asks"):
             return True
         return bool(await wait_for_user(call_id, tool, args, preview))
 
@@ -352,7 +357,7 @@ async def run_loop(
             "tool_status",
             {"call_id": call_id, "status": "needs_approval", "arguments": args, "meta": preview},
         )
-        answer = await approvals.wait(call_id, tool.name)
+        answer = await approvals.wait(call_id, tool.name, bool(preview.get("always_asks")))
         if answer is not False:
             await running(call_id)
         return answer

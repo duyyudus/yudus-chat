@@ -219,6 +219,18 @@ def instructions_shown(
     }
 
 
+def files_seen(history: list[Message]) -> dict[str, str]:
+    """Files as the model last read or wrote them earlier in the chat (tools/files.py)."""
+    out: dict[str, str] = {}
+    for m in history:
+        for r in m.tool_calls or []:
+            for c in r.get("calls") or []:
+                seen = (c.get("meta") or {}).get("seen")
+                if c.get("ok") and isinstance(seen, list) and len(seen) == 2:
+                    out[str(seen[0])] = str(seen[1])
+    return out
+
+
 def next_citation(history: list[Message]) -> int:
     """Search results are numbered across the conversation, so `[n]` means one source."""
     top = 0
@@ -678,6 +690,7 @@ async def run_reply(
         folder=folder,
         work_dir=work_dir,
         instructions_shown=instructions_shown(history, left_out=left_out),
+        files_seen=files_seen(history),
         checkpoint=Checkpoint(folder, reply.id, work_dir)
         if folder is not None and work_dir is not None
         else None,

@@ -1074,7 +1074,7 @@ async def edit_workbook(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     folder, path, changes, new = _args(args, ctx)
     async with files.lock(path):
         planned = await asyncio.to_thread(plan, folder, path, changes, new)
-        await asyncio.to_thread(files.store, planned, ctx.checkpoint)
+        await asyncio.to_thread(files.store, planned, ctx.checkpoint, folder)
     return ToolResult(planned.text, summary="Changed", meta=planned.meta)
 
 
@@ -1158,4 +1158,5 @@ TOOL = Tool(
     preview=preview_edit,
     aliases={**files._PATH_ALIASES, "edits": "changes", "cells": "changes", "updates": "changes"},
     needs_approval=True,
+    always_ask=files.is_private_change,
 )

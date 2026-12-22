@@ -207,10 +207,15 @@ function ApprovalBar({
 }) {
   const answer = useThisChat((s) => s.answerTool);
   if (call.status !== "needs_approval") return null;
+  // A private file: "always allow" doesn't hold for it.
+  const alwaysAsks = call.meta?.always_asks === true;
   const btn = "h-8 rounded-lg px-3 text-[13px]";
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-surface-2 px-3.5 py-2.5">
-      <span className="mr-auto text-[12.5px] text-text-muted">{question ?? `Run ${what}?`}</span>
+      <span className="mr-auto text-[12.5px] text-text-muted">
+        {question ?? `Run ${what}?`}
+        {alwaysAsks && " It may hold passwords or keys, so this always asks."}
+      </span>
       <button
         type="button"
         onClick={() => void answer(call.id, false)}
@@ -218,14 +223,16 @@ function ApprovalBar({
       >
         Skip
       </button>
-      <button
-        type="button"
-        onClick={() => void answer(call.id, true, true)}
-        data-tip="Run this tool without asking for the rest of this chat"
-        className={`${btn} border border-border text-text-soft hover:bg-surface-2`}
-      >
-        Always allow in this chat
-      </button>
+      {!alwaysAsks && (
+        <button
+          type="button"
+          onClick={() => void answer(call.id, true, true)}
+          data-tip="Run this tool without asking for the rest of this chat"
+          className={`${btn} border border-border text-text-soft hover:bg-surface-2`}
+        >
+          Always allow in this chat
+        </button>
+      )}
       <button
         type="button"
         onClick={() => void answer(call.id, true)}

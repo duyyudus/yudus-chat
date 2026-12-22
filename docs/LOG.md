@@ -4,6 +4,17 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-22: Private files ask, changed files are read again
+
+Changing `.env`, keys and other private files always asks. A file that the user, a command or an undo changed since the model last read it must be read again first.
+
+Tried with Muse-Glimmer in four chats that allowed all writing, with a config file changed between two replies. Each time the change was refused, Muse read the file again and kept what was new. Two of the four rewrote the whole file, which before would have wiped the user's change. All four changes to `.env` asked.
+
+**Surprises**
+- Taking a folder's hash on Windows gives "permission denied", which hid the message that says to use `list_files`.
+
+Not tested: macOS and Linux; a private file reached through a link, on Windows without the right to make links.
+
 ## 2026-12-22: Changing Word files in place
 
 `edit_file` now changes text, paragraphs, list items and table rows in Word files, and keeps the formatting. It is the tool models already know, not a new one.

@@ -442,7 +442,7 @@ async def write_workbook(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     folder, path, sheets = _args(args, ctx)
     async with files.lock(path):
         planned = await asyncio.to_thread(plan, folder, path, sheets)
-        await asyncio.to_thread(files.store, planned, ctx.checkpoint)
+        await asyncio.to_thread(files.store, planned, ctx.checkpoint, folder)
     summary = "Created" if planned.meta["created"] else "Replaced"
     return ToolResult(planned.text, summary=summary, meta=planned.meta)
 
@@ -505,4 +505,5 @@ TOOL = Tool(
     preview=preview_workbook,
     aliases={**files._PATH_ALIASES, "sheet": "sheets", "worksheets": "sheets", "data": "sheets"},
     needs_approval=True,
+    always_ask=files.is_private_change,
 )

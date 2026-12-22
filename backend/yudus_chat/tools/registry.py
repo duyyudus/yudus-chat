@@ -65,6 +65,9 @@ class ToolContext:
     # Instruction files in subfolders the model has been given in this chat (read_file adds
     # them to its result the first time, folder_context.nested).
     instructions_shown: set[str] = field(default_factory=set)
+    # Files as the model last read or wrote them in this chat: a hash by path (files.py). One
+    # that has changed since must be read again before it is changed.
+    files_seen: dict[str, str] = field(default_factory=dict)
     # Runs a helper agent: (prompt, report) → its result (helper.py). None: no helpers.
     run_task: Callable[[str, Report | None], Awaitable[ToolResult]] | None = None
 
@@ -97,6 +100,8 @@ class Tool:
     timeout: float | None = 30.0  # seconds; None: the tool has limits of its own
     # Ask the user before each run (unless the chat allows it). Settings can override this.
     needs_approval: bool = False
+    # Whether this call asks even if the settings or the chat let the tool run without asking.
+    always_ask: Callable[[dict[str, Any], ToolContext], bool] | None = None
     # The call is a question to the user: `preview` is what the card shows, and `run` gets the
     # answer as the argument `answer`.
     asks_user: bool = False
@@ -399,14 +404,24 @@ class CallRunner:
                 return done(unanswered, args, skipped=True)
             run = partial(tool.run, {**args, "answer": answer}, self.ctx)
             started = time.perf_counter()
+        must_ask = False
+        if tool.always_ask is not None:
+            # An argument it can't make sense of fails when the tool runs.
+            with contextlib.suppress(Exception):
+                must_ask = tool.always_ask(args, self.ctx)
         unasked = None
-        if tool.needs_approval and self.approve is not None and tool.unasked is not None:
+        if (
+            not must_ask
+            and tool.needs_approval
+            and self.approve is not None
+            and tool.unasked is not None
+        ):
             # If this can't be worked out, the user is asked.
             with contextlib.suppress(Exception):
                 unasked = await asyncio.wait_for(tool.unasked(args, self.ctx), 30)
         if unasked is not None:
             run = unasked
-        elif tool.needs_approval and self.approve is not None:
+        elif (must_ask or tool.needs_approval) and self.approve is not None:
             preview: dict[str, Any] = {}
             if tool.preview is not None:
                 # A change that can't be made fails now, rather than after the user allowed it.
@@ -417,6 +432,8 @@ class CallRunner:
                 except Exception as exc:
                     error = ToolResult(f"Error: {exc}", summary=str(exc)[:200], ok=False)
                     return done(error, args)
+            if must_ask:
+                preview["always_asks"] = True
             if not await self.approve(call_id, tool, args, preview):
                 skipped = ToolResult(SKIPPED_TEXT, summary="Skipped", ok=False)
                 return done(skipped, args, skipped=True)

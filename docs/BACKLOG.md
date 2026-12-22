@@ -19,8 +19,7 @@ Work in a folder is built (2026-12-21), the preview pane included: how it works 
 ### To decide before building
 
 - What happens to a branch's changes when the user switches to another version of a reply: nothing for now (the files are as they are; the other version's undo button still works). Offer undo on switching?
-- Files the model must not touch inside the folder beyond `.git` (written by nothing now): `.env`, keys. Refuse them, or ask every time even when the chat allows writing?
-- Should `edit_file` refuse a file the model hasn't read in this reply, or that changed since it read it?
+- Private files (`.env`, keys) are read without asking, and `run_python` and `run_command` can change them once the chat allows those tools. Ask for these too?
 
 ## To verify
 

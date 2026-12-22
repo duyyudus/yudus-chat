@@ -266,7 +266,8 @@ async def test_edit_replaces_one_exact_match(project: Path) -> None:
         old_text="print('hi')",
         new_text="print('bye')",
     )
-    assert r.ok and r.meta == {
+    assert r.ok and r.meta.pop("seen")
+    assert r.meta == {
         "path": "src/app/main.py",
         "replacements": 1,
         "line": 2,

@@ -15,11 +15,12 @@ import asyncio
 import base64
 import contextlib
 import difflib
+import hashlib
 import os
 import re
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
@@ -28,7 +29,7 @@ import pathspec
 
 from .. import documents
 from ..chat_files import IMAGE_TYPES
-from ..checkpoints import Checkpoint
+from ..checkpoints import Checkpoint, file_hash
 from . import document_edit, edit_match
 from .registry import LEFT_OUT_TEXT, Tool, ToolContext, ToolResult
 
@@ -84,6 +85,8 @@ class FileToolError(ValueError):
 class Folder:
     root: Path
     data_dir: Path | None
+    # Files as the model last saw them: the reply's `ToolContext.files_seen`.
+    seen: dict[str, str] = field(default_factory=dict, compare=False)
 
     @classmethod
     def of(cls, ctx: ToolContext) -> Folder:
@@ -96,7 +99,7 @@ class Folder:
                 "pick it again in the chat's settings."
             )
         data = Path(os.path.realpath(ctx.data_dir)) if ctx.data_dir else None
-        return cls(root, data)
+        return cls(root, data, ctx.files_seen)
 
     def resolve(self, raw: Any) -> Path:
         """A path the model gave (relative to the folder, or absolute) as a real path in it."""
@@ -428,11 +431,14 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     offset = int(args.get("offset") or 1)
     limit = max(1, min(int(args.get("limit") or READ_LINES), READ_LINES))
     pages = str(args.get("pages") or "").strip() or None
+    # Before reading: if it changes in between, the model is asked to read it again.
+    seen = await asyncio.to_thread(file_hash, path) if path.is_file() else None
     text, meta, images = await asyncio.to_thread(read_text, folder, path, offset, limit, pages)
     from ..folder_context import nested  # it uses this module
 
     before = set(ctx.instructions_shown)
     extra = await asyncio.to_thread(nested, folder, path, ctx.instructions_shown)
+    _saw(folder, path, seen, meta)
     if extra:
         text += extra
         meta["instructions"] = sorted(ctx.instructions_shown - before)
@@ -611,6 +617,49 @@ def _check_writable(folder: Folder, path: Path) -> None:
         raise FileToolError(f"{rel} is a folder, not a file.")
     if ".git" in path.relative_to(folder.root).parts:
         raise FileToolError("Files inside .git aren't changed by these tools.")
+    seen = folder.seen.get(_lock_key(path))
+    if seen is not None and path.exists() and seen != file_hash(path):
+        raise FileToolError(
+            f"{rel} has changed since you last read or wrote it: the user, a command or an undo "
+            "changed it. Nothing was written. Read it again with read_file, and make your change "
+            "to what it says now, keeping what is new in it."
+        )
+
+
+def _saw(folder: Folder, path: Path, seen: str | None, meta: dict[str, Any]) -> None:
+    """Remember a file as the model knows it now, also for later replies (the call's meta)."""
+    if seen is not None:
+        folder.seen[_lock_key(path)] = seen
+        meta["seen"] = [_lock_key(path), seen]
+
+
+# Files that usually hold passwords or keys: changing one always asks.
+_PRIVATE = re.compile(
+    r"\.env(\..+)?|.+\.env|\.envrc|\.(npmrc|pypirc|netrc|pgpass|git-credentials|htpasswd)|_netrc"
+    r"|id_(rsa|dsa|ecdsa|ed25519)(_sk)?|.+\.(pem|key|p12|pfx|ppk|jks|keystore|kdbx)"
+    r"|(credentials?|secrets?)(\.(json|ya?ml|toml|ini|txt|env))?",
+    re.I,
+)
+# Made to be shared: they show which settings there are.
+_SAMPLE = re.compile(r".+[.-](example|sample|template|dist|defaults?)", re.I)
+_PRIVATE_FOLDERS = {".ssh", ".aws", ".gnupg"}
+
+
+def is_private(path: Path) -> bool:
+    # Windows ignores dots and spaces at a name's end, and what follows a colon is a part of
+    # the same file.
+    name = path.name.split(":")[0].rstrip(". ")
+    if any(p.lower() in _PRIVATE_FOLDERS for p in path.parts[:-1]):
+        return True
+    return bool(_PRIVATE.fullmatch(name)) and not _SAMPLE.fullmatch(name)
+
+
+def is_private_change(args: dict[str, Any], ctx: ToolContext) -> bool:
+    """Whether a call changes such a file, also through a link with another name."""
+    folder = Folder.of(ctx)
+    real = folder.resolve(args.get("path"))
+    named = Path(str(args.get("path") or "").strip().strip("\"'").strip())
+    return is_private(real.relative_to(folder.root)) or is_private(Path(named.name))
 
 
 # A diff longer than this is cut, with a note of what's left out.
@@ -680,11 +729,11 @@ def write(
     folder: Folder, path: Path, content: str, keep: Checkpoint | None = None
 ) -> tuple[str, dict[str, Any]]:
     planned = plan_write(folder, path, content)
-    store(planned, keep)
+    store(planned, keep, folder)
     return planned.text, planned.meta
 
 
-def store(planned: Planned, keep: Checkpoint | None) -> None:
+def store(planned: Planned, keep: Checkpoint | None, folder: Folder) -> None:
     """Write a planned change, keeping the file as it was for undo."""
     path = planned.path
     if keep is not None:
@@ -693,6 +742,7 @@ def store(planned: Planned, keep: Checkpoint | None) -> None:
     path.write_bytes(planned.data)
     if keep is not None:
         keep.after(path, planned.data)
+    _saw(folder, path, hashlib.sha256(planned.data).hexdigest(), planned.meta)
 
 
 def _check_whole(*texts: str) -> None:
@@ -844,7 +894,7 @@ def edit(
     keep: Checkpoint | None = None,
 ) -> tuple[str, dict[str, Any]]:
     planned = plan_edit(folder, path, old, new, replace_all)
-    store(planned, keep)
+    store(planned, keep, folder)
     return planned.text, planned.meta
 
 
@@ -1031,6 +1081,7 @@ WRITE_FILE = _tool(
         "body": "content",
     },
     needs_approval=True,
+    always_ask=is_private_change,
 )
 
 EDIT_FILE = _tool(
@@ -1076,6 +1127,7 @@ EDIT_FILE = _tool(
         "all": "replace_all",
     },
     needs_approval=True,
+    always_ask=is_private_change,
 )
 
 TOOLS = [LIST_FILES, READ_FILE, SEARCH_FILES, WRITE_FILE, EDIT_FILE]

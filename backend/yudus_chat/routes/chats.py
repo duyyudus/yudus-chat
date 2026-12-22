@@ -672,9 +672,10 @@ async def tool_approval(request: Request, chat_id: str, body: ToolApproval) -> d
             raise HTTPException(422, "The answer is empty")
         gen.approvals.answer(body.call_id, body.approve, text=text)
         return {"ok": True, "tool": tool}
-    if body.approve and body.always and tool not in chat.allow_tools:
+    always = body.always and not gen.approvals.always_asks(body.call_id)
+    if body.approve and always and tool not in chat.allow_tools:
         await store.update(chat_id, allow_tools=[*chat.allow_tools, tool])
-    gen.approvals.answer(body.call_id, body.approve, body.always)
+    gen.approvals.answer(body.call_id, body.approve, always)
     return {"ok": True, "tool": tool}
 
 
