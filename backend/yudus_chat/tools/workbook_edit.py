@@ -39,6 +39,9 @@ from .workbook import (
 MAX_CHANGES = 500
 SECONDS = 5.0
 _REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+# Their results depend on where they or the cells they name are.
+_PLACES = re.compile(r"\b(?:ROW|COLUMN)S?\(", re.I)
+_LINES = re.compile(r"([A-Z]{1,3}|[1-9]\d{0,6})(?:\s*[:-]\s*([A-Z]{1,3}|[1-9]\d{0,6}))?", re.I)
 _CELL = re.compile(r"\$?([A-Z]{1,3})\$?([1-9]\d{0,6})", re.I)
 
 Place = tuple[str, int, int]  # sheet, row, column
@@ -53,9 +56,11 @@ def _where(name: str, r: int, c: int) -> str:
 def _parse(raw: bytes) -> Any:
     from lxml import etree
 
-    return etree.fromstring(
-        raw, etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
-    )
+    parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
+    try:
+        return etree.fromstring(raw, parser)
+    except etree.XMLSyntaxError:  # Excel's old drawing format for notes has HTML line breaks
+        return etree.fromstring(raw.replace(b"<br>", b"<br/>"), parser)
 
 
 def _xml(root: Any) -> bytes:
@@ -154,6 +159,7 @@ class _Sheet:
                 self.cells[n, k] = cell
         self.last = max(self.rows, default=0)
         self.tables = tables
+        self.new_headers: dict[tuple[int, int], Any] = {}  # of columns put in tables
         self.index()
 
     def index(self) -> None:
@@ -184,7 +190,7 @@ class _Sheet:
                     f"{where} is part of merged cells: change {_where(self.name, r1, c1)} instead."
                 )
         for c1, r1, c2, _, name in self.headers:
-            if r == r1 and c1 <= c <= c2:
+            if r == r1 and c1 <= c <= c2 and (r, c) not in self.new_headers:
                 raise FileToolError(
                     f"{where} is a column name of the table {name}, which this tool can't change."
                 )
@@ -192,35 +198,131 @@ class _Sheet:
             if r1 <= r <= r2 and c1 <= c <= c2:
                 raise FileToolError(f"{where} is part of a formula that fills several cells.")
 
-    def insert(self, shift: moving.Shift) -> None:
-        """Move the rows from `shift.at` on down. The new rows look like the one above."""
+    def check_shift(self, shift: moving.Shift) -> None:
+        """Refuse what would take a merged cell's text, or part of a table or a formula."""
+        lines = "columns" if shift.columns else "rows"
+        k = 0 if shift.columns else 1
+        for box in self.blocks:
+            a, b = box[k], box[k + 2]
+            if shift.count > 0:
+                split = a < shift.at <= b
+            else:
+                split = a < shift.end and shift.span(a, b) not in (None, (a, b))
+            if split:
+                raise FileToolError(
+                    f"{self.name} has a formula that fills several cells across these {lines}."
+                )
+        if shift.count > 0:
+            return
+        for box in self.merged:
+            a, b = box[k], box[k + 2]
+            top = self.cells.get((box[1], box[0]))
+            if shift.gone(a) and not shift.gone(b) and top is not None and len(top):
+                raise FileToolError(
+                    f"{_where(self.name, box[1], box[0])} is the first of merged cells that go on "
+                    f"after these {lines}, and has their text. This tool can't delete it."
+                )
+        for t in self.tables:
+            from openpyxl.utils.cell import range_boundaries
+
+            name = t.get("displayName") or t.get("name")
+            box = range_boundaries(t.get("ref"))
+            a, b = box[k], box[k + 2]
+            if shift.columns:
+                if shift.gone(a) and shift.gone(b):
+                    raise FileToolError(f"That is all of the table {name}: it can't be deleted.")
+                continue
+            head = int(t.get("headerRowCount") or 1)
+            foot = int(t.get("totalsRowCount") or 0)
+            if any(shift.gone(r) for r in (*range(a, a + head), *range(b - foot + 1, b + 1))):
+                raise FileToolError(
+                    f"These rows have the column names or the totals of the table {name}, which "
+                    "can't be deleted."
+                )
+            if shift.gone(a + head) and shift.gone(b - foot):
+                raise FileToolError(f"The table {name} must keep at least one row of data.")
+
+    def shift(self, shift: moving.Shift, styles: _Styles) -> None:
+        """Move or delete the cells. New ones look like those before them."""
+        from openpyxl.styles.numbers import is_date_format
         from openpyxl.utils import get_column_letter
 
         at, count = shift.at, shift.count
-        for _, r1, _, r2, _ in self.blocks:
-            if r1 < at <= r2:
-                raise FileToolError(
-                    f"Row {at} of {self.name} is inside a formula that fills several cells."
-                )
-        for r in sorted((r for r in self.rows if r >= at), reverse=True):
-            row = self.rows.pop(r)
-            row.set("r", str(r + count))
-            self.rows[r + count] = row
-        moved = {}
+        if not shift.columns:
+            rows = {}
+            for r, row in self.rows.items():
+                if shift.gone(r):
+                    self.data.remove(row)
+                else:
+                    rows[shift.line(r)] = row
+                    row.set("r", str(shift.line(r)))
+            self.rows = rows
+            self.last = max(self.rows, default=0)
+        cells = {}
         for (r, c), cell in self.cells.items():
-            if r >= at:
-                r += count
-                cell.set("r", f"{get_column_letter(c)}{r}")
-            moved[r, c] = cell
-        self.cells = moved
-        self.last = max(self.rows, default=0)
-        model = at - 1 if at > 2 else at + count
-        looks = {c: v.get("s") for (r, c), v in self.cells.items() if r == model and v.get("s")}
-        for r in range(at, at + count):
-            for c, look in looks.items():
-                self.cell(r, c).set("s", look)
+            to = shift.cell(r, c)
+            if to is None:
+                if shift.columns:
+                    cell.getparent().remove(cell)
+                continue
+            cell.set("r", f"{get_column_letter(to[1])}{to[0]}")
+            cells[to] = cell
+        self.cells = cells
+        if shift.columns:
+            for row in self.rows.values():
+                row.attrib.pop("spans", None)
+        self.new_headers = {
+            to: v for at_, v in self.new_headers.items() if (to := shift.cell(*at_)) is not None
+        }
+        if count > 0:
+            # As the line before, but not as a header or the first column, which often differ.
+            model = at - 1 if at > 2 else at + count
+            looks = []
+            for (r, c), cell in self.cells.items():
+                if (c if shift.columns else r) == model and cell.get("s"):
+                    look = int(cell.get("s"))
+                    if shift.columns and (
+                        is_date_format(code := styles.code(look)) or "%" in code
+                    ):  # what is in the column before says little about a new one
+                        look = styles.like(look, "General")
+                    looks.append((r if shift.columns else c, str(look)))
+            for n in range(at, at + count):
+                for k, look in looks:
+                    self.cell(*((k, n) if shift.columns else (n, k))).set("s", look)
         # What says where merged cells and tables are has changed.
         self.index()
+
+    def shift_table_columns(self, table: Any, shift: moving.Shift) -> dict[tuple[int, int], Any]:
+        """Add or take out columns of a table, before its range moves. Gives the new ones by
+        where their names will be."""
+        from openpyxl.utils.cell import range_boundaries
+
+        added = {}
+        first, top, last, _ = range_boundaries(table.get("ref"))
+        columns = _child(table, "tableColumns")
+        kept = list(columns)
+        for column in kept:
+            f = _child(column, "calculatedColumnFormula")
+            if f is not None and f.text:
+                f.text = shift.formula(f.text, self.name)
+        if shift.count < 0:
+            for i, column in enumerate(kept):
+                if shift.gone(first + i):
+                    columns.remove(column)
+        elif first < shift.at <= last:
+            ids = max(int(c.get("id") or 0) for c in kept)
+            names = {(c.get("name") or "").lower() for c in kept}
+            n = 0
+            for i in range(shift.count):
+                n += 1
+                while f"column{n}" in names:
+                    n += 1
+                new = _make(columns, "tableColumn", id=str(ids + i + 1), name=f"Column{n}")
+                columns.insert(shift.at - first + i, new)
+                if table.get("headerRowCount") != "0":
+                    added[top, shift.at + i] = new
+        columns.set("count", str(len(columns)))
+        return added
 
     def last_used(self) -> int:
         """The last row that has something in it, not only a look."""
@@ -271,6 +373,22 @@ class _Sheet:
                 g.text = own
 
 
+def _moved(shift: moving.Shift, p: Place) -> tuple[int, int] | None:
+    return shift.cell(p[1], p[2]) if p[0] == shift.sheet else (p[1], p[2])
+
+
+def _name_column(sheet: _Sheet, r: int, c: int, value: Any) -> None:
+    """A table's column is named as its header cell says."""
+    column = sheet.new_headers[r, c]
+    where = _where(sheet.name, r, c)
+    if not isinstance(value, str) or not value.strip() or value.startswith("="):
+        raise FileToolError(f"{where} names a column of a table: give it a text.")
+    others = {(x.get("name") or "").lower() for x in column.getparent() if x is not column}
+    if value.lower() in others:
+        raise FileToolError(f"{where}: the table has a column {value!r} already.")
+    column.set("name", value.replace("\n", "_x000a_"))
+
+
 def _kind(v: Any) -> str:
     return "text" if isinstance(v, str) and not isinstance(v, calc.Formula) else "number"
 
@@ -292,7 +410,10 @@ class _Book:
         self.open: dict[str, _Sheet] = {}
         self.others: dict[str, Any] = {}  # changed parts that aren't sheets
         self.fresh: set[Place] = set()  # cells that were empty before
-        self.moved: list[moving.Shift] = []
+        self.touched: set[Place] = set()  # formulas whose ranges have other cells in them now
+        self.did: list[str] = []  # what to say about lines put in and deleted
+        self.notes: list[str] = []
+        self.texts: list[str] | None = None
         self.added: list[str] = []
         style = next((p for k, p in rels.values() if k == "styles"), None)
         if style is None:
@@ -312,26 +433,53 @@ class _Book:
             self.others[part] = _parse(self.z.read(part))
         return self.others[part]
 
-    def insert(self, sheet: _Sheet, at: int, count: int) -> None:
-        """Insert empty rows, and move everything in the workbook that refers to those below."""
-        shift = moving.Shift(sheet.name, at, count)
+    def shift(self, sheet: _Sheet, shift: moving.Shift) -> None:
+        """Insert or delete rows or columns, and move all that refers to those behind."""
         links = [] if sheet.name in self.added else list(self.pkg.rels(sheet.part).values())
+        lines = "columns" if shift.columns else "rows"
+        do = "inserted" if shift.count > 0 else "deleted"
         if any(kind == "pivotTable" for kind, _ in links):
-            raise FileToolError(f"{sheet.name} has a pivot table: rows can't be inserted there.")
+            raise FileToolError(f"{sheet.name} has a pivot table: {lines} can't be {do} there.")
+        sheet.check_shift(shift)
+        names = self._lost_table_columns(sheet, shift)
+        touched, broken = set(), []
         for name in list(self.parts):
             one = self.sheet(name)
-            for (r, _), cell in list(one.cells.items()):
+            here = name == sheet.name
+            for (r, c), cell in list(one.cells.items()):
                 one.unshare(cell)
                 f = _child(cell, "f")
                 if f is None:
                     continue
+                to = shift.cell(r, c) if here else (r, c)
+                if to is None:
+                    continue
                 if f.text:
-                    f.text = shift.formula(f.text, name, r)
-                if f.get("ref") and name == sheet.name:
-                    f.set("ref", shift.place(f.get("ref"), False))
+                    old = f.text
+                    shift.resized = False
+                    f.text = shift.formula(old, name, c if shift.columns else r)
+                    if f.text.count(moving.GONE) > old.count(moving.GONE) or any(
+                        n in old.lower() for n in names
+                    ):
+                        broken.append(f"{_where(name, r, c)} (={old[:80]})")
+                    if shift.resized or _PLACES.search(old):
+                        touched.add((name, *to))
+                if here:
+                    for key in ("ref", "r1", "r2"):
+                        if f.get(key):
+                            f.set(key, shift.place(f.get(key), False))
             moving.shift_sheet_rest(one.root, shift, name)
+        if broken:
+            raise FileToolError(
+                f"Nothing was changed: formulas use what would be deleted from {sheet.name}, and "
+                f"would break: {few(broken)}. Give them another formula first, or empty them if "
+                "the user wants that; it can be in the same call, before the delete."
+            )
+        headers: dict[tuple[int, int], Any] = {}
         for kind, part in links:
             if kind == "table":
+                if shift.columns:
+                    headers |= sheet.shift_table_columns(self.other(part), shift)
                 moving.shift_table(self.other(part), shift)
             elif kind == "drawing":
                 moving.shift_drawing(self.other(part), shift)
@@ -339,19 +487,84 @@ class _Book:
                 moving.shift_comments(self.other(part), shift)
             elif kind == "vmlDrawing":
                 moving.shift_comment_boxes(self.other(part), shift)
-        for part in self.pkg.names:
-            change = None
-            if re.search(r"/charts/chart[^/]*\.xml$", part):
-                change = moving.shift_chart
-            elif re.search(r"/pivotCache/pivotCacheDefinition[^/]*\.xml$", part):
-                change = moving.shift_pivot_source
-            if change:
-                change(self.other(part), shift)
+        for part in sorted(self.pkg.names):
+            chart = re.search(r"/charts/chart[^/]*\.xml$", part)
+            pivot = re.search(r"/pivotCache/pivotCacheDefinition[^/]*\.xml$", part)
+            if chart and moving.shift_chart(self.other(part), shift):
+                self.notes.append("a chart showed the deleted cells, and has lost that part")
+            if pivot and moving.shift_pivot_source(self.other(part), shift):
+                self.notes.append("a pivot table has lost its source")
+        self._shift_names(shift)
+        moved = {p: (p[0], *to) for p in self.touched | self.fresh if (to := _moved(shift, p))}
+        self.touched = {moved[p] for p in self.touched if p in moved} | touched
+        self.fresh = {moved[p] for p in self.fresh if p in moved}
+        sheet.shift(shift, self.styles)
+        sheet.new_headers |= headers
+        for at, column in sheet.new_headers.items():
+            if (cell := sheet.cell(*at)) is not None and not len(cell):
+                self._text(cell, column.get("name"))
+
+    def _lost_table_columns(self, sheet: _Sheet, shift: moving.Shift) -> list[str]:
+        """Names of the table columns to be deleted, as formulas have them."""
+        from openpyxl.utils.cell import range_boundaries
+
+        out = []
+        for t in sheet.tables if shift.columns and shift.count < 0 else []:
+            first = range_boundaries(t.get("ref"))[0]
+            for i, column in enumerate(_child(t, "tableColumns")):
+                if shift.gone(first + i):
+                    name = (column.get("name") or "").lower()
+                    out += [f"[{name}]", f"@{name}]"]
+        return out
+
+    def _shift_names(self, shift: moving.Shift) -> None:
         names = _child(self.book, "definedNames")
-        for n in names if names is not None else []:
-            if n.text:
-                n.text = shift.formula(n.text, None)
-        sheet.insert(shift)
+        for n in list(names) if names is not None else []:
+            if not n.text:
+                continue
+            new = shift.formula(n.text, None)
+            if moving.GONE in new and moving.GONE not in n.text:
+                if n.get("name").startswith("_xlnm."):  # what to print, or a filter
+                    names.remove(n)
+                    continue
+                self.notes.append(f"the name {n.get('name')} stood for deleted cells")
+            n.text = new
+        if names is not None and not len(names):
+            self.book.remove(names)
+
+    def shown(self, sheet: _Sheet, r: int, c: int) -> str:
+        """What a cell shows, for saying what was deleted."""
+        cell = sheet.cells.get((r, c))
+        if cell is None:
+            return ""
+        v = _child(cell, "v")
+        kind, text = cell.get("t"), "" if v is None else v.text or ""
+        if kind == "inlineStr":
+            return "".join(t.text or "" for t in cell.iter("{*}t"))
+        if kind == "s":
+            if self.texts is None:
+                part = next(p for k, p in self.pkg.rels(self.main).values() if k == "sharedStrings")
+                self.texts = [
+                    "".join(t.text or "" for t in si.iter("{*}t"))
+                    for si in _parse(self.z.read(part)).iterfind("{*}si")
+                ]
+            return self.texts[int(text)]
+        if not text or kind in ("str", "e"):
+            f = _child(cell, "f")
+            return text or (f"={f.text}" if f is not None and f.text else "")
+        if kind == "b":
+            return "TRUE" if text == "1" else "FALSE"
+        code = self.styles.code(int(cell.get("s") or 0))
+        return documents.show_result(float(text), code) or text
+
+    def _text(self, cell: Any, text: str) -> None:
+        cell.set("t", "inlineStr")
+        box = _make(cell, "is")
+        t = _make(box, "t")
+        t.text = text
+        t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+        box.append(t)
+        cell.append(box)
 
     def add(self, name: str) -> None:
         name = name.strip()
@@ -386,6 +599,8 @@ class _Book:
             if value is None
             else cell_value(value, self.all_names, _where(sheet.name, r, c))
         )
+        if (r, c) in sheet.new_headers:
+            _name_column(sheet, r, c, value)
         new = (r, c) not in sheet.cells
         if value is None and new:
             return None
@@ -420,13 +635,7 @@ class _Book:
         if isinstance(value, bool):
             cell.set("t", "b")
         if isinstance(value, str):
-            cell.set("t", "inlineStr")
-            box = _make(cell, "is")
-            t = _make(box, "t")
-            t.text = value
-            t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
-            box.append(t)
-            cell.append(box)
+            self._text(cell, value)
             return value
         v = _make(cell, "v")
         if isinstance(value, dt.date):
@@ -543,11 +752,67 @@ def _changes(raw: Any) -> list[dict[str, Any]]:
     return raw
 
 
-def _apply(book: _Book, changes: list[dict[str, Any]]) -> dict[Place, Any]:
-    """Make the changes; gives back every changed cell with its new value."""
+def _lines(text: str, i: int) -> list[tuple[bool, int, int]]:
+    """What to delete, like "7", "7:9", "D" or "3, 7:9": (columns?, first, last), last first."""
     from openpyxl.utils import column_index_from_string
 
+    found: dict[bool, set[int]] = {False: set(), True: set()}
+    for one in re.split(r"[,;]", text.replace("$", "")):
+        m = _LINES.fullmatch(one.strip().removesuffix(".0"))
+        a, b = (m[1], m[2] or m[1]) if m else ("", "")
+        if not m or a.isdigit() != b.isdigit():
+            raise FileToolError(
+                f'Change {i}: delete takes row numbers or column letters, like "7", "7:9" or "D".'
+            )
+        ends = sorted(
+            int(x) if x.isdigit() else column_index_from_string(x.upper()) for x in (a, b)
+        )
+        if ends[1] - ends[0] >= 100_000:
+            raise FileToolError(f"Change {i}: that is too much to delete at once.")
+        found[not a.isdigit()] |= set(range(ends[0], ends[1] + 1))
+    out = []
+    for columns, lines in found.items():
+        for n in sorted(lines, reverse=True):
+            if out and out[-1][0] == columns and out[-1][1] == n + 1:
+                out[-1] = (columns, n, out[-1][2])
+            else:
+                out.append((columns, n, n))
+    return out
+
+
+def _delete(book: _Book, sheet: _Sheet, text: str, i: int) -> list[moving.Shift]:
+    from openpyxl.utils import get_column_letter
+
+    shifts, said = [], []
+    for columns, a, b in _lines(text, i):
+        k = 1 if columns else 0
+        if a > max((at[k] for at in sheet.cells), default=0):
+            raise FileToolError(f"Change {i}: there is nothing in {text} of {sheet.name}.")
+        what = []
+        for n in range(a, min(b, a + 3) + 1):
+            line = sorted(at for at in sheet.cells if at[k] == n)
+            texts = [t for at in line[:20] if (t := book.shown(sheet, *at))]
+            what.append(" | ".join(texts[: 4 if columns else 20])[:160] or "empty")
+        more = f"; and {b - a - 3} more" if b - a > 3 else ""
+        name = [get_column_letter(n) if columns else str(n) for n in (a, b)]
+        kind = ("column" if columns else "row") + "s" * (a != b)
+        said.append(
+            f"{sheet.name}: deleted {kind} {name[0] if a == b else ':'.join(name)} "
+            f"({'; '.join(what)}{more})."
+        )
+        shift = moving.Shift(sheet.name, a, a - b - 1, columns)
+        book.shift(sheet, shift)
+        shifts.append(shift)
+    book.did += said[::-1]
+    return shifts
+
+
+def _apply(book: _Book, changes: list[dict[str, Any]]) -> dict[Place, Any]:
+    """Make the changes; gives back every changed cell with its new value."""
+    from openpyxl.utils import column_index_from_string, get_column_letter
+
     done: dict[Place, Any] = {}
+    cut_from: set[str] = set()
     for i, change in enumerate(changes, 1):
         wanted = str(change.get("sheet") or "").strip()
         if wanted:
@@ -562,16 +827,32 @@ def _apply(book: _Book, changes: list[dict[str, Any]]) -> dict[Place, Any]:
                 "a sheet, name it in new_sheets too."
             )
         sheet = book.sheet(name)
+        if name in cut_from:
+            raise FileToolError(
+                f"Change {i}: nothing in {name} can be changed after a delete in the same call, as "
+                'its rows or columns have moved. Put the delete last, all in one, like "3, 7:9".'
+            )
         rows = change.get("rows")
+        if change.get("delete") not in (None, ""):
+            if any(change.get(k) is not None for k in ("value", "rows", "insert_before", "cell")):
+                raise FileToolError(f"Change {i}: delete goes in a change of its own.")
+            for shift in _delete(book, sheet, str(change["delete"]), i):
+                done = {(p[0], *to): v for p, v in done.items() if (to := _moved(shift, p))}
+            cut_from.add(name)
+            continue
+        before = change.get("insert_before")
+        into = re.fullmatch(
+            r"\s*(?:([A-Z]{1,3})|[A-Z]{0,3}([1-9]\d{0,6})(?:\.0)?)\s*", str(before), re.I
+        )
+        columns = before is not None and into is not None and into[1] is not None
         if isinstance(rows, list) and rows and not any(isinstance(r, list) for r in rows):
-            rows = [rows]
+            rows = [[v] for v in rows] if columns else [rows]
         if ("value" in change) == (rows is not None):
             raise FileToolError(f"Change {i}: give either value (one cell) or rows.")
         if rows is not None and (
             not isinstance(rows, list) or any(not isinstance(r, list) for r in rows)
         ):
             raise FileToolError(f"Change {i}: rows must be a list of rows, each a list of cells.")
-        before = change.get("insert_before")
         at = str(change.get("cell") or "").strip().split(":")[0]
         if at:
             m = _CELL.fullmatch(at)
@@ -589,27 +870,33 @@ def _apply(book: _Book, changes: list[dict[str, Any]]) -> dict[Place, Any]:
             raise FileToolError(f'Change {i}: format must be a number format, like "0.0%".')
         block = [[change["value"]]] if rows is None else rows
         if before is not None:
-            m = re.fullmatch(r"\s*[A-Z]{0,3}([1-9]\d{0,6})(\.0)?\s*", str(before), re.I)
-            if not m or rows is None or not rows:
+            if not into or not rows or not any(rows):
                 raise FileToolError(
-                    f"Change {i}: insert_before is a row's number, with the new rows in rows."
+                    f"Change {i}: insert_before is a row's number or a column's letter, with the "
+                    "new cells in rows."
                 )
-            if r0 and r0 != int(m[1]):
+            line = column_index_from_string(into[1].upper()) if columns else int(into[2])
+            if r0 and (c0 if columns else r0) != line:
                 raise FileToolError(
-                    f"Change {i}: cell must be in row {m[1]}, where the new rows go; or leave it "
-                    "out to start in column A."
+                    f"Change {i}: cell must be in {'column' if columns else 'row'} "
+                    f"{into[1] or into[2]}, where the new cells go; or leave it out to start in "
+                    f"{'row 1' if columns else 'column A'}."
                 )
-            r0 = int(m[1])
-            if sheet.last_used() + len(rows) > 1_048_576:
+            count = max(map(len, rows)) if columns else len(rows)
+            r0, c0 = (r0 or 1, line) if columns else (line, c0)
+            used = max((at[1 if columns else 0] for at in sheet.cells), default=0)
+            if max(used, line) + count > (16_384 if columns else 1_048_576):
                 raise FileToolError(f"Change {i}: that is past the end of the sheet.")
-            book.insert(sheet, r0, len(rows))
-
-            def moved(p: Place, name: str = name, r0: int = r0, n: int = len(rows)) -> Place:
-                return (p[0], p[1] + n, p[2]) if p[0] == name and p[1] >= r0 else p
-
-            done = {moved(p): v for p, v in done.items()}
-            book.fresh = {moved(p) for p in book.fresh}
-            book.moved.append(moving.Shift(name, r0, len(rows)))
+            shift = moving.Shift(name, line, count, columns)
+            book.shift(sheet, shift)
+            done = {(p[0], *to): v for p, v in done.items() if (to := _moved(shift, p))}
+            if columns:
+                old, now = into[1].upper(), get_column_letter(line + count)
+                what = f"{files._count(count, 'column')} inserted, old column"
+            else:
+                old, now = str(line), str(line + count)
+                what = f"{files._count(count, 'row')} inserted, old row"
+            book.did.append(f"{name}: {what} {old} is now {now}.")
         if r0 + len(block) > 1_048_576 or c0 + max(map(len, block), default=0) > 16_384:
             raise FileToolError(f"Change {i}: that is past the end of the sheet.")
         for r, row in enumerate(block, r0):
@@ -635,10 +922,7 @@ def _recalculate(book: _Book, done: dict[Place, Any]) -> tuple[list[str], list[s
     totals that seem to miss a new number."""
     raw = book.save()
     cells, known = documents.workbook_cells(raw, SECONDS)
-    changed = set(done)
-    for s in book.moved:  # ranges that grew have new cells in them, empty ones too
-        changed |= {(s.sheet, r, c) for r in range(s.at, s.at + s.count) for c in range(1, 100)}
-    affected = calc.depending(cells, changed, SECONDS)
+    affected = calc.depending(cells, set(done) | book.touched, SECONDS)
     if affected is None:  # it took too long to find out
         affected = {(n, r, c) for n, s in cells.items() for r, c in _formulas(s)}
     touched = set(affected)
@@ -715,16 +999,16 @@ def edit(raw: bytes, changes: list[dict[str, Any]], new_sheets: list[str]) -> tu
     for name in new_sheets:
         book.add(name)
     done = _apply(book, changes)
-    if not done and not new_sheets:
+    if not done and not new_sheets and not book.did:
         raise FileToolError("Nothing to change: give changes.")
     said, lost, missed = _recalculate(book, done)
     places = [_where(*at) for at in done]
     text = f"{files._count(len(places), 'cell')}: {few(places)}." if places else ""
     if new_sheets:
         text = f"new sheet{'s' * (len(new_sheets) > 1)} {', '.join(new_sheets)}; " + text
-    for s in book.moved:
-        text += f" {s.sheet}: {files._count(s.count, 'row')} inserted, old row {s.at} is now "
-        text += f"{s.at + s.count}."
+    text = " ".join([text, *book.did]).strip()
+    if book.notes:
+        text += f"\nTell the user: {'; '.join(dict.fromkeys(book.notes))}."
     if said:
         text += f"\nFormula results now: {'; '.join(said[:MAX_RESULTS])}"
         if len(said) > MAX_RESULTS:
@@ -754,7 +1038,14 @@ def plan(folder: Folder, path: Path, changes: list[dict[str, Any]], new: list[st
         before, after = text_of(path), documents.extract(path.name, data)
     except documents.DocumentError as exc:
         raise FileToolError(f"{exc}.") from None
-    except (KeyError, IndexError, TypeError, ValueError, zipfile.BadZipFile) as exc:
+    except (
+        LookupError,
+        TypeError,
+        ValueError,
+        SyntaxError,
+        StopIteration,
+        zipfile.BadZipFile,
+    ) as exc:
         if isinstance(exc, FileToolError):
             raise
         raise FileToolError(f"{rel} is built in a way this tool can't change.") from exc
@@ -799,14 +1090,14 @@ TOOL = Tool(
     cache=False,
     own_limits=True,
     description=(
-        "Change cells of an Excel file in the chat's folder, add rows below the last one, or add "
-        "sheets. Everything else stays as it is: formatting, charts, other sheets, macros. Read "
-        "the file first to see which cells to change. Values are given as for write_workbook "
-        "(numbers, text, dates as 2026-06-30, 12.5%, formulas starting with =). The answer "
-        "gives the new results of the formulas that depend on the changes. To add a line above a "
-        "total, use insert_before: formulas, totals and charts in all sheets then take the new "
-        "rows in by themselves. It can't delete rows, insert columns, or "
-        "change charts and formatting."
+        "Change cells of an Excel file in the chat's folder, add, insert or delete rows and "
+        "columns, or add sheets. Everything else stays as it is: formatting, charts, other sheets, "
+        "macros. Read the file first to see which cells to change. Values are given as for "
+        "write_workbook (numbers, text, dates as 2026-06-30, 12.5%, formulas starting with =). "
+        "The answer gives the new results of the formulas that depend on the changes. To add a "
+        "line above a total, use insert_before: formulas, totals and charts in all sheets then "
+        "take the new rows in by themselves, and they follow a delete too. It can't change charts "
+        "and formatting."
     ),
     parameters={
         "type": "object",
@@ -819,11 +1110,26 @@ TOOL = Tool(
                 "items": {
                     "type": "object",
                     "properties": {
+                        # llama.cpp has the model write them in this order: where, then what.
                         "sheet": {"type": "string", "description": "The sheet's name"},
                         "cell": {
                             "type": "string",
                             "description": "The cell to change, or the top left one of rows. "
                             "Without it, rows are added below the last used row",
+                        },
+                        "insert_before": {
+                            "type": "string",
+                            "description": 'With rows: a row number ("7") or column letter ("D"). '
+                            "The new cells are inserted there, and what was there moves down or "
+                            "right. Later changes count rows and columns as they are then. A new "
+                            'column D in a sheet with 2 rows of data: {"insert_before": "D", '
+                            '"rows": [["VAT"], ["=C2*0.2"], ["=C3*0.2"]]}',
+                        },
+                        "delete": {
+                            "type": "string",
+                            "description": "Instead of the others: whole rows or columns to "
+                            'delete, like "7", "7:9", "D" or "3, 7:9". Must be the last change '
+                            "to its sheet in a call. To only empty cells, use value",
                         },
                         "value": {"description": "The new value; null empties the cell"},
                         "rows": {
@@ -831,12 +1137,6 @@ TOOL = Tool(
                             "description": "Instead of value: rows of cells. null leaves a cell "
                             'as it is, "" empties it',
                             "items": {"type": "array", "items": {}},
-                        },
-                        "insert_before": {
-                            "type": "integer",
-                            "description": "With rows: a row number. New rows are inserted "
-                            "there, and what was in that row and below moves down. Later "
-                            "changes count rows as they are then",
                         },
                         "format": {
                             "type": "string",

@@ -4,6 +4,18 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-22: Rows and columns in and out of workbooks
+
+`edit_workbook` can now delete rows and insert and delete columns too.
+
+LibreOffice did the same 60 random inserts and deletes on its own: all 1,411 formulas were the same afterwards, and so were the 518 results compared (deletes only). Tried with Muse-Glimmer: removing one person's expenses, removing small amounts and adding a line, a VAT column between two others, one column out and another in. Asked to delete a column that a summary is calculated from, it was refused, and asked the user what to do with the summary.
+
+**Surprises**
+- llama.cpp has the model write a tool's fields in the order of the schema. `insert_before` came after `rows`, so when Muse wrote it first it could give no rows any more: it tried the same call six times and then rewrote the sheet cell by cell, losing a header, or the server went silent. The hang in the entry below was most likely this too. With the fields in the right order, eight of eight replayed requests were right.
+- A new VAT column beside Net got into the summary's sum of Net, because ranges grew sideways too. Muse saw it and repaired the formulas; ranges now grow only in the direction they run.
+
+Not tested: Excel itself, files saved by it, tables and filters in a real workbook.
+
 ## 2026-12-22: Changing workbooks, and making Word files
 
 `edit_workbook` changes cells, inserts rows and adds sheets, and leaves the rest of the file as it is. `write_document` makes a Word file from Markdown. New dependencies: `python-docx` (until now only for the tests) and `markdown-it-py`.
