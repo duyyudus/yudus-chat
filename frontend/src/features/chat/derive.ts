@@ -89,6 +89,20 @@ export function madeBy(calls: ToolCall[], own = false): MadeFile[] {
   return [...new Map(all.map((f) => [f.path, f])).values()];
 }
 
+/**
+ * The web page a reply made or changed, to open once it is done: an `index.html` if there is one,
+ * else the last. Not those it only copied or downloaded.
+ */
+export function pageMade(m: Msg): string | null {
+  const calls = m.rounds
+    .flatMap((r) => r.calls)
+    .filter((c) => c.name !== "copy_file" && c.name !== "browser_save");
+  const pages = madeBy(calls, true)
+    .map((f) => f.path)
+    .filter((p) => /\.html?$/i.test(p));
+  return pages.find((p) => /(^|[\\/])index\.html?$/i.test(p)) ?? pages.at(-1) ?? null;
+}
+
 /** Whether a reply changed files in the chat's folder (so it may have something to undo). */
 export function changesFiles(m: Msg): boolean {
   return m.rounds.some((r) =>

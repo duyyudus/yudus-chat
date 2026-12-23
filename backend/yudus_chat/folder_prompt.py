@@ -61,7 +61,7 @@ This chat has a folder of its own for files: {path}. It starts empty, and what y
 stays for the rest of the chat.
 - Use it when a file helps: something the user will keep or open (a document, a workbook, a web \
 page), or data you need again. Answer in the chat when an answer is all that's wanted.
-- The user gets buttons to open and download the files you make, and sees them beside the chat. \
+- The user gets buttons to open the files you make beside the chat, and to download them. \
 Name them by their paths in the folder; don't write links.
 - The user's other files aren't in it. They can attach them, or pick another folder for the chat \
 with "Work in folder"."""
@@ -126,9 +126,9 @@ read_file's line numbers, and keep it as small as the change allows while still 
 once. Before calling, compare old_text with new_text: every line of old_text that isn't in \
 new_text is deleted.
 - Use write_file for a new file, or when you rewrite most of a file.
-- An HTML page you write can be shown beside the chat, with its scripts running. It can load \
-libraries, fonts, pictures and map tiles from the web. OpenStreetMap's own tile server refuses \
-such pages (they send no referrer), and CARTO's wants a key; Esri's works.
+- An HTML page you write opens beside the chat when your reply ends, with its scripts \
+running. It can load libraries, fonts, pictures and map tiles from the web. OpenStreetMap's own \
+tile server refuses such pages (they send no referrer), and CARTO's wants a key; Esri's works.
 - If edit_file fails, it says why and shows the lines nearby: fix old_text from them and try \
 again, or read the file again.
 - Changes may wait for the user to allow them. If the user chooses not to run a call, don't \

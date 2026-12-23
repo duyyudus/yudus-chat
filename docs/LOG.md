@@ -4,6 +4,17 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-23: The browser stays in the background
+
+The pane no longer opens when the model starts using the browser, which happens more often now that refused pages go there. Show on a browser card or the globe button opens it. What does open by itself, in the preview pane, is a web page the reply made, once the reply is done. The prompt says so, since the model told users that a page was "open beside the chat".
+
+## 2026-12-23: Refused pages open in the browser
+
+When a site refuses `fetch_page` (401, 403), the model is told to open the page in the browser, where it was told to use another source while the browser's own description said to try it. After a 429 it still uses another source. DataDome's check counts as one that only the user can do.
+
+- **Tried with Muse Glimmer 1.5 30B:** it went to the browser every time, but none of the five sites that refused (Forbes, Reuters, MarketBeat, StockAnalysis, FinanceCharts) let the browser in either: they check for bots, and the browser runs headless and doesn't hide it. The model then used other sources, or asked the user to pass the check in the pane.
+- **Not tested:** whether a user can pass such a check in the pane.
+
 ## 2026-12-23: The model sees the charts it makes
 
 A model that sees images now gets the pictures `run_python` makes, as it did those of `draw` and the browser. Before, it drew blind: an earlier chat went through all its rounds redrawing one figure. The prompt also no longer says that a chart for the user has to be matplotlib, only how such a figure is shown.

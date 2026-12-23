@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { madeFileUrl } from "@/lib/api";
-import { madeBy } from "./derive";
-import type { ToolCall } from "./store";
+import { madeBy, pageMade } from "./derive";
+import type { Msg, ToolCall } from "./store";
 
 const call = (files?: { path: string; bytes: number }[]) =>
   ({ id: "c", name: "run_python", meta: files ? { files } : {} }) as unknown as ToolCall;
@@ -35,6 +35,23 @@ describe("files made by run_python", () => {
       { path: "map.html", bytes: 5 },
       { path: "a.csv", bytes: 1 },
     ]);
+  });
+
+  it("opens the page a reply made", () => {
+    const reply = (...files: [string, string, string?][]) =>
+      ({
+        rounds: files.map(([name, path, status = "done"]) => ({
+          calls: [{ id: path, name, status, meta: { path } }],
+        })),
+      }) as unknown as Msg;
+    expect(pageMade(reply(["write_file", "map.html"], ["write_file", "notes.md"]))).toBe(
+      "map.html",
+    );
+    expect(pageMade(reply(["write_file", "a/index.html"], ["edit_file", "a/b.htm"]))).toBe(
+      "a/index.html",
+    );
+    expect(pageMade(reply(["write_file", "a.html", "error"], ["read_file", "b.html"]))).toBe(null);
+    expect(pageMade(reply(["browser_save", "a.html"], ["copy_file", "b.html"]))).toBe(null);
   });
 
   it("has an address the desktop window accepts", () => {

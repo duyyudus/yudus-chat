@@ -381,11 +381,21 @@ def extract_html(raw: bytes, url: str) -> tuple[str, str]:
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
+MOVE_ON = "Don't retry this URL; use another source."
+# Instead of MOVE_ON when the chat has a browser: many sites only refuse readers like this one.
+USE_BROWSER = (
+    "Don't fetch it again: open it with browser_open, a real browser. If the site stops "
+    "it there too, use another source. If it was a check for bots, say in your answer that the "
+    "user can try to pass it in the browser pane and then ask again."
+)
+
+
 def refusal(status: int, host: str) -> str:
-    """Why a page couldn't be read, worded so the model moves on to another source.
+    """Why a page couldn't be read, worded so the model moves on.
 
     Many sites refuse automated readers (403, 401, 429). The reader tries once more as Firefox;
-    if that is refused too, the refusal is respected and the model moves on.
+    if that is refused too, the model goes to the browser if it has one (`run`), else to another
+    source.
     """
     if status in (401, 403):
         why = "the site refused automated access"
@@ -397,7 +407,7 @@ def refusal(status: int, host: str) -> str:
         why = "the site had a server error"
     else:
         why = "the site refused the request"
-    return f"HTTP {status} from {host}: {why}. Don't retry this URL; use another source."
+    return f"HTTP {status} from {host}: {why}. {MOVE_ON}"
 
 
 def is_pdf(ctype: str, raw: bytes) -> bool:
@@ -591,6 +601,9 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         # The card shows the short form: "HTTP 403 · the site refused automated access".
         m = re.match(r"HTTP (\d+) from [^:]*: ([^.]*)", msg)
         summary = f"HTTP {m.group(1)} · {m.group(2)}" if m else msg[:160]
+        # A site that wants fewer requests (429) isn't asked again in another way.
+        if ctx.browser is not None and m and m.group(1) in ("401", "403"):
+            msg = msg.replace(MOVE_ON, USE_BROWSER)
         return ToolResult(
             f"Error: could not read {url}: {msg}", summary=summary, meta=meta, ok=False
         )

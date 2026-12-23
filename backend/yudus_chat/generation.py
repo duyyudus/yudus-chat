@@ -114,8 +114,10 @@ WEB_GUIDANCE = (
 BROWSER_GUIDANCE = (
     "You also have a real browser: browser_open, browser_read and browser_act. Reading with "
     "fetch_page is quicker, so use the browser for pages that need clicking, filling in, signing "
-    "in or scripts, or when the user asks for it. The user sees it beside the chat and can use it "
-    "too: ask them to sign in there when a site needs it."
+    "in or scripts, for pages that refuse fetch_page, or when the user asks for it. It "
+    "works in the background: the user sees the page only after opening the browser pane, with "
+    "Show on your browser card or the globe button at the top. They can use it there too: ask "
+    "them to when a site needs signing in."
 )
 SAVE_GUIDANCE = (
     " browser_save downloads a file (a report, a spreadsheet, a PDF) into the chat's folder, where "

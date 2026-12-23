@@ -16,7 +16,7 @@
     frames.set(n, new WeakRef(el));
     return n;
   };
-  const HUMAN = /recaptcha|hcaptcha|challenges\.cloudflare|arkoselabs|funcaptcha/i;
+  const HUMAN = /recaptcha|hcaptcha|challenges\.cloudflare|arkoselabs|funcaptcha|captcha-delivery/i;
   let next = 1;
   const SKIP = new Set([
     "script",

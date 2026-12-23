@@ -199,12 +199,8 @@ const BROWSER_TOOLS = ["browser_open", "browser_read", "browser_act"];
 /** The browser tools: what the model did on which page, and the steps it wants to take. */
 export function BrowserCard({ call }: { call: ToolCall }) {
   const chat = useThisChat((s) => s.chat);
-  const { offerBrowser, showBrowser } = usePreview();
+  const { browser, showBrowser } = usePreview();
   const chatId = chat?.id ?? null;
-  const active = call.status === "running" || call.status === "needs_approval";
-  useEffect(() => {
-    if (active && chatId) offerBrowser(chatId);
-  }, [active, chatId, offerBrowser]);
 
   const waiting = call.status === "needs_approval";
   const m = call.meta ?? {};
@@ -268,6 +264,17 @@ export function BrowserCard({ call }: { call: ToolCall }) {
                   : ""
           }
         />
+        {chatId && browser !== chatId && (
+          <button
+            type="button"
+            aria-label="Show the browser"
+            onClick={() => showBrowser(chatId)}
+            className="flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-text-soft hover:bg-surface-2 hover:text-text"
+          >
+            <EyeIcon size={14} />
+            Show
+          </button>
+        )}
         {more && (
           <button
             type="button"

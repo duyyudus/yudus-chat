@@ -839,12 +839,12 @@ OPEN = Tool(
     title="Open page",
     group="Browser",
     description=(
-        "Open a web page in a real browser, which the user sees beside the chat, and get its "
+        "Open a web page in a real browser, which works in the background, and get its "
         "text. What you can use on it has a number, like [link 3: Prices → /prices], [textbox 7: "
         'Email = ""] or [button 12: Search]; browser_act takes these numbers. Use it for pages '
         "that need clicking, forms, or scripts to show their content, and when fetch_page fails or "
         "gives too little. To just read a page, fetch_page is quicker. It also opens a page in the "
-        "chat's folder, by its path there (map.html), to show it to the user or see how it came "
+        "chat's folder, by its path there (map.html), to see how it came "
         "out. Other files on this computer and local servers (http://localhost:3000) ask the user."
     ),
     parameters={

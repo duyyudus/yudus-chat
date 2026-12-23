@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MOD } from "@/app/shortcuts";
 import { useUi } from "@/app/ui";
@@ -40,7 +40,7 @@ import { TaskPanel } from "./TaskList";
 import { ChatComposer, Thread } from "./Thread";
 import { pathTo } from "./tree";
 import { useFollowScroll } from "./useFollowScroll";
-import { CONTEXT_WARN, contextUsed } from "./derive";
+import { CONTEXT_WARN, contextUsed, pageMade } from "./derive";
 import { continueInNewChat, useContinue } from "./continue";
 
 /** Keep the open chat in step with the URL (sidebar clicks, back/forward, reloads). */
@@ -244,8 +244,8 @@ function HeaderActions({
           type="button"
           aria-label="Browser"
           aria-pressed={browserOpen}
-          data-tip="The browser the model uses, beside the chat"
-          onClick={() => (browserOpen ? closeBrowser(chat.id) : showBrowser(chat.id))}
+          data-tip={`${browserOpen ? "Hide" : "Show"} the browser the model uses`}
+          onClick={() => (browserOpen ? closeBrowser() : showBrowser(chat.id))}
           className={iconBtn}
         >
           <GlobeIcon size={17} />
@@ -411,6 +411,22 @@ export function ChatView() {
     () => (folderChat ? (file: string) => showFile(folderChat, file) : null),
     [folderChat, showFile],
   );
+
+  // A web page a reply made opens by itself when the reply ends, not when an old chat is opened.
+  // It leaves the browser alone if the user has that open, and a narrow window, which it would fill.
+  const last = path.at(-1);
+  const live = useRef<string | null>(null);
+  useEffect(() => {
+    if (last?.status === "streaming") {
+      live.current = last.id;
+    } else if (last && last.id === live.current) {
+      live.current = null;
+      const page = pageMade(last);
+      if (page && folderChat && window.innerWidth >= 1024 && !usePreview.getState().browser) {
+        showFile(folderChat, page);
+      }
+    }
+  }, [last, folderChat, showFile]);
 
   const empty = path.length === 0;
   const { scrollRef, onScroll, atBottom, jump, stick } = useFollowScroll(path, chat?.id ?? null);

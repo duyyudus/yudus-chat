@@ -6,6 +6,7 @@ import socket
 import threading
 from collections.abc import Iterator
 from io import BytesIO
+from pathlib import Path
 from typing import Any, ClassVar
 
 import httpcore
@@ -19,6 +20,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from test_chats import COMPLETIONS, LLM, FakeLLM, delta, parse_sse, text_of
 from yudus_chat import db as dbmod
 from yudus_chat import pdf
+from yudus_chat.browser import Browsers
 from yudus_chat.chat_store import Chats, Message, new_id, now
 from yudus_chat.endpoint_store import create as create_endpoint
 from yudus_chat.generation import Generation, Generations, new_reply, run_reply
@@ -652,6 +654,26 @@ async def test_refused_page_tells_the_model_to_move_on(monkeypatch: pytest.Monke
     assert res.summary == "HTTP 403 · the site refused automated access"
     assert "Don't retry this URL; use another source." in res.text
     assert fp.refusal(404, "x.org").startswith("HTTP 404 from x.org: the page doesn't exist")
+
+
+async def test_refused_page_goes_to_the_browser(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    status = 403
+
+    async def load(url: str) -> dict:
+        raise RuntimeError(fp.refusal(status, "www.ign.com"))
+
+    monkeypatch.setattr(fp, "load", load)
+    ctx = ToolContext(http=None, settings={}, browser=Browsers(tmp_path).of("c"))  # type: ignore[arg-type]
+    for status in (401, 403):
+        res = await fp.run({"url": "https://www.ign.com/a"}, ctx)
+        assert not res.ok and "open it with browser_open" in res.text
+        assert res.summary == f"HTTP {status} · the site refused automated access"
+    # Missing, or too many requests: a browser is no help, or no better.
+    for status in (404, 429):  # noqa: B007 (load uses it)
+        res = await fp.run({"url": "https://www.ign.com/a"}, ctx)
+        assert "browser_open" not in res.text and fp.MOVE_ON in res.text
 
 
 async def test_fetch_page_tries_impersonation_after_a_refusal(

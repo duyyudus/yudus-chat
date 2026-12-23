@@ -282,7 +282,7 @@ export function BrowserPane({ chatId }: { chatId: string }) {
             type="button"
             aria-label="Close the browser pane"
             title="Close"
-            onClick={() => closePane(chatId)}
+            onClick={() => closePane()}
             className={iconButton}
           >
             <XIcon size={15} />
