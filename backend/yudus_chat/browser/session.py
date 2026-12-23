@@ -4,10 +4,11 @@ It is a Chrome or Edge that is already installed, started without a window and w
 its own in the data folder: sign-ins made here stay here, and the user's own browser is not
 touched. A temporary chat gets a private context that leaves nothing behind.
 
-Everything the browser loads goes through `GuardedProxy` (tools/fetch_page.py), which only
-reaches public addresses, so neither the model nor a page can get at this computer's or the
-network's own services. A file a page offers
-waits in the browser's own folder until the model or the user has it saved (tools/browser.py).
+Everything the browser loads from the web goes through `GuardedProxy` (tools/fetch_page.py),
+which only reaches public addresses, so neither the model nor a page can get at this computer's
+or the network's own services. Files and ports of this computer are let through one by one
+(browser/local.py); the app's own port never is. A file a page offers waits in the browser's own
+folder until the model or the user has it saved (tools/browser.py).
 
 The user sees the same tab in the pane (`Viewer`) and can use it at any time.
 """
@@ -35,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit
 
 from .cdp import Cdp, CdpError
+from .local import LocalAccess, LocalError, is_file_url
 
 if TYPE_CHECKING:
     from ..tools.fetch_page import GuardedProxy
@@ -66,7 +68,7 @@ FLAGS = (
     "--disable-breakpad",
     "--hide-crash-restore-bubble",
     "--mute-audio",
-    # This computer's own addresses go through the proxy too, which refuses them.
+    # This computer's own addresses go through the proxy too, which refuses most of them.
     "--proxy-bypass-list=<-loopback>",
     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 )
@@ -195,6 +197,9 @@ class Browsers:
         self._popups: dict[str, ChatBrowser] = {}  # tabs that pages opened
         self._process: subprocess.Popen[bytes] | None = None
         self._proxy: GuardedProxy | None = None
+        # The app's port, the proxy's and the browser's own controls: a page that reached them
+        # could do what the user can.
+        self.own_ports: set[int] = set()
         self._lock = asyncio.Lock()
         self._idle: asyncio.Task[None] | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
@@ -218,6 +223,11 @@ class Browsers:
             self.chats[chat_id] = ChatBrowser(self, chat_id, private)
         return self.chats[chat_id]
 
+    def open_port(self, port: int) -> None:
+        """Let the browser reach a port of this computer, until it is stopped."""
+        if self._proxy is not None and port not in self.own_ports:
+            self._proxy.local.add(port)
+
     async def start(self) -> Cdp:
         async with self._lock:
             if self.cdp is not None and not self.cdp.closed.is_set():
@@ -237,6 +247,7 @@ class Browsers:
 
                 self._proxy = await GuardedProxy().__aenter__()
                 flags.append(f"--proxy-server={self._proxy.url}")
+                self.own_ports.add(self._proxy.port)
             try:
                 self._process = await asyncio.to_thread(
                     subprocess.Popen,
@@ -247,6 +258,7 @@ class Browsers:
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 url = await self._address(profile, 20)
+                self.own_ports.add(urlsplit(url).port or 0)
                 self.cdp = await Cdp.connect(url, self._event)
                 version = await self.cdp.send("Browser.getVersion")
                 # The name the same browser gives itself with a window.
@@ -408,6 +420,9 @@ class ChatBrowser:
         self.notes: list[str] = []  # what happened since the agent last looked
         self.downloads: list[Download] = []
         self.has_folder = False  # to save files in
+        self.local = LocalAccess()  # files and ports of this computer it may open
+        self.refused = 0  # how often a page led to a file it may not open
+        self._leaving = False
         self.last_url: str | None = None  # opened again after the browser was stopped
         self.viewer: Viewer | None = None
         self.used = time.monotonic()
@@ -416,6 +431,19 @@ class ChatBrowser:
         self.seen: tuple[str, list[str]] | None = None
         self._context: str | None = None
         self._opening = asyncio.Lock()
+
+    def use_folder(
+        self,
+        folder: Path | None,
+        uploads: Path | None,
+        data_dir: Path | None,
+        app_port: int | None,
+    ) -> None:
+        """What the chat has now: its folder, its attached files, and where the app listens."""
+        self.has_folder = folder is not None
+        self.local.use([folder, uploads], data_dir)
+        if app_port:
+            self.browsers.own_ports.add(app_port)
 
     # --- tabs ---------------------------------------------------------------------------
 
@@ -469,6 +497,7 @@ class ChatBrowser:
         await self._attach_frames(session)
         frame = (await self.send(tab, "Page.getFrameTree"))["frameTree"]["frame"]
         tab.frame, tab.url = frame["id"], frame.get("url") or tab.url
+        self._check_file(tab, tab.url)
         await self.send(tab, "Emulation.setUserAgentOverride", userAgent=self.browsers.agent)
         await self.send(tab, "Emulation.setFocusEmulationEnabled", enabled=True)
         await self.pick(tab)
@@ -527,7 +556,7 @@ class ChatBrowser:
 
     def stopped(self) -> None:
         """The browser process ended: nothing of it can be used any more."""
-        if self.tab is not None and self.tab.url.startswith("http"):
+        if self.tab is not None and self.tab.url.startswith(("http", "file:")):
             self.last_url = self.tab.url
         self.tabs, self.tab, self._context, self.seen = [], None, None, None
         for d in self.downloads:
@@ -578,6 +607,7 @@ class ChatBrowser:
             return
         if method == "Page.frameNavigated":
             frame = params["frame"]
+            self._check_file(tab, frame["url"])
             if frame.get("parentId"):
                 return
             tab.url, tab.world, tab.frame = frame["url"], None, frame["id"]
@@ -610,6 +640,25 @@ class ChatBrowser:
         else:
             return
         self.tell()
+
+    def _check_file(self, tab: Tab, url: str) -> None:
+        """A page may lead to a file (a link, a frame), but only to one that may be opened."""
+        if is_file_url(url) and not self.local.may_open(url):
+            self.refused += 1
+            self._leaving = True
+            self.browsers.later(self._leave(tab, url))
+
+    async def _leave(self, tab: Tab, url: str) -> None:
+        try:
+            await self.send(tab, "Page.navigate", url="about:blank")
+        except (BrowserError, CdpError):
+            await self.close_tab(tab)
+        finally:
+            self._leaving = False
+        self.notes.append(
+            f"The page led to the file {url}, which isn't in the chat's folder, so it was closed. "
+            "browser_open can ask the user for it."
+        )
 
     async def _title(self, tab: Tab) -> None:
         cdp = self.browsers.cdp
@@ -649,8 +698,8 @@ class ChatBrowser:
         name = str(params.get("suggestedFilename") or "file")
         if not self.has_folder:
             self.notes.append(
-                f"The page offered the file {name!r}, which wasn't saved: this chat has no folder. "
-                "The user can choose one with “Work in folder”."
+                f"The page offered the file {name!r}, which wasn't saved: this chat has no folder, "
+                "as it is a temporary one."
             )
             return False
         while len(self.downloads) >= MAX_HELD:
@@ -840,8 +889,17 @@ class ChatBrowser:
 
     async def read(self, tab: Tab) -> dict[str, Any]:
         """The page's text and what it is (page.js), with its frames' texts in their places."""
+        before = self._unrefused()
         known, tab.frames = tab.frames, []
-        return await self._read(tab, tab, known, 0)
+        page = await self._read(tab, tab, known, 0)
+        self._unrefused(before)
+        return page
+
+    def _unrefused(self, before: int | None = None) -> int:
+        """Raises if the page shows a file it may not, or did since `before`."""
+        if self._leaving or before not in (None, self.refused):
+            raise BrowserError("The page led to a file that isn't in the chat's folder.")
+        return self.refused
 
     async def _read(
         self, tab: Tab, where: Tab | Frame, known: list[Frame], depth: int
@@ -941,8 +999,15 @@ class ChatBrowser:
     async def go(self, url: str) -> None:
         tab = self.tab
         assert tab is not None
-        if not re.match(r"https?://[^/\s]", url, re.IGNORECASE) and url != "about:blank":
-            raise BrowserError(f"{url} isn't a web address (http or https).")
+        if is_file_url(url):
+            if not self.local.may_open(url):
+                raise BrowserError(f"{url} can't be opened here.")
+        elif not re.match(r"https?://[^/\s]", url, re.IGNORECASE) and url != "about:blank":
+            raise BrowserError(f"{url} isn't a web address or a file.")
+        elif (port := self.local.port_of(url)) in self.local.ports:
+            assert port is not None
+            await self.browsers.start()
+            self.browsers.open_port(port)
         try:
             result = await self.watch(tab, self.send(tab, "Page.navigate", url=url))
         except CdpError as exc:
@@ -1006,9 +1071,11 @@ class ChatBrowser:
 
     async def picture(self) -> bytes:
         tab = await self.ready()
+        before = self._unrefused()
         shot = await self.watch(
             tab, self.send(tab, "Page.captureScreenshot", format="jpeg", quality=75)
         )
+        self._unrefused(before)
         return base64.b64decode(shot["data"])
 
 
@@ -1174,7 +1241,13 @@ class Viewer:
             tab = chat.tab
             if tab is not None and tab.dialog:
                 await chat.answer(tab, False)
-            await chat.go(str(m["url"]))
+            url = str(m["url"])
+            try:
+                # The user typed it, so it needs no asking.
+                chat.local.allow(url, chat.browsers.own_ports)
+            except LocalError as exc:
+                raise BrowserError(str(exc)) from None
+            await chat.go(url)
             return
         if kind == "new_tab":
             await chat._new_tab()

@@ -134,8 +134,10 @@ PYTHON_GUIDANCE = (
 
 
 DRAW_GUIDANCE = (
-    "For diagrams, infographics, illustrations and other pictures that aren't data charts, "
-    "draw an SVG with the draw tool: it shows in the chat by itself, so don't embed or link it."
+    "The draw tool shows an SVG you write in the chat, by itself, so don't embed or link it. It "
+    "suits diagrams, illustrations and simple schematics, where you decide where things go. It "
+    "is a poor fit for what has to be placed exactly from data, like a map of real places, or "
+    "is better explored than looked at."
 )
 
 
@@ -177,11 +179,12 @@ def tool_guidance(
     folder_context: str = "",
     shell: dict[str, str] | None = None,
     skills: str = "",
+    own_folder: bool = False,
 ) -> str:
-    """What the system prompt says about the tools. `work_dir` is the chat's folder on the
-    computer, if it has one; `uploads` is where its attachments are then. A chat in a folder
-    gets the longer prompt in folder_prompt.py after the usual paragraph. `skills` is the list
-    of skills (skills.prompt_section)."""
+    """What the system prompt says about the tools. `work_dir` is the folder the chat
+    works in, if it has one (`own_folder`: its own workspace); `uploads` is where its attachments
+    are then. It gets the longer prompt in folder_prompt.py after the usual paragraph.
+    `skills` is the list of skills (skills.prompt_section)."""
     names = {t.name for t in tools}
     parts = [f"Today's date is {date.today().isoformat()}."]
     if names & {"web_search", "fetch_page"}:
@@ -216,6 +219,7 @@ def tool_guidance(
             helpers="task" in names,
             shell=shell,
             skills=skills,
+            own=own_folder,
         )
     elif skills:
         text += "\n\n" + skills
@@ -474,6 +478,7 @@ def build_body(
     folder_context: str = "",
     notes: dict[str, str] | None = None,
     skills_section: str = "",
+    own_folder: bool = False,
 ) -> dict[str, Any]:
     info = model_info or {}
     override = (info.get("override") or {}).get("params") or {}
@@ -490,7 +495,16 @@ def build_body(
     elif uploads is not None and names & {"run_python", "run_command", "read_file"}:
         files_at = FilesAt(uploads.as_posix())
     guidance = (
-        tool_guidance(tools, keeps_files, work_dir, uploads, folder_context, shell, skills_section)
+        tool_guidance(
+            tools,
+            keeps_files,
+            work_dir,
+            uploads,
+            folder_context,
+            shell,
+            skills_section,
+            own_folder,
+        )
         if tools
         else ""
     )
@@ -695,6 +709,7 @@ async def run_reply(
     files: dict[str, Attachment] | None = None,
     folder: Path | None = None,
     work_dir: Path | None = None,
+    own_folder: bool = False,
     browser: ChatBrowser | None = None,
 ) -> None:
     """Stream one reply into `reply` (already stored, empty) and save it when it ends.
@@ -704,7 +719,8 @@ async def run_reply(
     `model_info` is the model as detected, with the user's override (capabilities, params).
     `files` are attachments in `history` that belong to another chat (side chats).
     `folder` is the chat's folder; None for a temporary chat.
-    `work_dir` is the folder on the computer the chat works in, if it has one (work_dir.py).
+    `work_dir` is the folder the chat works in, if it has one (work_dir.py), and `own_folder`
+    says that it is the chat's own workspace.
     `browser` is the chat's browser, for the browser tools.
     """
     tools = tools or []
@@ -719,12 +735,13 @@ async def run_reply(
             if a.document is not None and not a.data:
                 a.pages = await asyncio.to_thread(_scan_pages, a)
     # Kept from the chat's first reply in the folder, so the prompt doesn't change; changes to
-    # its instructions go with the user's messages instead.
+    # its instructions go with the user's messages instead. The chat's own workspace starts empty
+    # and has nothing to tell.
     context = (
         await asyncio.to_thread(
             prepare, folder, work_dir, data_dir, [m.id for m in history if m.role == "user"]
         )
-        if work_dir is not None and tools
+        if work_dir is not None and tools and not own_folder
         else Prepared("")
     )
     # The skill tool only comes with something to load. Without the tool every skill is off.
@@ -756,6 +773,7 @@ async def run_reply(
         folder_context=context.text,
         notes=context.notes,
         skills_section=skills.prompt_section(found, [s for s in known if s not in found]),
+        own_folder=own_folder,
     )
     override = ((model_info or {}).get("override") or {}).get("params") or {}
     text_tools = bool(override.get("text_tool_calls", settings.get("text_tool_calls")))
@@ -797,6 +815,7 @@ async def run_reply(
         data_dir=data_dir,
         folder=folder,
         work_dir=work_dir,
+        own_folder=own_folder,
         instructions_shown=instructions_shown(history, left_out=left_out),
         files_seen=files_seen(history),
         checkpoint=Checkpoint(folder, reply.id, work_dir)

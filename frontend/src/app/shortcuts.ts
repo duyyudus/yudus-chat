@@ -119,9 +119,9 @@ export function useShortcuts() {
         e.preventDefault();
         ui.setView(ui.view === "settings" ? "chat" : "settings");
       } else if (key === "p" && !e.shiftKey) {
-        // Only where there's a folder: elsewhere the browser's own Ctrl+P (print) stays.
+        // Only where there are files: elsewhere the browser's own Ctrl+P (print) stays.
         const c = useChat.getState().chat;
-        if (ui.view !== "chat" || !c?.work_dir || c.temporary) return;
+        if (ui.view !== "chat" || !c || c.temporary) return;
         e.preventDefault();
         usePreview.getState().setPicker(c.id);
       } else if (key === "f" && e.shiftKey) {

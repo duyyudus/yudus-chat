@@ -7,7 +7,6 @@ import base64
 import binascii
 import hashlib
 from collections import OrderedDict
-from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote
 
@@ -35,7 +34,7 @@ from ..llm.client import UpstreamError
 from ..tools import question
 from ..tools import skill as skill_tool
 from ..tools.files import _file_locks, _lock_key
-from ..work_dir import FolderError, check_folder
+from ..work_dir import FolderError, check_folder, folder_of, has_folder
 from .endpoints import model_info
 
 router = APIRouter()
@@ -81,7 +80,7 @@ class ChatPatch(BaseModel):
     allow_tools: list[str] | None = Field(default=None, max_length=1000)
     active_leaf_id: str | None = None
     pinned: bool | None = None
-    # null or "" stops working in a folder.
+    # null or "" goes back to the chat's own workspace.
     work_dir: str | None = Field(default=None, max_length=4096)
 
 
@@ -461,7 +460,7 @@ async def get_attachment(request: Request, chat_id: str, attachment_id: str) -> 
 
 @router.get("/chats/{chat_id}/made-files")
 async def get_made_file(request: Request, chat_id: str, path: str) -> FileResponse:
-    """A file run_python made in a chat without a folder (`meta.files[].path` of its call), as it
+    """A file made in the chat's own workspace (`meta.files[].path` of a run_python call), as it
     is now: a later run may have changed it."""
     await _find(request, chat_id)
     files = _chats(request).files
@@ -523,6 +522,8 @@ async def _start_reply(
     user_message: Message | None = None,
     title_from: str | None = None,
 ) -> StreamingResponse:
+    chat_files = _chats(request).files
+    work_dir = await asyncio.to_thread(folder_of, chat, chat_files)
     history = await history_for(store, chat.id, parent.id)
     files: dict[str, Attachment] = {}
     if chat.side:
@@ -553,9 +554,7 @@ async def _start_reply(
     info = await model_info(request, ep, model)
     # A model marked as not handling tools gets none (Settings, Models).
     tools = (
-        request.app.state.tools.enabled(
-            settings, chat.tools, folder=bool(chat.work_dir) and not chat.temporary
-        )
+        request.app.state.tools.enabled(settings, chat.tools, folder=has_folder(chat, chat_files))
         if model_store.caps_of(info)["tools"]
         else []
     )
@@ -566,9 +565,12 @@ async def _start_reply(
     browser = None
     if any(t.name == "browser_open" for t in tools):
         browser = request.app.state.browsers.of(chat.id, private=chat.temporary)
-        browser.has_folder = bool(chat.work_dir) and not chat.temporary
-
-    chat_files = _chats(request).files
+        browser.use_folder(
+            work_dir,
+            chat_files.uploads(chat.id) if work_dir and chat_files else None,
+            request.app.state.data_dir,
+            (request.scope.get("server") or (None, None))[1],
+        )
 
     async def run(g: Generation) -> None:
         await run_reply(
@@ -587,7 +589,8 @@ async def _start_reply(
             model_info=info,
             files=files,
             folder=chat_files.folder(chat.id) if chat_files and not chat.temporary else None,
-            work_dir=Path(chat.work_dir) if chat.work_dir and not chat.temporary else None,
+            work_dir=work_dir,
+            own_folder=not chat.work_dir and work_dir is not None,
             browser=browser,
         )
 
@@ -625,7 +628,7 @@ async def _picked_skill(request: Request, chat: Chat, text: str) -> dict[str, st
     if not text.lstrip().startswith("/"):
         return None
     settings = await settings_store.get_all(request.app.state.db)
-    work_dir = Path(chat.work_dir) if chat.work_dir and not chat.temporary else None
+    work_dir = await asyncio.to_thread(folder_of, chat, _chats(request).files)
     on = request.app.state.tools.enabled(settings, chat.tools, folder=work_dir is not None)
     if not any(t.name == "skill" for t in on):
         return None

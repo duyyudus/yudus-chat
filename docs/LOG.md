@@ -4,6 +4,17 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-23: Every chat has a folder, and the browser opens local pages
+
+A saved chat without a picked folder works in its own `workspace/`, with the file tools, the preview pane and undo. The browser opens files and local servers. The `draw` tool says what it is bad at (maps of real places), without naming what to use instead.
+
+It started from a comparison: asked for a map of a region, OpenWork made a Leaflet page and this app drew a schematic seven times over, guessing where places go. The model's reasoning quoted our own prompt ("prefer draw"), and a chat without a folder couldn't have shown a page.
+
+- **Tried with Muse Glimmer 1.5 30B**, the same two prompts. With only "a poor fit for a map of real places" one of two chats wrote a Leaflet page, the other plotted with matplotlib. With a line on what an HTML page can do here, five of five wrote a page. No rule says to use HTML.
+- **A previewed page could start at 0×0** in a visible Edge window: the sandboxed frame gets its size a moment later, and a map that fits itself on load came out at full zoom. Such a page now loads once more when it has a size. A headless browser doesn't show this.
+- **OpenStreetMap refuses tiles without a referrer.** Neither a page opened as a file nor a sandboxed one, as in the preview, ever sends one, whatever its referrer policy, so the prompt says that Esri's tiles work (CARTO's now want a key).
+- **Not tested:** macOS and Linux, and the desktop window (WebView2).
+
 ## 2026-12-23: Downloading files Python makes
 
 In a chat without a working folder, files `run_python` makes get a Download button below its card. The app's own texts say "working folder" for the user's folder, to tell it from the chat's private one; what the model is told still says "the chat's folder".

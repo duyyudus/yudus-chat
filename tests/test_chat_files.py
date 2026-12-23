@@ -17,7 +17,7 @@ from test_tools import make_pdf
 from yudus_chat import chat_files, db, generation, main
 from yudus_chat.chat_files import ChatFiles, safe_name, store_images, write_upload
 from yudus_chat.chat_store import Attachment
-from yudus_chat.generation import user_content
+from yudus_chat.generation import tool_guidance, user_content
 from yudus_chat.tools import calculate
 from yudus_chat.tools import files as ft
 from yudus_chat.tools import run_python as rp
@@ -337,7 +337,7 @@ async def test_files_python_makes_can_be_downloaded(client: TestClient, tmp_path
     code = "import os\nos.mkdir('out')\nopen('out/a..b é.csv', 'w').write('1')\nopen('c.png', 'w')"
     r = await run(code + ".write('x')", ctx)
     assert r.meta["files"] == [{"path": "out/a..b é.csv", "bytes": 1}]
-    assert "Download button" in r.text and "out/a..b é.csv" in r.text
+    assert "download these files" in r.text and "out/a..b é.csv" in r.text
     url = f"/api/chats/{chat}/made-files"
     got = client.get(url, params={"path": "out/a..b é.csv"})
     assert got.content == b"1" and got.headers["content-disposition"].startswith("attachment")
@@ -366,3 +366,59 @@ async def test_python_in_a_temporary_chat_has_its_files(tmp_path: Path) -> None:
     r = await run("open('t.csv', 'w').write('x')", ctx)
     assert "files" not in r.meta and "they are gone now" in r.text
     assert (await run("import os\nos.path.exists('a.png')", ctx)).meta["result"] == "False"
+
+
+def test_every_saved_chat_has_a_workspace(client: TestClient, tmp_path: Path) -> None:
+    chat = client.post("/api/chats", json={}).json()["id"]
+    upload(client, chat, "in.csv")
+    folder = tmp_path / "data" / "chats" / chat
+    # From before chats had one: what Python made was beside the app's own files.
+    (folder / "old.csv").write_text("1")
+    assert client.get(f"/api/chats/{chat}/files").json()["files"] == ["old.csv"]
+    assert (folder / "workspace" / "old.csv").is_file() and not (folder / "old.csv").exists()
+    assert (folder / "uploads" / "in.csv").is_file()
+    (folder / "workspace" / "map.html").write_text("<p>Map")
+    info = client.get(f"/api/chats/{chat}/preview", params={"path": "map.html"}).json()
+    assert info["kind"] == "html" and "<p>Map" in client.get(info["url"]).text
+    made = f"/api/chats/{chat}/made-files"
+    assert client.get(made, params={"path": "old.csv"}).content == b"1"
+    # The rest of the app's data stays out of reach.
+    for path in ("../uploads/in.csv", "../../../yudus-chat.sqlite3"):
+        assert client.get(f"/api/chats/{chat}/preview", params={"path": path}).status_code == 404
+
+    temp = client.post("/api/chats", json={"temporary": True}).json()["id"]
+    assert client.get(f"/api/chats/{temp}/files").status_code == 404
+    client.request("DELETE", f"/api/chats/{chat}")
+    assert not folder.exists()
+
+
+async def test_tools_work_in_the_workspace(tmp_path: Path) -> None:
+    files = ChatFiles(tmp_path)
+    work, chat = files.workspace("a" * 32), files.folder("a" * 32)
+    ctx = ToolContext(
+        http=None,  # type: ignore[arg-type]
+        settings={},
+        data_dir=tmp_path,
+        folder=chat,
+        work_dir=work,
+        own_folder=True,
+    )
+    runner = CallRunner(ft.TOOLS, ctx)
+    out = await runner.run("1", "write_file", {"path": "a.html", "content": "x"})
+    assert out.result.ok and (work / "a.html").read_text() == "x"
+    out = await runner.run("2", "read_file", {"path": str(tmp_path / "yudus-chat.sqlite3")})
+    assert not out.result.ok
+    # Another chat's workspace is off limits, also from a folder around the app's data.
+    other = files.workspace("b" * 32) / "secret.txt"
+    other.write_text("s")
+    for work_dir in (work, tmp_path.parent):
+        ctx.work_dir = work_dir
+        assert not (await runner.run("3", "read_file", {"path": str(other)})).result.ok
+
+
+def test_the_workspace_prompt_leaves_answers_alone(tmp_path: Path) -> None:
+    tools = [rp.TOOL, *ft.TOOLS]
+    own = tool_guidance(tools, True, tmp_path, tmp_path / "up", own_folder=True)
+    assert "a folder of its own" in own and str(tmp_path) in own and "# Using the file tools" in own
+    for heading in ("# Writing code", "# Doing the task", "# Writing to the user"):
+        assert heading not in own and heading in tool_guidance(tools, True, tmp_path)

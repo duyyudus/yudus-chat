@@ -258,7 +258,9 @@ def test_attach_documents(base_url: str) -> None:
     with open_app(base_url) as page:
         expect(page.get_by_text("2 models detected")).to_be_visible()
         pick("scan.pdf", make_pdf(""))
-        expect(page.get_by_role("alert")).to_contain_text("scan.pdf: This PDF has no text")
+        # The model gets pictures of a scan's pages.
+        expect(page.get_by_text("scan.pdf: no text, probably a scan")).to_be_visible()
+        page.get_by_role("button", name="Remove scan.pdf").click()
 
         pick("tea.pdf", make_pdf("Tea comes from Yunnan"))
         files = page.get_by_role("list", name="Attached files")

@@ -85,9 +85,7 @@ export function Thread({
             onAct();
             void regenerate(m.id, other, true);
           }}
-          canUndo={
-            !!chat?.work_dir && !chat.temporary && !streaming && !m.undone && changesFiles(m)
-          }
+          canUndo={!!chat && !chat.temporary && !streaming && !m.undone && changesFiles(m)}
           onUndo={() => setUndoing(m.id)}
         />
       )}
@@ -108,6 +106,7 @@ export function ChatComposer({
   loadingModels,
   onAct,
   allowed,
+  side = false,
   ...rest
 }: {
   selection: Selection | null;
@@ -117,6 +116,8 @@ export function ChatComposer({
   allowed?: string[];
   placeholder: string;
   temporary?: boolean;
+  /** A side chat, which has no folder. */
+  side?: boolean;
   autoFocus?: boolean;
   initialText?: string | null;
 }) {
@@ -132,8 +133,8 @@ export function ChatComposer({
   // Tools for this chat: available app-wide, then this chat's switches over each default.
   const switches = (chat ? chat.tools : draft.tools) ?? {};
   const allow = chat?.allow_tools ?? allowed ?? [];
-  // A temporary chat has no folder: turning one on clears the draft's.
-  const folder = chat ? !!chat.work_dir && !chat.temporary : !!draft.work_dir;
+  // Every chat has a folder, its own or a picked one, except temporary ones.
+  const folder = !side && !(chat ? chat.temporary : rest.temporary);
   const tools = (toolList ?? [])
     .filter((t) => t.available && (folder || !t.needs_folder))
     .map((t) => ({

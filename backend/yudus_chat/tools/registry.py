@@ -59,9 +59,11 @@ class ToolContext:
     # disk, so their files are here instead: (name, MIME type, data).
     folder: Path | None = None
     uploads: list[tuple[str, str, bytes]] = field(default_factory=list)
-    # The folder on the computer the chat works in ("Work in folder"), if it has one. Tools
-    # that work on files work there; images still go to `folder`.
+    # The folder the chat works in (work_dir.py), if it has one. Tools that work on files work
+    # there; images still go to `folder`.
     work_dir: Path | None = None
+    # It is the chat's own workspace, not a folder the user picked.
+    own_folder: bool = False
     # Keeps files as they were before this reply changed them, for undo (checkpoints.py).
     # None when there's nowhere to keep them (temporary chats, tests).
     checkpoint: Checkpoint | None = None

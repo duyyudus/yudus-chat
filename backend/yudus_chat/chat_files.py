@@ -2,7 +2,8 @@
 
     uploads/       files attached to messages
     tool-images/   images tools returned (charts, screenshots)
-    anything else  files written by run_python, which runs here
+    workspace/     the chat's own working folder, unless the user picked another (work_dir.py)
+    anything else  files run_python wrote before chats had a workspace; moved there when it is made
 
 The database keeps the names. Temporary chats have no folder: their files stay in memory.
 """
@@ -31,7 +32,8 @@ log = logging.getLogger("yudus_chat.files")
 FOLDER = "chats"
 UPLOADS = "uploads"
 TOOL_IMAGES = "tool-images"
-# What the app itself keeps in a chat's folder; anything else there was made by run_python.
+WORKSPACE = "workspace"
+# What the app itself keeps in a chat's folder; anything else there was made for the user.
 OWN_NAMES = {UPLOADS, TOOL_IMAGES, "checkpoints", "folder-context.json"}
 IMAGE_TYPES = {
     ".png": "image/png",
@@ -149,9 +151,31 @@ class ChatFiles:
             chat_id = hashlib.sha256(chat_id.encode()).hexdigest()[:32]
         return self.root / chat_id
 
+    def workspace(self, chat_id: str) -> Path:
+        """The chat's own working folder, made if it isn't there. Files from before chats had one
+        move in; one that can't be moved (it is open, say) stays, and can still be downloaded."""
+        folder = self.folder(chat_id)
+        work = folder / WORKSPACE
+        if work.is_dir():
+            return work
+        found = list(folder.iterdir()) if folder.is_dir() else []
+        old = [p for p in found if p.name.lower() not in OWN_NAMES]
+        work.mkdir(parents=True, exist_ok=True)
+        for p in old:
+            try:
+                p.rename(work / p.name)
+            except OSError as exc:
+                log.warning("Couldn't move %s to the chat's workspace: %s", p, exc)
+        return work
+
     def made(self, chat_id: str, path: str) -> Path | None:
-        """A file run_python made in the chat's folder, by its path there. None if it isn't one."""
-        root = self.folder(chat_id).resolve()
+        """A file made in the chat's own working folder, by its path there, or None."""
+        folder = self.folder(chat_id)
+        return self._made(folder / WORKSPACE, path) or self._made(folder, path)
+
+    @staticmethod
+    def _made(root: Path, path: str) -> Path | None:
+        root = root.resolve()
         try:
             real = (root / path).resolve(strict=True)
             inside = real.relative_to(root)

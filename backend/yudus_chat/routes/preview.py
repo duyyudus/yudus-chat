@@ -22,6 +22,7 @@ import hashlib
 import hmac
 import mimetypes
 import os
+import re
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +34,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 
 from .. import document_view, documents
 from ..tools.files import FileToolError, Folder, Walk
+from ..work_dir import folder_of
 
 router = APIRouter()
 
@@ -72,7 +74,14 @@ KEYS = (
     "e.key.toLowerCase()==='p'&&parent!==self&&!e.defaultPrevented){e.preventDefault();"
     "parent.postMessage('yudus:open-file','*')}})"
 )
-MAX_HTML = 5_000_000  # a bigger page is sent as it is, without KEYS
+# A sandboxed frame can start loading before it has a size. A map or chart that fits itself to the
+# page then comes out wrong, so the page loads again once it has one. Runs before its own scripts.
+SIZED = (
+    "if(parent!==self&&!innerWidth){const t=setInterval(()=>{"
+    "if(innerWidth){clearInterval(t);location.reload()}},30)}"
+)
+PAGE_START = re.compile(rb"\s*(<!doctype[^>]*>)?\s*(<html(\s[^>]*)?>)?\s*(<head(\s[^>]*)?>)?", re.I)
+MAX_HTML = 5_000_000  # a bigger page is sent as it is, without these
 
 # Documents are shown as a page made from them (document_view.py), where only KEYS may run: the
 # nonce is new each time, so no script a document brings can have it. Its own address is where a
@@ -201,9 +210,13 @@ async def _work_dir(request: Request, chat_id: str) -> str:
     if found is None:
         raise HTTPException(404, "Chat not found")
     _, chat = found
-    if not chat.work_dir or chat.temporary:
+    try:
+        folder = await asyncio.to_thread(folder_of, chat, request.app.state.chats.files)
+    except OSError as exc:
+        raise HTTPException(404, f"The chat's folder can't be used: {exc}") from None
+    if folder is None:
         raise HTTPException(404, "This chat has no folder")
-    return chat.work_dir
+    return str(folder)
 
 
 async def _locate(request: Request, chat_id: str, raw: str) -> Found:
@@ -282,10 +295,16 @@ async def preview_file(
     if shown and found.path.suffix.lower() in HTML and size <= MAX_HTML:
         raw = await asyncio.to_thread(found.path.read_bytes)
         if not raw.startswith((b"\xff\xfe", b"\xfe\xff")):  # UTF-16 can't be added to like this
-            return Response(
-                raw + f"\n<script>{KEYS}</script>".encode(), media_type=kind_, headers=headers
-            )
+            return Response(_with_scripts(raw), media_type=kind_, headers=headers)
     return FileResponse(found.path, media_type=kind_, headers=headers)
+
+
+def _with_scripts(raw: bytes) -> bytes:
+    bom = 3 if raw.startswith(b"\xef\xbb\xbf") else 0
+    start = PAGE_START.match(raw, bom)
+    at = start.end() if start else bom
+    sized, keys = (f"<script>{s}</script>".encode() for s in (SIZED, KEYS))
+    return raw[:at] + sized + raw[at:] + b"\n" + keys
 
 
 def _document(path: Path, page: int | None, origin: str) -> Response:

@@ -251,7 +251,7 @@ function HeaderActions({
           <GlobeIcon size={17} />
         </button>
       )}
-      {chat?.work_dir && !chat.temporary && (
+      {chat && !chat.temporary && (
         <button
           type="button"
           aria-label="Open a file in the preview"
@@ -404,8 +404,8 @@ export function ChatView() {
   const current = findModel(data, selection?.endpointId, selection?.modelId);
   const path = useMemo(() => pathTo(messages, leafId), [messages, leafId]);
   const isTemp = chat ? chat.temporary : temporary;
-  // A saved chat with a folder: file names in it open in the preview pane.
-  const folderChat = chat && chat.work_dir && !chat.temporary ? chat.id : null;
+  // A saved chat has a folder, its own or a picked one: file names in it open in the preview.
+  const folderChat = chat && !chat.temporary ? chat.id : null;
   const showFile = usePreview((s) => s.show);
   const openFile = useMemo(
     () => (folderChat ? (file: string) => showFile(folderChat, file) : null),

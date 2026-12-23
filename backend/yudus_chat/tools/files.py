@@ -29,7 +29,7 @@ from weakref import WeakValueDictionary
 import pathspec
 
 from .. import documents
-from ..chat_files import IMAGE_TYPES, UPLOADS
+from ..chat_files import FOLDER, IMAGE_TYPES, UPLOADS, WORKSPACE
 from ..checkpoints import Checkpoint, file_hash
 from . import document_edit, edit_match
 from .registry import LEFT_OUT_TEXT, Tool, ToolContext, ToolResult
@@ -140,7 +140,11 @@ class Folder:
         return real == self.root or self.root in real.parents
 
     def off_limits(self, real: Path) -> bool:
-        return bool(self.data_dir) and (real == self.data_dir or self.data_dir in real.parents)
+        if self.data_dir is None or (real != self.data_dir and self.data_dir not in real.parents):
+            return False
+        # The chat's own workspace is in there, and open to it.
+        own = self.root.name == WORKSPACE and self.root.parent.parent == self.data_dir / FOLDER
+        return not (own and self.inside(real))
 
     def reachable(self, path: Path) -> bool:
         """Whether a path found in the folder really leads to a place in it (links resolved)."""

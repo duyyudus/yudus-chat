@@ -4,10 +4,11 @@ The model reads a page as text in which everything it can use has a number
 (`[button 12: Search]`), and names those numbers to click or fill in. The user sees the same page
 in the pane beside the chat and can use it too (browser/session.py).
 
-Opening and reading pages needs no asking, like `fetch_page`. Clicking and typing can send things
-in the user's name, so it asks, except for what only moves about: links, scrolling, tabs.
-Passwords, card numbers and one-time codes are never typed by the model: the user does that in
-the pane.
+Opening and reading pages needs no asking, like `fetch_page`, except on this computer: a file
+outside the chat's folder and a local server ask first (browser/local.py). Clicking and typing can
+send things in the user's name, so it asks, except for what only moves about: links, scrolling,
+tabs. Passwords, card numbers and one-time codes are never typed by the model: the user does that
+in the pane.
 
 A file that a page offers waits outside the chat's folder. `browser_save` puts it there, after
 asking like the other tools that write, or the user does it in the pane.
@@ -29,6 +30,7 @@ from urllib.parse import urlsplit
 import httpcore
 
 from ..browser.cdp import CdpError
+from ..browser.local import LocalError, is_file_url
 from ..browser.session import BrowserError, ChatBrowser, DialogOpenError, Download, Tab
 from ..checkpoints import CheckpointError
 from ..folder_context import INSTRUCTIONS
@@ -200,8 +202,23 @@ async def _after(browser: ChatBrowser, done: list[str]) -> str:
 # --- browser_open and browser_read -----------------------------------------------------------
 
 
-def _url(raw: str) -> str:
+def _url(raw: str, browser: ChatBrowser | None = None) -> str:
+    """The address. With `browser`, a file will do too: its `file:` address, its full path, or its
+    path in the chat's folder."""
     url = raw.strip().strip("<>")
+    if browser is not None and url:
+        if is_file_url(url):
+            return url
+        if url.startswith(("\\\\", "//")):  # even looking whether it's there signs in to it
+            raise BrowserError("Files on other computers can't be opened.")
+        for folder in browser.local.folders:
+            with contextlib.suppress(OSError, ValueError):
+                if (path := folder / url).exists():  # a full path stays as it is
+                    return path.absolute().as_uri()
+        if re.match(r"[a-z]:[\\/]|/|~", url, re.IGNORECASE):
+            raise BrowserError(f"There's no file {url}.")
+    if re.match(r"(localhost|127\.[\d.]+|\[::1\])(:\d+)?(/|$)", url, re.IGNORECASE):
+        url = "http://" + url
     if not re.match(r"[a-z][a-z0-9+.-]*:", url, re.IGNORECASE) or re.match(
         r"[\w.-]+:\d+(/|$)", url
     ):
@@ -212,18 +229,68 @@ def _url(raw: str) -> str:
     return url
 
 
+async def _reachable(browser: ChatBrowser, url: str) -> None:
+    """Raises if the address is a private one, except for ports of this computer that were
+    allowed."""
+    if not browser.browsers.guard:
+        return
+    port = browser.local.port_of(url)
+    if port is not None and port in browser.local.ports:
+        browser.browsers.open_port(port)
+        return
+    parts = urlsplit(url)
+    try:
+        await resolve_public(
+            parts.hostname or "", parts.port or (443 if parts.scheme.lower() == "https" else 80)
+        )
+    except (BlockedAddressError, httpcore.ConnectError) as exc:
+        raise BrowserError(f"{exc}.") from exc
+
+
+def _asks_open(args: dict[str, Any], ctx: ToolContext) -> bool:
+    """Files outside the chat's folder and servers on this computer ask, each once in a chat."""
+    if ctx.browser is None:
+        return False
+    try:
+        url = _url(str(args.get("url") or ""), ctx.browser)
+        local = is_file_url(url) or ctx.browser.browsers.guard
+        return local and ctx.browser.local.needs_asking(url)
+    except (BrowserError, ValueError):
+        return False  # browser_open says what is wrong with it
+
+
+async def preview_open(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    browser = _browser(ctx)
+    url = _url(args["url"], browser)
+    try:
+        browser.local.check(url, browser.browsers.own_ports)
+    except LocalError as exc:
+        raise BrowserError(str(exc)) from None
+    browser.local.asked.add(url)
+    return {"url": url, "local": "file" if is_file_url(url) else "server"}
+
+
 async def browser_open(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     browser = _browser(ctx)
-    url = _url(args["url"])
+    url = _url(args["url"], browser)
+    if _asks_open(args, ctx):
+        # Asked means allowed: the call wouldn't have got here otherwise.
+        if url not in browser.local.asked:
+            raise BrowserError("The user has to allow this, and can't be asked here.")
+        browser.local.asked.discard(url)
+        try:
+            browser.local.allow(url, browser.browsers.own_ports)
+        except LocalError as exc:
+            raise BrowserError(str(exc)) from None
+    elif is_file_url(url):
+        try:
+            browser.local.check(url)
+        except LocalError as exc:
+            raise BrowserError(str(exc)) from None
     async with browser.lock:
         await browser.browsers.start()
-        if browser.browsers.guard:
-            parts = urlsplit(url)
-            port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
-            try:
-                await resolve_public(parts.hostname or "", port)
-            except (BlockedAddressError, httpcore.ConnectError) as exc:
-                raise BrowserError(f"{exc}.") from exc
+        if not is_file_url(url):
+            await _reachable(browser, url)
         browser.last_url = None  # not the page from before the browser was stopped
         tab = await browser.ready()
         if args.get("new_tab") and tab.url != "about:blank":
@@ -689,13 +756,8 @@ async def browser_save(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     async with browser.lock:
         await browser.browsers.start()
         url, what = await _source(browser, args)
-        if url and browser.browsers.guard:
-            parts = urlsplit(url)
-            port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
-            try:
-                await resolve_public(parts.hostname or "", port)
-            except (BlockedAddressError, httpcore.ConnectError) as exc:
-                raise BrowserError(f"{exc}.") from exc
+        if url:
+            await _reachable(browser, url)
         d: Download | None = None
         if url:
             d, is_page = await browser.fetch(url)
@@ -781,12 +843,17 @@ OPEN = Tool(
         "text. What you can use on it has a number, like [link 3: Prices → /prices], [textbox 7: "
         'Email = ""] or [button 12: Search]; browser_act takes these numbers. Use it for pages '
         "that need clicking, forms, or scripts to show their content, and when fetch_page fails or "
-        "gives too little. To just read a page, fetch_page is quicker."
+        "gives too little. To just read a page, fetch_page is quicker. It also opens a page in the "
+        "chat's folder, by its path there (map.html), to show it to the user or see how it came "
+        "out. Other files on this computer and local servers (http://localhost:3000) ask the user."
     ),
     parameters={
         "type": "object",
         "properties": {
-            "url": {"type": "string", "description": "The address, like https://example.com/shop"},
+            "url": {
+                "type": "string",
+                "description": "The address, like https://example.com/shop, or a file's path",
+            },
             "new_tab": {
                 "type": "boolean",
                 "description": "Keep the page that is open and use another tab. Default: false",
@@ -795,6 +862,8 @@ OPEN = Tool(
         "required": ["url"],
     },
     run=browser_open,
+    preview=preview_open,
+    always_ask=_asks_open,
     aliases=dict.fromkeys(("link", "address", "href", "uri", "page"), "url"),
     timeout=90,
     cache=False,

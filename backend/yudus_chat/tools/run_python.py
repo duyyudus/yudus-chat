@@ -5,9 +5,8 @@ it on in Settings, and it asks before every run by default. What it does limit:
 
 - its own venv in the data dir (created on first use), so packages added by the user or asked
   for by the model (`packages`) can't break the app, and the app's own aren't importable;
-- it works in the folder the user picked for the chat (work_dir.py), else in the chat's own
-  folder (chat_files.py), where its files stay for later runs, or for a temporary chat in a
-  temporary one; its home and temp folders are always temporary;
+- it works in the chat's folder (work_dir.py), where its files stay for later runs, or for a
+  temporary chat in a temporary one; its home and temp folders are always temporary;
 - a minimal environment: none of the app's environment variables (API keys…) are passed on;
 - a time limit (default 30 min: long runs are normal, and the user can stop one)
   and an output cap (20k characters per stream).
@@ -442,6 +441,7 @@ def _run_snippet(
     folder: Path | None,
     uploads: list[tuple[str, str, bytes]],
     work_dir: Path | None = None,
+    list_made: bool = False,
 ) -> RunOutput:
     home = tempfile.mkdtemp(prefix="yudus-py-")
     try:
@@ -454,7 +454,8 @@ def _run_snippet(
             workdir.mkdir(parents=True, exist_ok=True)
             for name, mime, data in uploads:
                 write_upload(workdir / UPLOADS, name, mime, data)
-        before = image_files(workdir, own, own)
+        list_made = list_made or own
+        before = image_files(workdir, own, list_made)
         code_path.write_text(code, encoding="utf-8")
         # -u: what it printed before being stopped isn't lost in a buffer.
         proc = subprocess.Popen(
@@ -521,11 +522,11 @@ def _run_snippet(
         made: list[tuple[str, int]] = []
         if not timed_out:  # else a file may be half written
             with contextlib.suppress(OSError):
-                now = image_files(workdir, own, own)
+                now = image_files(workdir, own, list_made)
                 new = {p: s for p, s in now.items() if before.get(p) != s}
                 pictures = {p: s for p, s in new.items() if p.suffix.lower() in IMAGE_TYPES}
                 images, left_out = read_images({**pictures, **image_files(figures)})
-                if own:
+                if list_made:
                     made = [
                         (p.relative_to(workdir).as_posix(), size)
                         for p, (_, size) in sorted(new.items(), key=lambda x: (x[1][0], x[0]))
@@ -555,16 +556,26 @@ async def run_code(
     folder: Path | None = None,
     uploads: list[tuple[str, str, bytes]] | None = None,
     work_dir: Path | None = None,
+    list_made: bool = False,
 ) -> RunOutput:
     """Run `code`, stopping it after `limit` seconds.
 
-    It works in `work_dir` (a folder the user picked), else in `folder` (the chat's own), or
-    else in a temporary folder with `uploads` in it.
+    It works in `work_dir`, else in `folder`, or else in a temporary folder with `uploads` in
+    it. `list_made`: say which files it made in `work_dir` too.
     """
     started: list[subprocess.Popen[bytes]] = []
     try:
         return await asyncio.to_thread(
-            _run_snippet, python, code, limit, cap, started, folder, uploads or [], work_dir
+            _run_snippet,
+            python,
+            code,
+            limit,
+            cap,
+            started,
+            folder,
+            uploads or [],
+            work_dir,
+            list_made,
         )
     except asyncio.CancelledError:
         # Stopped by the user: the thread ends once the process is gone.
@@ -595,7 +606,8 @@ def format_output(o: RunOutput, timeout: float, kept: bool = True) -> str:
         if len(o.files) > MAX_FILES:
             names += f" (and {len(o.files) - MAX_FILES} more, which aren't listed)"
         parts.append(
-            f"The user gets a Download button for these files, so don't link to them: {names}"
+            "The user gets buttons to open and download these files, so don't link to them: "
+            + names
             if kept
             else f"The run wrote these files: {names}. Nothing is kept in a temporary chat, so "
             "they are gone now and the user can't get them. Show the content in your answer, or "
@@ -660,6 +672,7 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
                 folder=ctx.folder,
                 uploads=ctx.uploads,
                 work_dir=ctx.work_dir,
+                list_made=ctx.own_folder,
             )
         finally:
             _active -= 1

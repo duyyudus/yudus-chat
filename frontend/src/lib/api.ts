@@ -291,7 +291,7 @@ export interface ChatMeta {
   allow_tools: string[];
   active_leaf_id: string | null;
   pinned: boolean;
-  /** The folder on the computer the chat works in; saved chats only. */
+  /** The folder on the computer the user picked; null: a saved chat works in its own. */
   work_dir: string | null;
   temporary: boolean;
   created_at: string;
@@ -317,7 +317,7 @@ export interface ChatPatch {
   allow_tools?: string[] | null;
   active_leaf_id?: string;
   pinned?: boolean;
-  /** null stops working in a folder. */
+  /** null goes back to the chat's own folder. */
   work_dir?: string | null;
 }
 
@@ -610,7 +610,7 @@ export const restartMcpServer = (id: string) => apiPost<McpServer>(`/mcp-servers
 export const toolImageUrl = (chatId: string, file: string) =>
   `/api/chats/${chatId}/tool-images/${file}`;
 
-/** A file run_python made in a chat without a working folder. */
+/** A file made in the chat's own folder. */
 export const madeFileUrl = (chatId: string, path: string) =>
   // The desktop window refuses addresses with two dots in a row, which a name may have.
   `/api/chats/${chatId}/made-files?path=${encodeURIComponent(path).replaceAll("..", "%2E%2E")}`;

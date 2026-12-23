@@ -19,7 +19,7 @@ import {
 import { Markdown } from "@/components/Markdown";
 import { useThisChat, type ToolCall } from "./store";
 import { useFileLink, usePreview } from "@/features/preview/store";
-import { FILE_WRITERS, madeBy } from "./derive";
+import { FILE_WRITERS } from "./derive";
 import { QuestionCard } from "./QuestionCard";
 import { TaskCard } from "./TaskCard";
 import { TodoItems } from "./TaskList";
@@ -217,12 +217,15 @@ export function BrowserCard({ call }: { call: ToolCall }) {
   const open = more && (opened ?? waiting);
   const label = url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
   const running = call.status === "running";
+  const wantsLocal = waiting && !!m.local;
   const find = m.find as string | undefined;
   const title =
     call.name === "browser_open"
-      ? running
-        ? "Opening"
-        : "Opened"
+      ? wantsLocal
+        ? "Wants to open"
+        : running
+          ? "Opening"
+          : "Opened"
       : call.name === "browser_read"
         ? m.picture
           ? "Looked at"
@@ -290,7 +293,18 @@ export function BrowserCard({ call }: { call: ToolCall }) {
           {failed && <p className="mt-2 break-words text-text-muted">Stopped: {failed}</p>}
         </div>
       )}
-      <ApprovalBar call={call} what="" question="Do this on the page?" />
+      <ApprovalBar
+        call={call}
+        what=""
+        question={
+          m.local === "file"
+            ? "Open this file, which isn't in the chat's folder?"
+            : m.local === "server"
+              ? "Open this address on your own computer?"
+              : "Do this on the page?"
+        }
+        reason={m.local ? "" : undefined}
+      />
     </div>
   );
 }
@@ -303,9 +317,12 @@ function ApprovalBar({
   call,
   what,
   question,
+  reason = "It may hold passwords or keys, so this always asks.",
 }: {
   call: ToolCall;
   what: string;
+  /** Why "always allow" isn't offered. */
+  reason?: string;
   /** Asked instead of "Run {what}?". */
   question?: string;
 }) {
@@ -318,7 +335,7 @@ function ApprovalBar({
     <div className="flex flex-wrap items-center gap-2 border-t border-surface-2 px-3.5 py-2.5">
       <span className="mr-auto text-[12.5px] text-text-muted">
         {question ?? `Run ${what}?`}
-        {alwaysAsks && " It may hold passwords or keys, so this always asks."}
+        {alwaysAsks && ` ${reason}`}
       </span>
       <button
         type="button"
@@ -759,7 +776,7 @@ export function FileToolCard({ call }: { call: ToolCall }) {
         : copying
           ? "Make this copy?"
           : undefined;
-  // A file it read or wrote can be opened in the preview pane (chats with a folder).
+  // A file it read or wrote can be opened in the preview pane (saved chats).
   const canShow =
     !!showFile &&
     (call.name === "read_file" || FILE_WRITERS.includes(call.name)) &&
@@ -917,7 +934,7 @@ export function ToolCard({ call }: { call: ToolCall }) {
     <>
       <Card call={call} />
       {images.length > 0 && <ToolImages images={images} />}
-      <MadeFiles files={madeBy([call])} />
+      <MadeFiles calls={[call]} />
     </>
   );
 }
@@ -999,7 +1016,7 @@ export function ToolGroup({ calls }: { calls: ToolCall[] }) {
         )}
       </div>
       {images.length > 0 && <ToolImages images={images} />}
-      {!open && <MadeFiles files={madeBy(calls)} />}
+      {!open && <MadeFiles calls={calls} />}
     </>
   );
 }

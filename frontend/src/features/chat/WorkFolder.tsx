@@ -1,5 +1,6 @@
 /**
- * "Work in folder": the folder on the computer a chat works in (`work_dir` on the backend).
+ * "Work in folder": the folder on the computer a chat works in (`work_dir` on the backend),
+ * instead of the one of its own that every saved chat has.
  * Picked in the chat's settings, or from the header before the chat starts. The desktop window
  * has a folder dialog; a browser tab can't give paths, so there the path is typed or pasted.
  */
@@ -19,7 +20,7 @@ function useWorkFolder() {
   const update = useThisChat((s) => s.update);
   const current = (chat ? chat.work_dir : draft.work_dir) ?? null;
 
-  /** Use `path` (null or empty: no folder). The backend checks it and gives its full form. */
+  /** Use `path` (null or empty: the chat's own folder). The backend checks it and gives its full form. */
   const set = async (path: string | null) => {
     const wanted = path?.trim() || null;
     if (!wanted) return update({ work_dir: null });
@@ -78,7 +79,7 @@ export function FolderField() {
             onClick={() => void commit(null)}
             className="text-link hover:underline"
           >
-            Don't use a folder
+            Use the chat's own folder
           </button>
         )}
       </span>
@@ -91,7 +92,9 @@ export function FolderField() {
               id="work-folder"
               value={text}
               spellCheck={false}
-              placeholder={canPickFolder() ? "None" : "None. Paste a folder's full path"}
+              placeholder={
+                canPickFolder() ? "The chat's own" : "The chat's own. Paste a folder's full path"
+              }
               onChange={(e) => setText(e.target.value)}
               onBlur={() => void commit(text)}
               onKeyDown={(e) => {

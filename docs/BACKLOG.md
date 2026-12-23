@@ -8,7 +8,7 @@ Work in a folder is built (2026-12-21), the preview pane included: how it works 
 
 ### If wanted
 
-- **More of the browser**: uploading files to a site, opening a page of the chat's folder or on the local network, tabs that survive a restart of the app.
+- **More of the browser**: uploading files to a site, opening pages on the local network, tabs that survive a restart of the app.
 
 - **More of a Word file to change:** headers and footers, notes and comments, new tables and pictures, rows in or out where cells are merged over rows, and changes marked as tracked. Empty table rows aren't in the text the model reads, so it can't take them out.
 - **More of a workbook**: pictures, pivot tables, drop-down lists, print settings, a chart's colors and size. The preview pane shows cells' own fonts and colors, but not charts, theme colors, highlighting by value or widths. `read_file` lists charts, but not how cells look.

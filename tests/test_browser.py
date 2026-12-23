@@ -275,7 +275,7 @@ async def test_private_addresses_and_other_schemes(tmp_path: Path, site: str) ->
     async with httpx.AsyncClient() as http:
         ctx = ToolContext(http=http, settings={}, browser=chat)
         runner = CallRunner(tool.TOOLS, ctx)
-        for url in (site, "http://localhost:1/", "file:///C:/x", "chrome://version"):
+        for url in (site, "http://localhost:1/", "http://192.168.0.1/", "chrome://version"):
             out = await runner.run("1", "browser_open", {"url": url})
             assert not out.result.ok, url
         # Not from a page either: the browser itself goes through the guard.
@@ -285,6 +285,83 @@ async def test_private_addresses_and_other_schemes(tmp_path: Path, site: str) ->
         assert "Welcome" not in json.dumps(await chat.read(tab))
         with pytest.raises(BrowserError):
             await chat.go("file:///C:/Windows/win.ini")
+    await browsers.close()
+
+
+async def test_local_files_and_servers(tmp_path: Path, site: str) -> None:
+    folder, data = tmp_path / "work", tmp_path / "data"
+    folder.mkdir()
+    data.mkdir()
+    secret, app = tmp_path / "secret.html", data / "app.html"
+    secret.write_text("<p>Hidden words")
+    app.write_text("<p>App data")
+    (folder / "my map.html").write_text(
+        "<title>Map</title><p>The map<script>document.write(6*7)</script>"
+    )
+    (folder / "link.html").write_text(f"<a href='{secret.as_uri()}'>Go</a>")
+    (folder / "frame.html").write_text(f"<p>Framed<iframe src='{secret.as_uri()}'></iframe>")
+    browsers = Browsers(data)
+    chat = browsers.of("c1")
+    chat.use_folder(folder, None, data, 1)
+    asked: list[tuple[str, bool]] = []
+    allow = False
+
+    async def approve(_id: str, _tool: Any, _args: Any, preview: dict[str, Any]) -> bool:
+        asked.append((preview["local"], preview["always_asks"]))
+        return allow
+
+    async with httpx.AsyncClient() as http:
+        ctx = ToolContext(http=http, settings={}, browser=chat)
+        runner = CallRunner(tool.TOOLS, ctx, approve)
+
+        async def read(url: str) -> tuple[bool, str]:
+            out = await runner.run("1", "browser_open", {"url": url})
+            return out.result.ok, out.result.text
+
+        # In the chat's folder: by its path or address, without asking.
+        for url in ("my map.html", (folder / "my map.html").as_uri()):
+            ok, text = await read(url)
+            assert ok and "The map" in text and "42" in text
+        assert not asked
+        # A page there can't lead out of it.
+        ok, text = await read("frame.html")
+        assert "Hidden" not in text
+        ok, text = await read("link.html")
+        ok, text = True, (await act(ctx, {"ref": ref(text, "Go"), "action": "click"})).text
+        assert "Hidden" not in text
+        await asyncio.sleep(0.3)
+        assert "Hidden" not in (await tool.browser_read({}, ctx)).text
+        # Elsewhere the user is asked, once.
+        assert not (await read(str(secret)))[0] and asked == [("file", True)]
+        port = int(site.rsplit(":", 1)[1])
+        assert not (await read(site))[0] and asked[1:] == [("server", True)]
+        allow = True
+        for url in (str(secret), site, f"localhost:{port}", str(secret)):
+            ok, text = await read(url)
+            assert ok and ("Hidden words" in text or "Welcome" in text), text
+        assert len(asked) == 4
+        # Never: the app itself, its data, the browser's own controls, other computers.
+        browsers.own_ports.add(port)
+        chat.local.ports.clear()
+        controls = max(browsers.own_ports - {port, 1})
+        for url in (site, str(app), f"http://localhost:{controls}/json", "file://server/x/a.html"):
+            assert not (await read(url))[0], url
+        assert len(asked) == 4
+        # Nobody to ask: no.
+        alone = await CallRunner(tool.TOOLS, ctx).run("1", "browser_open", {"url": "localhost:1"})
+        assert not alone.result.ok and "allow" in alone.result.text
+
+        # The user types what they want in the pane.
+        async def send(message: Any) -> None:
+            pass
+
+        viewer = Viewer(chat, send)
+        chat.local.files.clear()
+        await viewer.handle(json.dumps({"type": "go", "url": secret.as_uri()}))
+        await chat.settle()
+        assert "Hidden words" in (await tool.browser_read({}, ctx)).text
+        with pytest.raises(BrowserError, match="this app"):
+            await viewer.handle(json.dumps({"type": "go", "url": site}))
     await browsers.close()
 
 

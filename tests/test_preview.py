@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from yudus_chat.main import create_app
+from yudus_chat.routes import preview
 from yudus_chat.routes.preview import list_files, newest
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
@@ -182,3 +183,13 @@ def test_the_folders_files_for_the_picker(client: TestClient, site: Path) -> Non
 def test_the_picker_list_stops(site: Path) -> None:
     res = list_files(str(site), None, 3)
     assert res == {"files": ["app.js", "css/style.css", "data.bin"], "truncated": True}
+
+
+def test_the_size_check_comes_before_the_pages_scripts() -> None:
+    check = f"<script>{preview.SIZED}</script>".encode()
+    for start, rest in (
+        (b"<!DOCTYPE html>\n<html lang='en'>\n<head>", b"<meta charset=utf-8><script>1</script>"),
+        (b"<!doctype html>", b"<header>x</header>"),
+        (b"\xef\xbb\xbf", b"<p>x"),
+    ):
+        assert preview._with_scripts(start + rest).startswith(start + check + rest)

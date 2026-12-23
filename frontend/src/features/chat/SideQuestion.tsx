@@ -256,6 +256,7 @@ function Popup({ side, shown }: { side: Side; shown: boolean }) {
           loadingModels={isLoading}
           onAct={stick}
           allowed={allowed}
+          side
           placeholder={path.length ? "Ask a follow-up" : "Ask about the selected text"}
         />
       </div>

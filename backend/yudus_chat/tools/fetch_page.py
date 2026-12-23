@@ -27,6 +27,7 @@ from urllib.parse import urljoin, urlsplit
 import httpcore
 import httpx
 
+from ..browser.local import is_address, is_local_name
 from ..pdf import MAX_PDF_BYTES, extract_pdf
 from .registry import Tool, ToolContext, ToolResult
 
@@ -135,7 +136,8 @@ async def _relay(
 
 
 class GuardedProxy:
-    """A local HTTP proxy that only reaches public addresses.
+    """A local HTTP proxy that only reaches public addresses, and the ports of this computer
+    that were opened (`local`, for the browser).
 
     primp connects through it, so its own TLS fingerprint stays intact while every connection
     (including redirects) is resolved and pinned here, like GuardedBackend.
@@ -144,6 +146,7 @@ class GuardedProxy:
     def __init__(self) -> None:
         self.server: asyncio.Server | None = None
         self.port = 0
+        self.local: set[int] = set()
         self._writers: set[asyncio.StreamWriter] = set()
         self._handlers: set[asyncio.Task[Any]] = set()
 
@@ -170,6 +173,18 @@ class GuardedProxy:
     @property
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}"
+
+    async def _connect(
+        self, host: str, port: int
+    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        if port not in self.local or not is_local_name(host):
+            return await _connect_public(host, port)
+        # "localhost" is either of these: servers listen on one or both.
+        name = host.strip("[]")
+        for ip in (name,) if is_address(name) else ("127.0.0.1", "::1"):
+            with contextlib.suppress(OSError):
+                return await asyncio.open_connection(ip, port)
+        raise httpcore.ConnectError(f"Nothing answers at {host}:{port}")
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         remote: asyncio.StreamWriter | None = None
@@ -201,7 +216,7 @@ class GuardedProxy:
                 except ValueError:
                     await _reply(writer, 400, "Bad Request")
                     return
-                remote_reader, remote_writer = await _connect_public(host, port)
+                remote_reader, remote_writer = await self._connect(host, port)
                 remote = remote_writer
                 writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                 await writer.drain()
@@ -212,7 +227,7 @@ class GuardedProxy:
                     await _reply(writer, 400, "Bad Request")
                     return
                 port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
-                remote_reader, remote_writer = await _connect_public(parts.hostname, port)
+                remote_reader, remote_writer = await self._connect(parts.hostname, port)
                 remote = remote_writer
                 path = parts.path or "/"
                 if parts.query:

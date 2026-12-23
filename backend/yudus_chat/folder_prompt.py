@@ -53,6 +53,19 @@ AGENTS.md tell you how the project works (its conventions, how to run its tests)
 for that, but never to do more than the user asked.
 - Never put passwords, keys or tokens into files or your answers unless the user asks."""
 
+# Instead of FOLDER, TASK, CODE and REPORT when the folder is the chat's own workspace: most such
+# chats are about something else, and their answers shouldn't get shorter or turn to code.
+OWN_FOLDER = """\
+# The chat's folder
+This chat has a folder of its own for files: {path}. It starts empty, and what you put there \
+stays for the rest of the chat.
+- Use it when a file helps: something the user will keep or open (a document, a workbook, a web \
+page), or data you need again. Answer in the chat when an answer is all that's wanted.
+- The user gets buttons to open and download the files you make, and sees them beside the chat. \
+Name them by their paths in the folder; don't write links.
+- The user's other files aren't in it. They can attach them, or pick another folder for the chat \
+with "Work in folder"."""
+
 TASK = """\
 # Doing the task
 - A question or a request for advice gets an answer, not a change. Change files only when the \
@@ -113,6 +126,9 @@ read_file's line numbers, and keep it as small as the change allows while still 
 once. Before calling, compare old_text with new_text: every line of old_text that isn't in \
 new_text is deleted.
 - Use write_file for a new file, or when you rewrite most of a file.
+- An HTML page you write can be shown beside the chat, with its scripts running. It can load \
+libraries, fonts, pictures and map tiles from the web. OpenStreetMap's own tile server refuses \
+such pages (they send no referrer), and CARTO's wants a key; Esri's works.
 - If edit_file fails, it says why and shows the lines nearby: fix old_text from them and try \
 again, or read the file again.
 - Changes may wait for the user to allow them. If the user chooses not to run a call, don't \
@@ -208,13 +224,17 @@ def folder_prompt(
     skills: str = "",
     question: bool = False,
     helpers: bool = False,
+    own: bool = False,
 ) -> str:
     """The prompt's sections for a chat in `path`: the file tools' section if it has them,
     checking with run_python and run_command if it has them (`shell`, from
     run_command.prompt_note, when it has run_command), then `skills` (skills.prompt_section).
-    `context` (folder_context.py) goes last."""
+    `context` (folder_context.py) goes last. `own`: `path` is the chat's own workspace."""
     extras = ((TODO, todo), (QUESTION, question), (HELPERS, helpers))
-    parts = [FOLDER.format(path=path), TASK + "".join(text for text, has in extras if has)]
+    more = "".join(text for text, has in extras if has)
+    parts = (
+        [OWN_FOLDER.format(path=path) + more] if own else [FOLDER.format(path=path), TASK + more]
+    )
     runners = [n for n, has in (("run_python", python), ("run_command", shell)) if has]
     if files:
         python_not = (
@@ -226,7 +246,8 @@ def folder_prompt(
         parts.append(FILES.format(python_not=python_not))
         if uploads:
             parts[-1] += ATTACHED
-    parts.append(CODE)
+    if not own:
+        parts.append(CODE)
     if runners:
         where = (
             f"\n- Files attached to the chat are in the folder {uploads}. To work with one's data, "
@@ -242,7 +263,8 @@ def folder_prompt(
     if shell:
         notes = f"\n- {shell['notes']}" if shell.get("notes") else ""
         parts.append(SHELL.format(where=shell["where"], notes=notes, timeout=shell["timeout"]))
-    parts.append(REPORT)
+    if not own:
+        parts.append(REPORT)
     if skills:
         parts.append(skills)
     if context:

@@ -1,18 +1,35 @@
-"""The folder a chat works in ("Work in folder").
+"""The folder a chat works in.
 
-A saved chat can be given one folder on the computer. Tools that work on files (run_python,
-run_command, the file tools) work there instead of in the chat's own folder (chat_files.py),
-which keeps the chat's attachments and tools' images either way. Temporary chats can't have
-one: nothing of them is meant to stay on disk.
+Tools that work on files (run_python, run_command, the file tools) work in it. It is the folder
+on the computer that the user picked for the chat ("Work in folder"), else the chat's own
+workspace (chat_files.py). Temporary chats have none: nothing of them is meant to stay on disk.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .chat_files import ChatFiles
+    from .chat_store import Chat
 
 
 class FolderError(ValueError):
     """The path can't be a chat's folder; the message says why, for the user."""
+
+
+def has_folder(chat: Chat, files: ChatFiles | None) -> bool:
+    return not chat.temporary and bool(chat.work_dir or files)
+
+
+def folder_of(chat: Chat, files: ChatFiles | None) -> Path | None:
+    """The folder the chat works in; its own is made if needed. None: it has none."""
+    if chat.temporary:
+        return None
+    if chat.work_dir:
+        return Path(chat.work_dir)
+    return files.workspace(chat.id) if files else None
 
 
 def check_folder(path: str, data_dir: Path | None = None) -> str:

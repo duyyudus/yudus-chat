@@ -177,11 +177,11 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
 
 DESCRIPTION = (
     "Draw a picture as SVG and show it in the chat: diagrams, flowcharts, infographics, "
-    "timelines, comparisons, icons, illustrations, layouts. Prefer it to plotting libraries for "
-    "anything that isn't a data chart. Write one complete <svg> with a viewBox (around 800-1200 "
-    "wide works well). SVG text doesn't wrap: break long text into <tspan> lines yourself and "
-    "leave room for it. Use generic font families (sans-serif, serif, monospace). No scripts, "
-    "external images or <foreignObject>."
+    "timelines, comparisons, icons, illustrations, layouts. Not for data charts or maps of real "
+    "places: you would be guessing where things go. Write one complete <svg> with a viewBox "
+    "(around 800-1200 wide works well). SVG text doesn't wrap: break long text into <tspan> "
+    "lines yourself and leave room for it. Use generic font families (sans-serif, serif, "
+    "monospace). No scripts, external images or <foreignObject>."
 )
 
 TOOL = Tool(

@@ -626,9 +626,9 @@ const TOOL_TEXT: Record<string, string> = {
   fetch_page:
     "Reads a web page as clean Markdown, or a PDF's text, in pages of about 12k characters. Blocks private and loopback addresses.",
   todo_write:
-    "Keeps a task list for longer work, pinned above the message box. Only in chats that work in a folder.",
+    "Keeps a task list for longer work, pinned above the message box. Not in temporary chats.",
   question:
-    "Lets the model ask you something in the middle of its work, with answers to pick from. Only in chats that work in a folder.",
+    "Lets the model ask you something in the middle of its work, with answers to pick from. Not in temporary chats.",
   task: "Lets the model send helpers to look things up in the folder and report back, so the chat's context stays free. They only read, and never change anything.",
   draw: "Draws diagrams, infographics and illustrations as SVG. Scripts and outside links are taken out; models that take images see the result.",
   calculate:
@@ -638,7 +638,7 @@ const TOOL_TEXT: Record<string, string> = {
   skill:
     "Loads a skill's instructions when a request fits it. Only given to the model when there's a skill to load.",
   run_command:
-    "Runs one shell command in the chat's working folder (tests, builds, git) with a time limit and returns its output. Only in chats with one. Not a sandbox, so it asks before each run, except for git commands that only read.",
+    "Runs one shell command in the chat's working folder (tests, builds, git) with a time limit and returns its output. Not in temporary chats. Not a sandbox, so it asks before each run, except for git commands that only read.",
 };
 
 /** The file tools, as one card: they come and go together, and only in chats with a folder. */
@@ -660,8 +660,8 @@ function FileToolsCard({
       <div className="min-w-0 flex-1">
         <div className="text-[14.5px] font-semibold">File tools</div>
         <div className="mt-0.5 text-[13px] leading-normal text-text-muted">
-          In chats that work in a folder: {tools.map((t) => t.name).join(", ")}. They can only reach
-          files in that folder.
+          In every chat but temporary ones: {tools.map((t) => t.name).join(", ")}. They can only
+          reach files in that folder.
           {asking.length > 0 && ` ${asking.join(" and ")} ask before each change.`}
         </div>
       </div>
@@ -814,9 +814,9 @@ function ToolsSection() {
       <McpSection settings={settings} save={saveAsync} />
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <label className={field}>
-          Max tool rounds per reply
+          Max tool rounds, temporary chats
           <CommitNumber
-            label="Max tool rounds per reply"
+            label="Max tool rounds, temporary chats"
             value={settings.max_tool_rounds}
             min={1}
             max={50}
@@ -824,9 +824,9 @@ function ToolsSection() {
           />
         </label>
         <label className={field}>
-          Max tool rounds in a folder
+          Max tool rounds per reply
           <CommitNumber
-            label="Max tool rounds in a folder"
+            label="Max tool rounds per reply"
             value={settings.max_folder_rounds}
             min={1}
             max={500}

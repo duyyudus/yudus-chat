@@ -19,6 +19,7 @@ from ..browser.cdp import CdpError
 from ..browser.session import BrowserError, Browsers, DialogOpenError, Viewer, find_browser
 from ..tools.browser import put
 from ..tools.files import FileToolError, Folder
+from ..work_dir import folder_of
 
 router = APIRouter()
 
@@ -70,8 +71,15 @@ async def browser_pane(ws: WebSocket, chat_id: str) -> None:
         await ws.close(4004)
         return
     chat = ws.app.state.browsers.of(chat_id, private=found[1].temporary)
-    work_dir = None if found[1].temporary else found[1].work_dir
-    chat.has_folder = bool(work_dir)
+    folder = await asyncio.to_thread(folder_of, found[1], ws.app.state.chats.files)
+    work_dir = str(folder) if folder else None
+    files = ws.app.state.chats.files
+    chat.use_folder(
+        folder,
+        files.uploads(chat_id) if folder and files else None,
+        ws.app.state.data_dir,
+        (ws.scope.get("server") or (None, None))[1],
+    )
 
     async def send(message: dict[str, Any] | bytes) -> None:
         if isinstance(message, bytes):

@@ -58,15 +58,9 @@ export function waitLabel(
 }
 
 export interface MadeFile {
-  /** In the chat's private folder. */
+  /** In the chat's own folder. */
   path: string;
-  bytes: number;
-}
-
-/** The files these calls made, each once, as the last call left it. */
-export function madeBy(calls: ToolCall[]): MadeFile[] {
-  const all = calls.flatMap((c) => (c.meta?.files as MadeFile[] | undefined) ?? []);
-  return [...new Map(all.map((f) => [f.path, f])).values()];
+  bytes?: number;
 }
 
 /** The tools that change files in the chat's folder (most show a diff). */
@@ -80,6 +74,20 @@ export const FILE_WRITERS = [
   "browser_save",
   "copy_file",
 ];
+
+/**
+ * The files these calls made, each once, as the last call left it: `run_python`'s, and with
+ * `own` (a chat in its own folder, which the user doesn't see otherwise) the file tools' too.
+ */
+export function madeBy(calls: ToolCall[], own = false): MadeFile[] {
+  const all = calls.flatMap((c) => {
+    if (own && FILE_WRITERS.includes(c.name) && c.status === "done" && c.meta?.path) {
+      return [{ path: c.meta.path as string, bytes: c.meta.bytes as number | undefined }];
+    }
+    return (c.meta?.files as MadeFile[] | undefined) ?? [];
+  });
+  return [...new Map(all.map((f) => [f.path, f])).values()];
+}
 
 /** Whether a reply changed files in the chat's folder (so it may have something to undo). */
 export function changesFiles(m: Msg): boolean {

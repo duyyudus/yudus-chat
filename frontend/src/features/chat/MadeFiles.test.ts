@@ -22,6 +22,21 @@ describe("files made by run_python", () => {
     ]);
   });
 
+  it("has the file tools' files too in the chat's own folder", () => {
+    const wrote = {
+      id: "w",
+      name: "write_file",
+      status: "done",
+      meta: { path: "map.html", bytes: 5 },
+    } as unknown as ToolCall;
+    const waiting = { ...wrote, id: "x", status: "needs_approval" } as ToolCall;
+    expect(madeBy([wrote])).toEqual([]);
+    expect(madeBy([wrote, waiting, call([{ path: "a.csv", bytes: 1 }])], true)).toEqual([
+      { path: "map.html", bytes: 5 },
+      { path: "a.csv", bytes: 1 },
+    ]);
+  });
+
   it("has an address the desktop window accepts", () => {
     const url = madeFileUrl("c1", "out/a..b é.csv");
     expect(url).toMatch(/^\/api\/chats\/c1\/made-files\?path=/);
