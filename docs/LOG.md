@@ -4,6 +4,13 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-23: The model sees the charts it makes
+
+A model that sees images now gets the pictures `run_python` makes, as it did those of `draw` and the browser. Before, it drew blind: an earlier chat went through all its rounds redrawing one figure. The prompt also no longer says that a chart for the user has to be matplotlib, only how such a figure is shown.
+
+- **Tried with Muse Glimmer 1.5 30B**, two charts: in both it saw an overlap in its first figure and drew it again. A legend over a note was properly fixed; in a figure of 12 panels it moved the row labels clear, but the axis labels then sat on the numbers and it let that pass. Both versions show in the chat.
+- **Not tested:** a model without vision, which gets the names only, as before; whether charts are now made as pages when that suits better (neither request called for it).
+
 ## 2026-12-23: Every chat has a folder, and the browser opens local pages
 
 A saved chat without a picked folder works in its own `workspace/`, with the file tools, the preview pane and undo. The browser opens files and local servers. The `draw` tool says what it is bad at (maps of real places), without naming what to use instead.

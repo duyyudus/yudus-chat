@@ -249,7 +249,17 @@ open("empty.png", "w").close()
     ]
     assert "sees these images below the code: b.png, a.SVG" in r.text
     assert "1 images were not shown" in r.text and "aGk" not in r.text
-    assert "images" not in (await run_snippet("1")).meta
+    # The model gets them too, to check, but only kinds that every server takes.
+    assert r.model_images == ["data:image/png;base64,aGk="] and "check them" in r.text
+    none = await run_snippet("1")
+    assert "images" not in none.meta and not none.model_images and "check them" not in none.text
+
+
+async def test_python_shows_the_model_a_few_images(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rp, "MODEL_IMAGES", 2)
+    r = await run_snippet("for n in 'abc':\n    open(n + '.jpg', 'wb').write(b'hi')")
+    assert len(r.meta["images"]) == 3
+    assert r.model_images == ["data:image/jpeg;base64,aGk="] * 2
 
 
 async def test_python_missing_package_says_how_to_install() -> None:

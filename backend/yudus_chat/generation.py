@@ -128,8 +128,8 @@ PYTHON_GUIDANCE = (
     "Each run starts fresh (variables aren't kept between runs); print what you need to see. "
     "If the code needs packages from PyPI, name them in `packages` and they are installed first; "
     "pip doesn't work from inside the code. "
-    "To show the user a chart, draw it with matplotlib and call plt.show(): it appears in the "
-    "chat by itself, so don't link to it or embed it in your answer. You don't see the image."
+    "matplotlib figures appear in the chat by themselves when you call plt.show(), so don't link "
+    "to them or embed them in your answer."
 )
 
 

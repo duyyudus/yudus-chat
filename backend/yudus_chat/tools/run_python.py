@@ -13,8 +13,9 @@ it on in Settings, and it asks before every run by default. What it does limit:
 
 The snippet's last expression is printed like the REPL does (`2 + 2` → `4`).
 
-Images go to the tool card, not to the model: matplotlib figures (shown, or still open at the
-end) and image files the snippet writes in its working directory.
+Images go to the tool card: matplotlib figures (shown, or still open at the end) and image files
+the snippet writes in its working directory. A model that sees images gets the first few too, to
+check how they came out.
 """
 
 from __future__ import annotations
@@ -43,6 +44,8 @@ OUTPUT_CAP = 20_000
 DEFAULT_TIMEOUT = 1800
 MAX_IMAGES = 8
 MAX_IMAGE_BYTES = 3_000_000
+MODEL_IMAGES = 4  # of a run's, for the model to check
+MODEL_TYPES = ("image/png", "image/jpeg")  # every server takes these; others may fail the reply
 MAX_FILES = 20  # listed per run, for the user to download
 DEFAULT_SETTINGS: dict[str, Any] = {"timeout": DEFAULT_TIMEOUT, "packages": ""}
 
@@ -596,6 +599,11 @@ def format_output(o: RunOutput, timeout: float, kept: bool = True) -> str:
     if o.images:
         names = ", ".join(i["name"] for i in o.images)
         parts.append(f"The user sees these images below the code: {names}")
+        if for_model(o.images):
+            parts.append(
+                "If pictures of them follow, check them for overlapping, cut off or missing parts, "
+                "and run the code again if something needs fixing."
+            )
     if o.images_left_out:
         parts.append(
             f"{o.images_left_out} images were not shown (at most {MAX_IMAGES} images of "
@@ -625,6 +633,14 @@ def format_output(o: RunOutput, timeout: float, kept: bool = True) -> str:
     if not parts:
         parts.append("(no output; print() what you want to see)")
     return "\n\n".join(parts)
+
+
+def for_model(images: list[dict[str, str]]) -> list[str]:
+    """The images the model gets, as data URLs."""
+    urls = [
+        f"data:{i['mime_type']};base64,{i['data']}" for i in images if i["mime_type"] in MODEL_TYPES
+    ]
+    return urls[:MODEL_IMAGES]
 
 
 async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -698,7 +714,13 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     kept = ctx.folder is not None
     if o.files and kept:
         meta["files"] = [{"path": p, "bytes": n} for p, n in o.files[:MAX_FILES]]
-    return ToolResult(format_output(o, timeout, kept), summary=summary, meta=meta, ok=ok)
+    return ToolResult(
+        format_output(o, timeout, kept),
+        summary=summary,
+        meta=meta,
+        ok=ok,
+        model_images=for_model(o.images),
+    )
 
 
 TOOL = Tool(
