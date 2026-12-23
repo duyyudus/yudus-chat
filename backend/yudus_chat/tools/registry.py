@@ -13,6 +13,7 @@ import contextlib
 import json
 import re
 import time
+from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -23,11 +24,14 @@ import httpx
 
 from ..chat_files import store_images
 from ..checkpoints import Checkpoint
+from ..settle import to_end
 
 if TYPE_CHECKING:
     from ..browser import ChatBrowser
 
 DEFAULT_RESULT_LIMIT = 12_000
+AT_ONCE = 8  # calls of a reply that run at the same time; others wait for their turn
+MAX_CHANGED = 5  # how often a change is planned again because its file changed meanwhile
 
 
 @dataclass(slots=True)
@@ -39,6 +43,21 @@ class ToolResult:
     # Images for the model to look at (data URLs), sent after this round's results if it takes
     # images. Not kept with the reply: later turns get the text only.
     model_images: list[str] = field(default_factory=list)
+    # It failed after it had begun to change something, so nobody knows what it did.
+    uncertain: bool = False
+
+
+class Preview(dict[str, Any]):
+    """What a tool's preview found. `approves` says exactly what would be done, if the tool can
+    tell: it is what the user's approval is for (`ToolContext.approved`)."""
+
+    def __init__(self, found: dict[str, Any], approves: Any = None) -> None:
+        super().__init__(found)
+        self.approves = approves
+
+
+class PlanChangedError(Exception):
+    """A file isn't as it was when the change was planned or approved. Nothing was written."""
 
 
 # What a call that takes long has done so far, for its card (it replaces the card's meta).
@@ -77,10 +96,20 @@ class ToolContext:
     run_task: Callable[[str, Report | None], Awaitable[ToolResult]] | None = None
     # The chat's tabs in the app's browser (browser/). None: no browser.
     browser: ChatBrowser | None = None
+    # In a call the user approved: what they approved (`Preview.approves`). The tool must raise
+    # PlanChangedError rather than do something else, or to something else.
+    approved: Any = None
+    # The edits of files this reply has made, in order (files.Edited).
+    edited: list[Any] = field(default_factory=list)
+    # Calls nobody knows the outcome of (name, arguments, meta): calls like them (`deed_key`)
+    # always ask. Shared by the whole reply, which adds to it.
+    uncertain: list[dict[str, Any]] = field(default_factory=list)
 
 
 class ArgumentError(ValueError):
     """The model's arguments couldn't be used; the message goes back to the model."""
+
+    nothing_done = True
 
 
 @dataclass(slots=True)
@@ -105,6 +134,10 @@ class Tool:
     # alias (lowercase) → parameter name
     aliases: dict[str, str] = field(default_factory=dict)
     timeout: float | None = 30.0  # seconds; None: the tool has limits of its own
+    # It can change something outside the chat, so doing it twice isn't the same as once.
+    changes: bool = False
+    # It makes its change in one last step, so a call that was stopped has changed nothing.
+    all_or_nothing: bool = False
     # Ask the user before each run (unless the chat allows it). Settings can override this.
     needs_approval: bool = False
     # Whether this call asks even if the settings or the chat let the tool run without asking.
@@ -126,7 +159,8 @@ class Tool:
     # Only given to the model in chats that work in a folder (work_dir.py).
     needs_folder: bool = False
     # An identical call within a reply reuses the first result. Off for tools whose result
-    # can change during the reply (reading a file that a later call edits).
+    # can change during the reply (reading a file that a later call edits). Has no effect on
+    # tools that change something: making a call twice then does something twice.
     cache: bool = True
     # The tool keeps its results to a size of its own; the app-wide result limit is for
     # web pages and the like.
@@ -269,15 +303,23 @@ class CallOutcome:
     duration_ms: int
     cached: bool = False
     skipped: bool = False  # the user chose not to run it
+    # It was asked about because an earlier one like it had an unknown outcome, and was allowed.
+    confirmed: bool = False
+    # The user said, when asked, that they checked what the earlier ones did.
+    settled: bool = False
 
     @property
     def status(self) -> str:
-        return "skipped" if self.skipped else "done" if self.result.ok else "error"
+        if self.skipped:
+            return "skipped"
+        return "done" if self.result.ok else "unknown" if self.result.uncertain else "error"
 
 
 # Asked before a tool that needs approval runs: (call id, tool, arguments) → run it?
 # (call_id, tool, arguments, what the tool's preview found) → whether to run it.
-Approve = Callable[[str, "Tool", dict[str, Any], dict[str, Any]], Awaitable[bool]]
+# SETTLED: run it, and what was uncertain about earlier calls like it is so no more.
+Approve = Callable[[str, "Tool", dict[str, Any], dict[str, Any]], Awaitable[bool | str]]
+SETTLED = "settled"
 # The same for a tool that asks the user something: their answer, or None if they skip it.
 Ask = Callable[[str, "Tool", dict[str, Any], dict[str, Any]], Awaitable[str | None]]
 
@@ -342,6 +384,53 @@ class Registry:
         ]
 
 
+def call_key(name: str, args: Any) -> str:
+    """The same for calls that do the same."""
+    return name + json.dumps(args, sort_keys=True, ensure_ascii=False)
+
+
+# Arguments that don't matter for what a call does.
+INCIDENTAL = {"run_command": {"timeout"}, "run_python": {"packages"}}
+# Tools whose calls all count as the same: a list of steps can be split up in many ways, and the
+# numbers in it change, so what was done can't be told from the arguments.
+SAME_PLACE = {"browser_act"}
+
+
+def deed_key(name: str, args: Any) -> str:
+    """The same for calls that would change the same thing."""
+    if name in SAME_PLACE:
+        return call_key(name, {})
+    if isinstance(args, dict):
+        args = {k: v for k, v in args.items() if k not in INCIDENTAL.get(name, ())}
+    return call_key(name, args)
+
+
+def settles(call: dict[str, Any], earlier: dict[str, Any]) -> bool:
+    """Whether a call that the user allowed and that worked did what an `earlier` one like it may
+    not have done. Browser steps count one by one, as they were named on the page they were on:
+    another step says nothing about the one that is uncertain."""
+    if deed_key(call["name"], call.get("arguments")) != deed_key(
+        earlier["name"], earlier.get("arguments")
+    ):
+        return False
+    if call["name"] not in SAME_PLACE:
+        return True
+    unsure = (earlier.get("meta") or {}).get("unsure")
+    return unsure is not None and unsure in ((call.get("meta") or {}).get("deeds") or [])
+
+
+def _what(call: dict[str, Any]) -> str:
+    """An uncertain call in words, for the card."""
+    unsure = (call.get("meta") or {}).get("unsure")
+    return str(unsure[0]) if unsure else "Steps that were cut off"
+
+
+UNCERTAIN_TEXT = (
+    " It may have done all, some or none of its work. Check what is there now before you do any "
+    "of it again."
+)
+
+
 class CallRunner:
     """Runs one reply's tool calls. Identical calls within the reply reuse the first result."""
 
@@ -352,13 +441,21 @@ class CallRunner:
         approve: Approve | None = None,
         ask: Ask | None = None,
         report: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
+        starts: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
         self.tools = {t.name: t for t in tools}
         self.ctx = ctx
         self.approve = approve
         self.ask = ask
         self.report = report
+        self.starts = starts  # called with (call id, arguments) right before a call runs
+        self._slots = asyncio.Semaphore(AT_ONCE)
         self._cache: dict[str, ToolResult] = {}
+        self._asked: set[str] = set()  # calls the user was asked about
+        self._changed: set[str] = set()  # those whose target changed since
+        # Identical calls that change something run one after the other, so that each knows
+        # whether the outcome of the one before is known.
+        self._deeds: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
     @property
     def limit(self) -> int:
@@ -368,11 +465,15 @@ class CallRunner:
         started = time.perf_counter()
 
         def done(
-            result: ToolResult, args: Any, cached: bool = False, skipped: bool = False
+            result: ToolResult,
+            args: Any,
+            cached: bool = False,
+            skipped: bool = False,
+            since: float | None = None,
         ) -> CallOutcome:
             if not cached and not (tool and tool.own_limits):
                 result.text = truncate(result.text, self.limit)
-            ms = round((time.perf_counter() - started) * 1000)
+            ms = round((time.perf_counter() - (since or started)) * 1000)
             return CallOutcome(call_id, name, args, result, ms, cached, skipped)
 
         tool = self.tools.get(name)
@@ -391,8 +492,8 @@ class CallRunner:
         except ArgumentError as exc:
             return done(ToolResult(f"Error: {exc}", summary=str(exc), ok=False), raw_args)
 
-        key = name + json.dumps(args, sort_keys=True, ensure_ascii=False)
-        if tool.cache and key in self._cache:
+        key = call_key(name, args)
+        if tool.cache and not tool.changes and key in self._cache:
             return done(self._cache[key], args, cached=True)
         run = partial(tool.run, args, self.ctx)
         if tool.reports and self.report is not None:
@@ -411,12 +512,49 @@ class CallRunner:
                 return done(unanswered, args, skipped=True)
             run = partial(tool.run, {**args, "answer": answer}, self.ctx)
             started = time.perf_counter()
+        alone = self._deeds[deed_key(name, args)] if tool.changes else contextlib.nullcontext()
+        async with alone:
+            for _ in range(MAX_CHANGED):
+                try:
+                    return await self._attempt(tool, call_id, args, run, done, key)
+                except PlanChangedError:
+                    # What was planned doesn't hold any more: plan it on things as they are now,
+                    # and ask again if the user was asked.
+                    if call_id in self._asked:
+                        self._changed.add(call_id)
+        what = "page" if tool.group == "Browser" else "file"
+        busy = f"The {what} kept changing meanwhile, so nothing was done. Read it again."
+        said = ToolResult(f"Error: {busy}", summary=f"The {what} kept changing", ok=False)
+        return done(said, args)
+
+    async def _attempt(
+        self,
+        tool: Tool,
+        call_id: str,
+        args: dict[str, Any],
+        run: Callable[[], Awaitable[ToolResult]],
+        done: Callable[..., CallOutcome],
+        key: str,
+    ) -> CallOutcome:
+        """Ask if needed, and run the call. Raises PlanChangedError if the user's approval was
+        for something else than what it would do now. Nothing identical runs meanwhile, if the
+        tool changes something."""
+        name, started = tool.name, None
         must_ask = False
         if tool.always_ask is not None:
             # An argument it can't make sense of fails when the tool runs.
             with contextlib.suppress(Exception):
                 must_ask = tool.always_ask(args, self.ctx)
         unasked = None
+        # The same call was cut off before, and it isn't known what it did: only the user can say
+        # whether to do it again.
+        deed = deed_key(name, args)
+        like = [
+            c
+            for c in self.ctx.uncertain
+            if self.approve is not None and deed_key(c["name"], c["arguments"]) == deed
+        ]
+        uncertain, settled = bool(like), False
         if (
             not must_ask
             and tool.needs_approval
@@ -426,8 +564,10 @@ class CallRunner:
             # If this can't be worked out, the user is asked.
             with contextlib.suppress(Exception):
                 unasked = await asyncio.wait_for(tool.unasked(args, self.ctx), 30)
+        must_ask = must_ask or uncertain
         if unasked is not None:
-            run = unasked
+            run = unasked  # it changes nothing, so it can't do anything twice either
+            uncertain = False
         elif (must_ask or tool.needs_approval) and self.approve is not None:
             preview: dict[str, Any] = {}
             if tool.preview is not None:
@@ -441,15 +581,31 @@ class CallRunner:
                     return done(error, args)
             if must_ask:
                 preview["always_asks"] = True
-            if not await self.approve(call_id, tool, args, preview):
+            if call_id in self._changed:
+                preview["asked_again"] = True
+            if uncertain:
+                preview["uncertain"] = True
+                if name in SAME_PLACE:  # which aren't the same call: the card names them
+                    preview["unsettled"] = list(dict.fromkeys(map(_what, like)))
+            self._asked.add(call_id)
+            answer = await self.approve(call_id, tool, args, preview)
+            settled = uncertain and answer == SETTLED
+            if not answer:
                 skipped = ToolResult(SKIPPED_TEXT, summary="Skipped", ok=False)
                 return done(skipped, args, skipped=True)
             # Time spent waiting for the user isn't the tool's run time.
             started = time.perf_counter()
+            if isinstance(preview, Preview) and preview.approves is not None:
+                run = partial(tool.run, args, replace(self.ctx, approved=preview.approves))
+        begun = halfway = False
         try:
-            result = await asyncio.wait_for(run(), tool.timeout)
+            async with self._slots:
+                if self.starts is not None:
+                    await self.starts(call_id, args)
+                begun = True
+                result = await asyncio.wait_for(run(), tool.timeout)
             if self.ctx.folder and result.meta.get("images"):
-                result.meta["images"] = await asyncio.to_thread(
+                result.meta["images"] = await to_end(
                     store_images, self.ctx.folder, result.meta["images"]
                 )
         except TimeoutError:
@@ -457,11 +613,24 @@ class CallRunner:
                 f"Error: {name} timed out after {tool.timeout or 0:.0f}s.",
                 summary="Timed out",
                 ok=False,
+                uncertain=True,
             )
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, PlanChangedError):
             raise
         except Exception as exc:
             result = ToolResult(f"Error: {exc}", summary=str(exc)[:200], ok=False)
-        if result.ok and tool.cache:
+            result.uncertain = begun and not getattr(exc, "nothing_done", False)
+            halfway = getattr(exc, "halfway", False)
+        if not tool.changes or (tool.all_or_nothing and not halfway) or unasked is not None:
+            result.uncertain = False  # it changes nothing, or did it whole or not at all
+        call = {"name": name, "arguments": args, "meta": result.meta}
+        over = [c for c in like if settled or (uncertain and result.ok and settles(call, c))]
+        self.ctx.uncertain[:] = [c for c in self.ctx.uncertain if c not in over]
+        if result.uncertain:
+            result.text += UNCERTAIN_TEXT
+            self.ctx.uncertain.append(call)
+        if result.ok and tool.cache and not tool.changes:
             self._cache[key] = result
-        return done(result, args)
+        outcome = done(result, args, since=started)
+        outcome.confirmed, outcome.settled = uncertain, settled
+        return outcome

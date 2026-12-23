@@ -152,6 +152,8 @@ class _Turn:
         self._in_tool_block = False
         self.calls: dict[int, dict[str, Any]] = {}
         self.finish_reason: str | None = None
+        self.ended = False  # the server said that this is all
+        self.damaged = False  # a part of it couldn't be read
         self.usage: dict[str, Any] | None = None
         self.timings: dict[str, Any] | None = None
         self.started = time.perf_counter()
@@ -274,6 +276,16 @@ class _Turn:
             self.first_token = time.perf_counter()
 
 
+BROKEN_OFF = (
+    "The connection to the model server ended in the middle of the reply. It may have crashed or "
+    "run out of memory; check its log, then regenerate."
+)
+DAMAGED = (
+    "The model server sent a tool call that couldn't be read whole, so nothing of it was run. "
+    "Try again."
+)
+
+
 def duration(seconds: float) -> str:
     """600 → "10 minutes", 90 → "90 seconds"."""
     if seconds >= 120 and seconds % 60 == 0:
@@ -349,6 +361,7 @@ async def stream_chat(
                 # The server ignored `stream: true` and sent the whole completion at once.
                 for ev in turn.chunk(json.loads(await within(r.aread()))):
                     yield ev
+                turn.ended = True
             else:
                 lines = r.aiter_lines()
                 while True:
@@ -360,10 +373,15 @@ async def stream_chat(
                         continue
                     data = line[5:].strip()
                     if data == "[DONE]":
+                        turn.ended = True
                         break
                     try:
                         chunk = json.loads(data)
                     except ValueError:
+                        # Half a chunk, unless it's a word some servers send to keep alive.
+                        turn.damaged = turn.damaged or data.startswith("{")
+                        continue
+                    if not isinstance(chunk, dict):
                         continue
                     for ev in turn.chunk(chunk):
                         if ev[0] == "prompt_progress":
@@ -377,8 +395,17 @@ async def stream_chat(
         ) from exc
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise UpstreamError(describe_error(exc)) from exc
+    # Some servers leave out the end mark, others the finish reason. One of them has to be there.
+    whole = turn.ended or turn.finish_reason is not None
+    problem = "" if whole else BROKEN_OFF
+    if whole and turn.damaged and turn.tool_calls():
+        problem = DAMAGED
     for ev in turn.finish():
+        if problem and ev[0] in ("tool_calls", "done"):
+            continue
         yield ev
+    if problem:
+        raise UpstreamError(problem)
 
 
 async def complete(

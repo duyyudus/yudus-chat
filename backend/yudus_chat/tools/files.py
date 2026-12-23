@@ -18,9 +18,8 @@ import difflib
 import hashlib
 import os
 import re
-import shutil
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -28,11 +27,19 @@ from weakref import WeakValueDictionary
 
 import pathspec
 
-from .. import documents
+from .. import atomic, documents, workspace
 from ..chat_files import FOLDER, IMAGE_TYPES, UPLOADS, WORKSPACE
 from ..checkpoints import Checkpoint, file_hash
+from ..settle import Halt, settled
 from . import document_edit, edit_match
-from .registry import LEFT_OUT_TEXT, Tool, ToolContext, ToolResult
+from .registry import (
+    LEFT_OUT_TEXT,
+    PlanChangedError,
+    Preview,
+    Tool,
+    ToolContext,
+    ToolResult,
+)
 
 GROUP = "Files"
 
@@ -73,6 +80,12 @@ PREVIEW_CHARS = 8000  # of a listing or search, kept for the tool card
 
 # One change at a time per file (keys are resolved paths, lowercased where case doesn't count).
 _file_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+
+class HalfWrittenError(ValueError):
+    """A write failed and left the file damaged."""
+
+    halfway = True  # registry.py: the call may have changed something, although it failed
 
 
 class FileToolError(ValueError):
@@ -118,7 +131,7 @@ class Folder:
         For `reading`, a file attached to the chat will do too."""
         text = str(raw or ".").strip().strip('"').strip("'").strip() or "."
         p = Path(text).expanduser()
-        real = Path(os.path.realpath(p if p.is_absolute() else self.root / p))
+        real = atomic.real_path(p if p.is_absolute() else self.root / p)
         if self.attached and self.attached in real.parents:
             if reading:
                 return real
@@ -148,7 +161,7 @@ class Folder:
 
     def reachable(self, path: Path) -> bool:
         """Whether a path found in the folder really leads to a place in it (links resolved)."""
-        real = Path(os.path.realpath(path))
+        real = atomic.real_path(path)
         return self.inside(real) and not self.off_limits(real)
 
     def rel(self, path: Path) -> str:
@@ -676,6 +689,8 @@ def is_private(path: Path) -> bool:
     # Windows ignores dots and spaces at a name's end, and what follows a colon is a part of
     # the same file.
     name = path.name.split(":")[0].rstrip(". ")
+    # The app's own copies (checkpoints.keep_aside, _save_old).
+    name = re.sub(r" \((before undo|recovered)( \d+)?\)", "", name)
     if any(p.lower() in _PRIVATE_FOLDERS for p in path.parts[:-1]):
         return True
     return bool(_PRIVATE.fullmatch(name)) and not _SAMPLE.fullmatch(name)
@@ -697,9 +712,16 @@ MAX_DIFF_CHARS = 40_000
 def file_diff(before: str | None, after: str) -> dict[str, Any]:
     """A unified diff (3 lines of context, no file header) and its counts, for the card.
     `before` is None for a new file. Line ends don't count: the file's own are kept."""
+    return _shown_diff(_diff_lines(before, after))
+
+
+def _diff_lines(before: str | None, after: str) -> list[str]:
     old = [] if before is None else before.replace("\r\n", "\n").splitlines()
     new = after.replace("\r\n", "\n").splitlines()
-    lines = list(difflib.unified_diff(old, new, lineterm="", n=3))[2:]  # drop ---/+++
+    return list(difflib.unified_diff(old, new, lineterm="", n=3))[2:]  # drop ---/+++
+
+
+def _shown_diff(lines: list[str]) -> dict[str, Any]:
     added = sum(1 for x in lines if x.startswith("+"))
     removed = sum(1 for x in lines if x.startswith("-"))
     shown, size = [], 0
@@ -720,6 +742,108 @@ class Planned:
     data: bytes
     text: str  # the result for the model
     meta: dict[str, Any]
+    # The hash of the file it was worked out from; None if there was none (`make_plan`).
+    before: str | None = None
+    # For a change of a part of a text: each (start, end, new text), and the lines of its diff.
+    # Without them, it's a change of the whole file.
+    spots: list[Spot] | None = None
+    lines: list[str] | None = None
+
+    def approves(self) -> Approved:
+        return Approved(_lock_key(self.path), self.before, self.spots, self.lines)
+
+
+Spot = tuple[int, int, str]
+
+
+@dataclass(frozen=True, slots=True)
+class Approved:
+    """What the user approves: a change of one version of a file, at one place."""
+
+    path: str
+    before: str | None
+    spots: list[Spot] | None = None
+    lines: list[str] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Edited:
+    """An edit this reply has made (`ToolContext.edited`)."""
+
+    path: str
+    before: str | None  # the file's hash
+    after: str
+    spots: list[Spot]
+
+
+def _still(approved: Approved, planned: Planned, edited: list[Edited]) -> bool:
+    """Whether a planned change is the one the user approved, at the same place.
+
+    Any other version of the file has to be shown again: what an edit means depends on what is
+    around it. Except when only this reply's own edits came in between, as when several edits of
+    a file are asked about at once; where the place is after those is known exactly.
+    """
+    now = planned.approves()
+    if approved == now:
+        return True
+    if approved.spots is None or approved.path != now.path or approved.lines != now.lines:
+        return False
+    spots, version = approved.spots, approved.before
+    for e in edited:
+        if e.path != approved.path or e.before != version:
+            continue
+        moved = []
+        for start, end, new in spots:
+            if any(s < end and start < t for s, t, _ in e.spots):
+                return False  # it changed the very place
+            by = sum(len(n) - (t - s) for s, t, n in e.spots if t <= start)
+            moved.append((start + by, end + by, new))
+        spots, version = moved, e.after
+    return version == now.before and spots == now.spots
+
+
+def _state(path: Path) -> str | None:
+    """The hash of a file, or None if there's none (a folder is refused when planning)."""
+    return file_hash(path) if path.is_file() else None
+
+
+def make_plan(plan: Callable[..., Planned], folder: Folder, path: Path, *args: Any) -> Planned:
+    """`plan(folder, path, *args)`, with the state of the file it was made for. A change of the
+    file while planning is found by `store`."""
+    before = _state(path)
+    planned = plan(folder, path, *args)
+    planned.before = before
+    return planned
+
+
+async def preview_change(
+    plan: Callable[..., Planned], folder: Folder, path: Path, *args: Any
+) -> Preview:
+    """What a change would do, for the card that asks."""
+    async with lock(path):  # another call may be replacing the file just now
+        planned = await asyncio.to_thread(make_plan, plan, folder, path, *args)
+    return Preview(planned.meta, approves=planned.approves())
+
+
+async def change(
+    ctx: ToolContext, plan: Callable[..., Planned], folder: Folder, path: Path, *args: Any
+) -> Planned:
+    """Plan a change on the file as it is now and make it. Raises PlanChangedError if that isn't
+    what the user approved. Once it writes, it ends before the reply does, also when stopped."""
+
+    def work(halt: Halt) -> Planned:
+        planned = make_plan(plan, folder, path, *args)
+        if ctx.approved is not None and not _still(ctx.approved, planned, ctx.edited):
+            raise PlanChangedError(folder.rel(path))
+        halt.check()
+        store(planned, ctx.checkpoint, folder)
+        if planned.spots is not None:
+            after = hashlib.sha256(planned.data).hexdigest()
+            ctx.edited.append(Edited(_lock_key(planned.path), planned.before, after, planned.spots))
+        return planned
+
+    async with workspace.claim(folder.root, alone=False), lock(path):
+        return await settled(work)
 
 
 def _current_text(path: Path) -> str | None:
@@ -755,21 +879,74 @@ def plan_write(folder: Folder, path: Path, content: str) -> Planned:
 def write(
     folder: Folder, path: Path, content: str, keep: Checkpoint | None = None
 ) -> tuple[str, dict[str, Any]]:
-    planned = plan_write(folder, path, content)
+    planned = make_plan(plan_write, folder, path, content)
     store(planned, keep, folder)
     return planned.text, planned.meta
 
 
 def store(planned: Planned, keep: Checkpoint | None, folder: Folder) -> None:
-    """Write a planned change, keeping the file as it was for undo."""
+    """Write a planned change, keeping the file as it was for undo. Raises PlanChangedError, with
+    nothing written, if the file isn't the one the change was planned for."""
     path = planned.path
-    if keep is not None:
-        keep.before(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(planned.data)
-    if keep is not None:
-        keep.after(path, planned.data)
+
+    def same() -> None:
+        if _state(path) != planned.before:
+            raise PlanChangedError(folder.rel(path))
+
+    same()
+    put_in_place(path, planned.data, keep, new=planned.before is None, check=same)
     _saw(folder, path, hashlib.sha256(planned.data).hexdigest(), planned.meta)
+
+
+def put_in_place(
+    path: Path,
+    source: bytes | Path,
+    keep: Checkpoint | None,
+    *,
+    new: bool,
+    check: Callable[[], None] = lambda: None,
+    expect: str | None = None,
+) -> None:
+    """Write `path` in one step, kept for undo. `new`: it must not be there yet. `check` is called
+    just before that step, and can still prevent it by raising. `expect`: the hash a file to copy
+    must have. If it raises, the file wasn't changed, except for HalfWrittenError."""
+    kept = keep is not None and keep.before(path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        written = atomic.write(path, source, new=new, check=check, expect=expect)
+    except (FileExistsError, atomic.SourceChangedError):
+        if kept and keep is not None:
+            keep.drop(path)
+        raise PlanChangedError(path.name) from None
+    except atomic.PartialWriteError as exc:
+        said = f"Writing {path.name} failed half way, and it couldn't be put back: it is damaged. "
+        if keep is not None:
+            keep.after(path, exc.found)  # what was kept stays: it is what undo needs now
+            said += "The user can put it back with Undo on this reply. Tell them."
+        elif (saved := _save_old(path, exc.old)) is not None:
+            said += f"Its old content is in {saved.name}, next to it. Tell the user."
+        raise HalfWrittenError(said) from exc
+    except BaseException:
+        if kept and keep is not None:
+            keep.drop(path)  # nothing was changed, so there's nothing to undo
+        raise
+    if keep is not None:
+        keep.after(path, written)
+
+
+def _save_old(path: Path, old: bytes | None) -> Path | None:
+    """Save the old content of a damaged file beside it, where nothing else keeps it."""
+    for n in range(1, 100) if old is not None else ():
+        mark = " (recovered)" if n == 1 else f" (recovered {n})"
+        saved = path.with_name(path.stem + mark + path.suffix)
+        try:
+            atomic.write(saved, old or b"", new=True)
+            return saved
+        except FileExistsError:
+            continue
+        except OSError:
+            break
+    return None
 
 
 def _check_whole(*texts: str) -> None:
@@ -814,14 +991,14 @@ def _write_args(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path, s
 
 async def write_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     folder, path, content = _write_args(args, ctx)
-    async with lock(path):
-        text, meta = await asyncio.to_thread(write, folder, path, content, ctx.checkpoint)
-    return ToolResult(text, summary="Created" if meta["created"] else "Replaced", meta=meta)
+    planned = await change(ctx, plan_write, folder, path, content)
+    summary = "Created" if planned.meta["created"] else "Replaced"
+    return ToolResult(planned.text, summary=summary, meta=planned.meta)
 
 
-async def preview_write(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+async def preview_write(args: dict[str, Any], ctx: ToolContext) -> Preview:
     folder, path, content = _write_args(args, ctx)
-    return (await asyncio.to_thread(plan_write, folder, path, content)).meta
+    return await preview_change(plan_write, folder, path, content)
 
 
 def _copy_args(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path, Path]:
@@ -857,24 +1034,33 @@ def _asks_copy(args: dict[str, Any], ctx: ToolContext) -> bool:
 async def copy_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     folder, source, path = _copy_args(args, ctx)
 
-    def copy() -> None:
-        if ctx.checkpoint is not None:
-            ctx.checkpoint.before(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with source.open("rb") as a, path.open("xb") as b:
-            shutil.copyfileobj(a, b, 1 << 20)
-        if ctx.checkpoint is not None:
-            ctx.checkpoint.after(path)
+    def copy(halt: Halt) -> None:
+        now = _copies(source, path)
+        if ctx.approved not in (None, now):
+            raise PlanChangedError(folder.rel(source))
+        halt.check()
+        # What gets there is what was looked at, even if the source changes while it's copied.
+        put_in_place(path, source, ctx.checkpoint, new=True, check=halt.check, expect=now[1])
 
-    async with lock(path):
-        await asyncio.to_thread(copy)
+    async with workspace.claim(folder.root, alone=False), lock(path):
+        await settled(copy)
     meta = _copy_meta(folder, source, path)
     text = f"Copied {meta['source']} to {meta['path']}. Read it before you change it."
-    return ToolResult(text, summary=_size(path.stat().st_size), meta=meta)
+    # It is copied: nothing after that may make it look as if it wasn't.
+    with contextlib.suppress(OSError):
+        return ToolResult(text, summary=_size(path.stat().st_size), meta=meta)
+    return ToolResult(text, summary="Copied", meta=meta)
 
 
-async def preview_copy(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-    return _copy_meta(*_copy_args(args, ctx))
+def _copies(source: Path, path: Path) -> tuple[str, str | None, str]:
+    """Which file is copied, its content (a hash) and where to: what the user approves."""
+    return _lock_key(source), file_hash(source), _lock_key(path)
+
+
+async def preview_copy(args: dict[str, Any], ctx: ToolContext) -> Preview:
+    folder, source, path = _copy_args(args, ctx)
+    approves = await asyncio.to_thread(_copies, source, path)
+    return Preview(_copy_meta(folder, source, path), approves=approves)
 
 
 def _line_of(text: str, index: int) -> int:
@@ -943,9 +1129,9 @@ def plan_edit(folder: Folder, path: Path, old: str, new: str, replace_all: bool)
             "make old_text and new_text differ only in \\r."
         )
     note = ""
+    chosen = found.matches if replace_all else found.matches[:1]
+    edits = [(m.start, m.end, found.replace(m)) for m in chosen]
     if word:
-        chosen = found.matches if replace_all else found.matches[:1]
-        edits = [(m.start, m.end, found.replace(m)) for m in chosen]
         try:
             data, note = document_edit.apply(path.name, data, text, edits)
             changed = documents.extract(path.name, data)
@@ -960,10 +1146,12 @@ def plan_edit(folder: Folder, path: Path, old: str, new: str, replace_all: bool)
     first = _line_of(text, found.matches[0].start)
     n = count if replace_all else 1
     meta = {"path": rel, "replacements": n, "line": first, "match": found.how}
-    meta.update(file_diff(text, changed))
+    lines = _diff_lines(text, changed)
+    meta.update(_shown_diff(lines))
     where = f"line {first}" if n == 1 else f"{n} places, first at line {first}"
     result = f"Edited {rel}: replaced the text at {where}{_loose(found.how)}.{note}"
-    return Planned(path, data, result, meta)
+    lines = [x for x in lines if x[:1] in "+-"]
+    return Planned(path, data, result, meta, spots=edits, lines=lines)
 
 
 def edit(
@@ -974,7 +1162,7 @@ def edit(
     replace_all: bool,
     keep: Checkpoint | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    planned = plan_edit(folder, path, old, new, replace_all)
+    planned = make_plan(plan_edit, folder, path, old, new, replace_all)
     store(planned, keep, folder)
     return planned.text, planned.meta
 
@@ -1009,17 +1197,14 @@ def _edit_args(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path, st
 
 async def edit_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     folder, path, old, new, replace_all = _edit_args(args, ctx)
-    async with lock(path):
-        text, meta = await asyncio.to_thread(
-            edit, folder, path, old, new, replace_all, ctx.checkpoint
-        )
-    n = meta["replacements"]
-    return ToolResult(text, summary=f"{n} change{'s' if n != 1 else ''}", meta=meta)
+    planned = await change(ctx, plan_edit, folder, path, old, new, replace_all)
+    n = planned.meta["replacements"]
+    summary = f"{n} change{'s' if n != 1 else ''}"
+    return ToolResult(planned.text, summary=summary, meta=planned.meta)
 
 
-async def preview_edit(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-    folder, path, old, new, replace_all = _edit_args(args, ctx)
-    return (await asyncio.to_thread(plan_edit, folder, path, old, new, replace_all)).meta
+async def preview_edit(args: dict[str, Any], ctx: ToolContext) -> Preview:
+    return await preview_change(plan_edit, *_edit_args(args, ctx))
 
 
 # --- specs -----------------------------------------------------------------------------
@@ -1153,6 +1338,9 @@ WRITE_FILE = _tool(
         "required": ["path", "content"],
     },
     run=write_file,
+    changes=True,
+    all_or_nothing=True,
+    timeout=None,  # it may have to wait for the folder, and a change is never cut off
     preview=preview_write,
     aliases={
         **_PATH_ALIASES,
@@ -1191,6 +1379,9 @@ EDIT_FILE = _tool(
         "required": ["path", "old_text", "new_text"],
     },
     run=edit_file,
+    changes=True,
+    all_or_nothing=True,
+    timeout=None,  # it may have to wait for the folder, and a change is never cut off
     preview=preview_edit,
     aliases={
         **_PATH_ALIASES,
@@ -1233,6 +1424,9 @@ COPY_FILE = _tool(
         "required": ["source", "path"],
     },
     run=copy_file,
+    changes=True,
+    all_or_nothing=True,
+    timeout=None,  # it may have to wait for the folder, and a change is never cut off
     preview=preview_copy,
     aliases={
         **dict.fromkeys(("from", "src", "source_path", "from_path"), "source"),

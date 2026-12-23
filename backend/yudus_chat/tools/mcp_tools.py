@@ -50,6 +50,16 @@ def _error_text(exc: BaseException) -> str:
     return text
 
 
+def _maybe_done(exc: BaseException) -> bool:
+    """Whether the server may have done what a failed call asked. Not if it answered that it
+    won't; but if the connection broke, or it took too long, only the answer may be missing."""
+    from mcp.shared.exceptions import MCPError
+    from mcp_types import CONNECTION_CLOSED, INTERNAL_ERROR, PARSE_ERROR, REQUEST_TIMEOUT
+
+    lost = {CONNECTION_CLOSED, INTERNAL_ERROR, PARSE_ERROR, REQUEST_TIMEOUT}
+    return not isinstance(exc, MCPError) or exc.error.code in lost
+
+
 def convert_result(result: Any) -> ToolResult:
     """A CallToolResult as the model's text plus what the tool card shows."""
     texts: list[str] = []
@@ -161,7 +171,12 @@ class McpManager:
                 raise
             except Exception as exc:
                 msg = _error_text(exc)
-                return ToolResult(f"Error: {msg}", summary=msg[:200], ok=False)
+                return ToolResult(
+                    f"Error: {msg.rstrip('.')}.",
+                    summary=msg[:200],
+                    ok=False,
+                    uncertain=_maybe_done(exc),
+                )
             return convert_result(result)
 
         schema = dict(t.get("input_schema") or {})
@@ -174,6 +189,7 @@ class McpManager:
             description=desc[:1024],
             parameters=schema,
             run=run,
+            changes=True,
             timeout=CALL_TIMEOUT + 5,
             needs_approval=needs_approval,
             server=conn.server.name,

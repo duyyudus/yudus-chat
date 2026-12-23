@@ -10,7 +10,6 @@ old result is removed rather than left wrong, and Excel calculates it when it op
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import datetime as dt
 import io
@@ -24,7 +23,7 @@ from .. import calc, documents
 from . import files
 from . import workbook_shift as moving
 from .files import FileToolError, Folder, Planned
-from .registry import Tool, ToolContext, ToolResult
+from .registry import Preview, Tool, ToolContext, ToolResult
 from .workbook import (
     BAD_TITLE,
     MAX_CELLS,
@@ -1080,14 +1079,12 @@ def _args(
 
 async def edit_workbook(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     folder, path, changes, new = _args(args, ctx)
-    async with files.lock(path):
-        planned = await asyncio.to_thread(plan, folder, path, changes, new)
-        await asyncio.to_thread(files.store, planned, ctx.checkpoint, folder)
+    planned = await files.change(ctx, plan, folder, path, changes, new)
     return ToolResult(planned.text, summary="Changed", meta=planned.meta)
 
 
-async def preview_edit(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-    return (await asyncio.to_thread(plan, *_args(args, ctx))).meta
+async def preview_edit(args: dict[str, Any], ctx: ToolContext) -> Preview:
+    return await files.preview_change(plan, *_args(args, ctx))
 
 
 TOOL = Tool(
@@ -1163,6 +1160,9 @@ TOOL = Tool(
         "required": ["path", "changes"],
     },
     run=edit_workbook,
+    changes=True,
+    all_or_nothing=True,
+    timeout=None,
     preview=preview_edit,
     aliases={**files._PATH_ALIASES, "edits": "changes", "cells": "changes", "updates": "changes"},
     needs_approval=True,

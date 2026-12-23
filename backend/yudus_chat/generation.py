@@ -2,7 +2,10 @@
 
 A reply runs as a background task, not inside the HTTP request: closing or reloading the tab
 doesn't stop it, and a reloaded tab can attach to it again (`GET /chats/{id}/stream`), getting
-every event from the start. `POST /chats/{id}/stop` cancels it; the partial reply is saved.
+the reply from the start. `POST /chats/{id}/stop` cancels it; the partial reply is saved.
+
+A chat has one reply at a time, and nothing else that changes it meanwhile: `Generations` hands
+out the chat to sending, regenerating, undoing, keeping and deleting (`claim`, `take_over`).
 """
 
 from __future__ import annotations
@@ -13,18 +16,20 @@ import contextlib
 import json
 import logging
 import re
+import secrets
 import time
-from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections import OrderedDict, deque
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
+from weakref import WeakValueDictionary
 
 import httpx
 
-from . import documents, skills
-from .agent_loop import Approvals, ReplyState, round_messages, run_loop
+from . import compact, documents, skills
+from .agent_loop import Approvals, ReplyState, is_uncertain, round_messages, run_loop
 from .browser import ChatBrowser
 from .chat_files import UPLOADS, safe_name
 from .chat_store import (
@@ -44,9 +49,21 @@ from .endpoint_store import Endpoint
 from .folder_context import Prepared, prepare
 from .folder_prompt import folder_prompt
 from .helper import helper_tools, make_runner
+from .lifecycle import Phase, Run
 from .llm.client import UpstreamError, complete
+from .settle import to_end, unbroken
 from .tools import run_command
-from .tools.registry import Tool, ToolContext
+from .tools.registry import (
+    ArgumentError,
+    Tool,
+    ToolContext,
+    deed_key,
+    normalize_arguments,
+    parse_arguments,
+    settles,
+)
+
+T = TypeVar("T")
 
 log = logging.getLogger(__name__)
 
@@ -407,10 +424,26 @@ FAILED_NOTE = "[An error cut this reply off here. What its tools did before that
 
 def undone_note(files: list[str]) -> str:
     """What the model is told about a reply whose file changes the user undid."""
-    names = ", ".join(files[:20]) + (f" and {len(files) - 20} more" if len(files) > 20 else "")
     return (
-        f"[Later, the user undid this reply's changes to files ({names}): they are back as "
-        "they were before it. Read a file again before changing it.]"
+        f"[Later, the user undid this reply's changes to files ({compact.file_names(files)}): "
+        "they are back as they were before it. Read a file again before changing it.]"
+    )
+
+
+def half_undone_note(files: list[str], others: list[str], damaged: list[str]) -> str:
+    """The same, for an undo that failed after some files and couldn't be taken back. `others`:
+    files that something else has changed since, or that couldn't be read. `damaged`: files a
+    failed write may have left half written."""
+    back = f"Back as they were before it: {compact.file_names(files)}. " if files else ""
+    if others:
+        back += f"Changed by something else, so read them: {compact.file_names(others)}. "
+    if damaged:
+        back += (
+            f"Perhaps only half written, so not to be relied on: {compact.file_names(damaged)}. "
+        )
+    return (
+        "[Later, the user began to undo this reply's changes to files, which failed half way. "
+        f"{back}Its other changes stand. Read a file again before changing it.]"
     )
 
 
@@ -447,6 +480,13 @@ def build_messages(
             if undone:
                 # The model would otherwise go on as if its changes were still there.
                 note = undone_note(undone.get("files") or [])
+            elif part := (m.stats or {}).get("undone_part"):
+                note = half_undone_note(
+                    *(part.get(k) or [] for k in ("files", "others", "damaged"))
+                )
+            else:
+                note = ""
+            if note:
                 text = f"{text.rstrip()}\n\n{note}" if text else note
             if text:
                 out.append({"role": "assistant", "content": text})
@@ -616,25 +656,66 @@ async def write_title(
 # --- running replies -------------------------------------------------------------------
 
 
+# Events kept as they were sent, for subscribers that follow along. One that is further behind
+# gets the reply so far in one go.
+RECENT_EVENTS = 1000
+
+
 class Generation:
-    """One running reply. Keeps every event so late subscribers get the whole stream."""
+    """One running reply, and its events for whoever follows it."""
 
     def __init__(self, chat_id: str, message_id: str, allow_tools: list[str] | None = None) -> None:
         self.chat_id = chat_id
         self.message_id = message_id
         # Tool calls waiting for the user's Run / Skip.
         self.approvals = Approvals(allow_tools)
-        self.events: list[str] = []
-        self.finished = False
-        # The reply is complete and saved; only the chat's title may still follow.
-        self.replied = False
+        self.run = Run()
+        self.finished = False  # no more events
+        # What was sent for it, by the id the client gave that: the user's message, or this reply.
+        self.request_id: str | None = None
+        self.begun = False  # its task runs, so that cancelling it goes through its cleanup
+        # The first message of the chat, while the chat still needs a title made from it.
+        self.title_from: str | None = None
         self.task: asyncio.Task[None] | None = None
+        # Called once the reply is saved and nothing of it runs any more.
+        self.on_over: Callable[[], None] | None = None
+        self._count = 0  # events so far
+        self._recent: deque[str] = deque(maxlen=RECENT_EVENTS)
+        # The same reply in fewer events: text in one piece, only the latest of what replaces the
+        # one before. Text is a list of its pieces.
+        self._whole: list[tuple[str, dict[str, Any], list[str]]] = []
         self._cond = asyncio.Condition()
+
+    def over(self) -> None:
+        """The reply is saved. The chat is free for the next one, though a title may follow."""
+        if self.on_over is not None:
+            self.on_over()
 
     async def emit(self, event: str, data: dict[str, Any]) -> None:
         async with self._cond:
-            self.events.append(sse(event, data))
+            self._count += 1
+            self._recent.append(sse(event, data))
+            self._keep(event, data)
             self._cond.notify_all()
+
+    def _keep(self, event: str, data: dict[str, Any]) -> None:
+        last = self._whole[-1] if self._whole else None
+        if event in ("content_delta", "reasoning_delta"):
+            if last and last[0] == event:
+                last[2].append(data["text"])
+            else:
+                self._whole.append((event, {}, [data["text"]]))
+            return
+        if event in ("prompt_progress", "usage", "tool_progress"):
+            call = data.get("call_id")
+            for i in reversed(range(len(self._whole))):
+                if self._whole[i][0] == event and self._whole[i][1].get("call_id") == call:
+                    del self._whole[i]
+                    break
+        self._whole.append((event, data, []))
+
+    def so_far(self) -> list[str]:
+        return [sse(e, {"text": "".join(text)} if text else data) for e, data, text in self._whole]
 
     async def close(self) -> None:
         async with self._cond:
@@ -642,55 +723,227 @@ class Generation:
             self._cond.notify_all()
 
     async def subscribe(self) -> AsyncIterator[str]:
-        i = 0
+        seen = 0
         while True:
             async with self._cond:
-                while i >= len(self.events) and not self.finished:
+                while seen >= self._count and not self.finished:
                     await self._cond.wait()
-                batch = self.events[i:]
-                i = len(self.events)
+                missed = self._count - seen
+                if missed > len(self._recent):
+                    # It starts with message_start, on which the client starts the reply over.
+                    batch = self.so_far()
+                else:
+                    batch = list(self._recent)[len(self._recent) - missed :]
+                seen = self._count
                 finished = self.finished
             for e in batch:
                 yield e
-            if finished and i >= len(self.events):
+            if finished and seen >= self._count:
                 return
 
 
+class ChatBusyError(Exception):
+    """Something else is changing this chat."""
+
+
 class Generations:
-    """Running replies by chat id. At most one per chat."""
+    """Running replies by chat id, at most one per chat, and claims on chats."""
 
     def __init__(self) -> None:
         self._running: dict[str, Generation] = {}
+        # Chats something else is done with, or a reply is being prepared in.
+        self._claimed: dict[str, asyncio.Future[None]] = {}
+        # The ids of what those replies are prepared for.
+        self._preparing: dict[str, str] = {}
+        # Of these, the chats where Stop came before the reply began.
+        self._stop_first: set[str] = set()
+        # Replies that are over, while the model writes their chat's title.
+        self._titling: dict[str, Generation] = {}
+        self._run, self._moments = secrets.token_hex(4), 0
+        self._permissions: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+    def moment(self) -> dict[str, Any]:
+        """Orders what clients are told of a chat: of two, the one with the higher `n` is newer,
+        whichever gets there first. Another `run` of the app begins anew."""
+        self._moments += 1
+        return {"run": self._run, "n": self._moments}
+
+    def permissions(self, chat_id: str) -> asyncio.Lock:
+        """Held while the tools a chat runs without asking are changed, and while a reply takes
+        them over: so each reply has those that are saved."""
+        return self._permissions.setdefault(chat_id, asyncio.Lock())
+
+    async def permit(
+        self,
+        chat_id: str,
+        before: Collection[str],
+        tools: Collection[str],
+        save: Callable[[], Awaitable[T]],
+    ) -> T:
+        """Have the chat run just `tools` without asking, which `save` saves, instead of those
+        saved `before`. Hold `permissions`.
+        What isn't in them any more asks from now on, even if saving fails; what is new doesn't ask
+        only once it is saved. What was saved before and asks all the same, as taking it back
+        failed, goes on asking."""
+        if gen := self._running.get(chat_id):
+            gen.approvals.allowed &= set(tools)
+        saved = await save()
+        if gen := self._running.get(chat_id):
+            gen.approvals.allowed |= set(tools) - set(before)
+        return saved
 
     def get(self, chat_id: str) -> Generation | None:
         return self._running.get(chat_id)
 
+    @contextlib.contextmanager
+    def claim(self, chat_id: str, request_id: str | None = None) -> Iterator[None]:
+        """Have the chat to oneself, to start a reply in it (for what was sent as `request_id`) or
+        to change it. Raises ChatBusyError if a reply is being written or another claim holds it."""
+        if chat_id in self._running or chat_id in self._claimed:
+            raise ChatBusyError
+        mine = self._claimed[chat_id] = asyncio.get_running_loop().create_future()
+        if request_id is not None:
+            self._preparing[chat_id] = request_id
+        try:
+            yield
+        finally:
+            del self._claimed[chat_id]
+            self._preparing.pop(chat_id, None)
+            self._stop_first.discard(chat_id)
+            mine.set_result(None)
+
+    def preparing(self, chat_id: str, request_id: str | None = None) -> bool:
+        """Whether a reply is being prepared in the chat (for what was sent as `request_id`)."""
+        found = self._preparing.get(chat_id)
+        return found is not None and request_id in (None, found)
+
+    def has(self, chat_id: str, request_id: str) -> bool:
+        """Whether the reply being prepared or written is for what was sent as `request_id`."""
+        gen = self._running.get(chat_id)
+        return self.preparing(chat_id, request_id) or (
+            gen is not None and gen.request_id == request_id
+        )
+
+    def stopped_first(self, chat_id: str) -> bool:
+        """Whether Stop came while the chat's reply is being prepared."""
+        return chat_id in self._stop_first
+
+    @contextlib.asynccontextmanager
+    async def take_over(self, chat_ids: list[str], wait: float = 5.0) -> AsyncIterator[None]:
+        """Claim chats that are going to be deleted: stops their replies, and waits for what else
+        is done with them. Raises ChatBusyError if one doesn't get free in time."""
+        with contextlib.ExitStack() as held:
+            for chat_id in dict.fromkeys(chat_ids):
+                self.take_title(chat_id)
+                if other := self._claimed.get(chat_id):
+                    await asyncio.wait({other}, timeout=wait)
+                if await self.stop(chat_id, wait) is False:
+                    raise ChatBusyError
+                held.enter_context(self.claim(chat_id))
+            yield
+
     def start(self, gen: Generation, run: Callable[[Generation], Awaitable[None]]) -> Generation:
-        self._running[gen.chat_id] = gen
+        chat_id = gen.chat_id
+        if chat_id in self._running:
+            raise ChatBusyError
+        self._running[chat_id] = gen
+        if self.stopped_first(chat_id):
+            gen.run.move(Phase.STOPPING)
+
+        def over() -> None:
+            if self._running.get(chat_id) is gen:
+                del self._running[chat_id]
+                if gen.title_from is not None:
+                    self._titling[chat_id] = gen
 
         async def wrapper() -> None:
+            gen.begun = True
             try:
+                if gen.run.stopping and (me := asyncio.current_task()):
+                    me.cancel()  # Stop came before this began
                 await run(gen)
             finally:
+                over()
+                if self._titling.get(chat_id) is gen:
+                    del self._titling[chat_id]
                 await gen.close()
-                if self._running.get(gen.chat_id) is gen:
-                    del self._running[gen.chat_id]
 
+        gen.on_over = over
         gen.task = asyncio.create_task(wrapper())
         return gen
 
-    async def stop(self, chat_id: str, wait: float = 5.0) -> bool:
+    def take_title(self, chat_id: str) -> str | None:
+        """Stop writing the chat's title, so the server is free for its next reply. Returns what
+        the title was made from, for that reply to do it."""
+        gen = self._titling.pop(chat_id, None)
+        if gen is None or gen.task is None:
+            return None
+        gen.task.cancel()
+        return gen.title_from
+
+    async def stop(
+        self, chat_id: str, wait: float = 5.0, message_id: str | None = None
+    ) -> bool | None:
+        """Stop the chat's reply, or only the one with `message_id` or sent for with it. True
+        once it is saved and nothing of it runs any more; False if that takes longer than `wait`
+        seconds (it goes on stopping), or it is still being prepared; None if none is written."""
+        if message_id is not None and self.preparing(chat_id, message_id):
+            self._stop_first.add(chat_id)
+            return False
         gen = self._running.get(chat_id)
         if gen is None or gen.task is None:
-            return False
-        gen.task.cancel()
-        with contextlib.suppress(Exception):
-            await asyncio.wait({gen.task}, timeout=wait)
+            return None
+        if message_id not in (None, gen.message_id, gen.request_id):
+            return None
+        if gen.run.phase is not Phase.FINALIZING and not gen.run.stopping:
+            # Only once: another cancel would interrupt the winding down.
+            gen.run.move(Phase.STOPPING)
+            if gen.begun:  # else a cancelled task would end without its cleanup: it sees the phase
+                gen.task.cancel()
+            await gen.emit("stopping", {})
+        deadline = time.monotonic() + wait
+        while self._running.get(chat_id) is gen:
+            if time.monotonic() >= deadline:
+                log.warning("A reply is still finishing its work %.0f s after Stop", wait)
+                return False
+            await asyncio.wait({gen.task}, timeout=0.02)
         return True
 
     async def stop_all(self) -> None:
-        for chat_id in list(self._running):
-            await self.stop(chat_id, wait=2.0)
+        for chat_id in list(self._titling):
+            self.take_title(chat_id)
+        await asyncio.gather(*(self.stop(c, wait=5.0) for c in list(self._running)))
+
+
+def uncertain_calls(messages: list[Message]) -> list[dict[str, Any]]:
+    """Calls nobody knows the outcome of. `messages`: oldest first. Only the same call made again
+    settles one, if the user allowed it knowing of the first (`confirmed`), or the user saying so
+    (`settled`)."""
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        for r in m.tool_calls or []:
+            for c in r.get("calls") or []:
+                if c.get("settled"):
+                    key = deed_key(c["name"], c.get("arguments"))
+                    out = [u for u in out if deed_key(u["name"], u.get("arguments")) != key]
+                elif c.get("ok") and c.get("confirmed"):
+                    out = [u for u in out if not settles(c, u)]
+                if is_uncertain(c):
+                    out.append(c)
+    return out
+
+
+def _as_run(calls: list[dict[str, Any]], tools: list[Tool]) -> list[dict[str, Any]]:
+    """The calls as CallRunner knows them: with the arguments the tool gets."""
+    by_name = {t.name: t for t in tools}
+    out = []
+    for c in calls:
+        args = c.get("arguments")
+        with contextlib.suppress(ArgumentError):
+            if tool := by_name.get(c["name"]):
+                args = normalize_arguments(tool, parse_arguments(args))
+        out.append({"name": c["name"], "arguments": args, "meta": c.get("meta") or {}})
+    return out
 
 
 async def run_reply(
@@ -725,143 +978,178 @@ async def run_reply(
     says that it is the chat's own workspace.
     `browser` is the chat's browser, for the browser tools.
     """
-    tools = tools or []
-    ids = [i for m in history for i in attachment_ids(m.content)]
-    own = await store.attachments(chat.id, ids, documents=folder is None) if ids else []
-    files = {**(files or {}), **{a.id: a for a in own}}
-    if folder is None:
-        # Nothing of a temporary chat is stored: run_python gets the files under these names.
-        name_files(list(files.values()))
-    if (model_info or {}).get("vision"):
-        for a in files.values():
-            if a.document is not None and not a.data:
-                a.pages = await asyncio.to_thread(_scan_pages, a)
-    # Kept from the chat's first reply in the folder, so the prompt doesn't change; changes to
-    # its instructions go with the user's messages instead. The chat's own workspace starts empty
-    # and has nothing to tell.
-    context = (
-        await asyncio.to_thread(
-            prepare, folder, work_dir, data_dir, [m.id for m in history if m.role == "user"]
-        )
-        if work_dir is not None and tools and not own_folder
-        else Prepared("")
-    )
-    # The skill tool only comes with something to load. Without the tool every skill is off.
-    has_tool = any(t.name == "skill" for t in tools)
-    known = (
-        await asyncio.to_thread(skills.find, data_dir, work_dir)
-        if has_tool or (work_dir is not None and tools)
-        else []
-    )
-    names_off = skills.off_of(settings)
-    found = [s for s in known if has_tool and s.name not in names_off]
-    if not found:
-        tools = [t for t in tools if t.name != "skill"]
-    # A helper needs a way to look at the folder.
-    for_helpers = helper_tools(tools, settings) if work_dir is not None else []
-    if not for_helpers:
-        tools = [t for t in tools if t.name != "task"]
-    body = build_body(
-        chat,
-        settings,
-        model,
-        history,
-        tools,
-        model_info=model_info,
-        attachments=files,
-        keeps_files=folder is not None,
-        work_dir=work_dir,
-        uploads=folder / UPLOADS if folder is not None and work_dir is not None else None,
-        folder_context=context.text,
-        notes=context.notes,
-        skills_section=skills.prompt_section(found, [s for s in known if s not in found]),
-        own_folder=own_folder,
-    )
-    override = ((model_info or {}).get("override") or {}).get("params") or {}
-    text_tools = bool(override.get("text_tool_calls", settings.get("text_tool_calls")))
     state = ReplyState()
+    fit = ContextFit()
+    run = gen.run
+    gen.title_from = title_from
     started = time.perf_counter()
     finish_reason = "stop"
     status = "done"
     error: str | None = None
 
-    async def save() -> None:
-        state.end_thinking()
-        state.finish_calls()
-        reply.content = "".join(state.content)
-        reply.reasoning = "".join(state.reasoning) or None
+    async def save(ended: bool) -> None:
+        """Keep the reply as it is. Until it has `ended`, this is for when the app is closed."""
+        if ended:
+            reply.content = "".join(state.content)
+            reply.reasoning = "".join(state.reasoning) or None
         reply.tool_calls = [r.to_json() for r in state.rounds] or None
-        reply.stats = {
-            **{k: v for k, v in state.usage.items() if v is not None},
-            "status": status,
-            "finish_reason": finish_reason,
-            "think_ms": state.think_ms,
-            "duration_ms": round((time.perf_counter() - started) * 1000),
-            **({"error": error} if error else {}),
-            **({"context_trimmed": state.context_trimmed} if state.context_trimmed else {}),
+        stats = {
             **fit.stats(),
+            **({"context_trimmed": state.context_trimmed} if state.context_trimmed else {}),
         }
+        if state.summary is not None:
+            stats["compaction"] = {"summary": state.summary, "rounds": state.compacted}
+        if ended:
+            stats |= {
+                **{k: v for k, v in state.usage.items() if v is not None},
+                "status": status,
+                "finish_reason": finish_reason,
+                "think_ms": state.think_ms,
+                "duration_ms": round((time.perf_counter() - started) * 1000),
+                **({"error": error} if error else {}),
+            }
+        else:
+            stats = {**(reply.stats or {}), **stats}
+        reply.stats = stats
         await store.save_message(reply)
+        await store.add_events(reply, run.take())
 
-    async def progress() -> None:
-        """Keep what the reply did so far, in case the app is closed before it ends."""
-        reply.tool_calls = [r.to_json() for r in state.rounds]
-        reply.stats = {**(reply.stats or {}), **fit.stats()}
-        await store.save_message(reply)
-
-    left_out, chars_per_token = from_stats([m.stats or {} for m in history])
-    ctx = ToolContext(
-        http=http,
-        settings=settings,
-        next_cite=next_citation(history),
-        data_dir=data_dir,
-        folder=folder,
-        work_dir=work_dir,
-        own_folder=own_folder,
-        instructions_shown=instructions_shown(history, left_out=left_out),
-        files_seen=files_seen(history),
-        checkpoint=Checkpoint(folder, reply.id, work_dir)
-        if folder is not None and work_dir is not None
-        else None,
-        browser=browser,
-        uploads=[]
-        if folder
-        else [(a.stored, "", a.data if a.document is None else a.document) for a in files.values()],
-    )
-
-    timeouts, vision = settings.get("timeouts"), bool((model_info or {}).get("vision"))
-    # A server that rejects these optional fields gets the request again without them.
-    optional = [
-        *think_fields(chat.params.get("think"), model, (model_info or {}).get("kind")),
-        "return_progress",
-    ]
-    if work_dir is not None and any(t.name == "task" for t in tools):
-        ctx.run_task = make_runner(
-            http=http,
-            ep=ep,
-            body=body,
-            tools=for_helpers,
-            ctx=ctx,
+    async def write() -> str:
+        """Prepare the request and stream the reply. Returns the finish reason."""
+        nonlocal fit, tools, files
+        tools = tools or []
+        ids = [i for m in history for i in attachment_ids(m.content)]
+        own = await store.attachments(chat.id, ids, documents=folder is None) if ids else []
+        files = {**(files or {}), **{a.id: a for a in own}}
+        if folder is None:
+            # Nothing of a temporary chat is stored: run_python gets the files under these names.
+            name_files(list(files.values()))
+        if (model_info or {}).get("vision"):
+            for a in files.values():
+                if a.document is not None and not a.data:
+                    a.pages = await asyncio.to_thread(_scan_pages, a)
+        # Kept from the chat's first reply in the folder, so the prompt doesn't change; changes to
+        # its instructions go with the user's messages instead. The chat's own workspace starts
+        # empty and has nothing to tell.
+        context = (
+            await to_end(
+                prepare, folder, work_dir, data_dir, [m.id for m in history if m.role == "user"]
+            )
+            if work_dir is not None and tools and not own_folder
+            else Prepared("")
+        )
+        # The skill tool only comes with something to load. Without the tool every skill is off.
+        has_tool = any(t.name == "skill" for t in tools)
+        known = (
+            await asyncio.to_thread(skills.find, data_dir, work_dir)
+            if has_tool or (work_dir is not None and tools)
+            else []
+        )
+        names_off = skills.off_of(settings)
+        found = [s for s in known if has_tool and s.name not in names_off]
+        if not found:
+            tools = [t for t in tools if t.name != "skill"]
+        # A helper needs a way to look at the folder.
+        for_helpers = helper_tools(tools, settings) if work_dir is not None else []
+        if not for_helpers:
+            tools = [t for t in tools if t.name != "task"]
+        seen, summarised = compact.view(history)
+        for m in reversed(summarised):
+            # Notices about changed instructions are still news to a model that lost them.
+            if note := context.notes.pop(m.id, None):
+                first = seen[0].id
+                context.notes[first] = "\n\n".join(n for n in (note, context.notes.get(first)) if n)
+        body = build_body(
+            chat,
+            settings,
+            model,
+            seen,
+            tools,
+            model_info=model_info,
+            attachments=files,
+            keeps_files=folder is not None,
             work_dir=work_dir,
+            uploads=folder / UPLOADS if folder is not None and work_dir is not None else None,
             folder_context=context.text,
-            instructions=str(override.get("instructions") or "").strip(),
-            context_len=(model_info or {}).get("context_len"),
-            text_tools=text_tools,
-            retry_without=optional,
-            timeouts=timeouts,
-            vision=vision,
+            notes=context.notes,
+            skills_section=skills.prompt_section(found, [s for s in known if s not in found]),
+            own_folder=own_folder,
+        )
+        override = ((model_info or {}).get("override") or {}).get("params") or {}
+        text_tools = bool(override.get("text_tool_calls", settings.get("text_tool_calls")))
+        left_out, chars_per_token = from_stats([m.stats or {} for m in history])
+        ctx = ToolContext(
+            http=http,
+            settings=settings,
+            next_cite=next_citation(history),
+            data_dir=data_dir,
+            folder=folder,
+            work_dir=work_dir,
+            own_folder=own_folder,
+            instructions_shown=instructions_shown(seen, left_out=left_out),
+            files_seen=files_seen(history),
+            # Of the whole chat, not only this branch: what a call did outside the chat is there
+            # whichever version of a message is shown.
+            uncertain=_as_run(uncertain_calls(await store.messages(chat.id)), tools),
+            checkpoint=Checkpoint(folder, reply.id, work_dir)
+            if folder is not None and work_dir is not None
+            else None,
+            browser=browser,
+            uploads=[]
+            if folder
+            else [
+                (a.stored, "", a.data if a.document is None else a.document) for a in files.values()
+            ],
         )
 
-    def forget_instructions(left_out: int) -> None:
-        rounds = [r.to_json() for r in state.rounds]
-        ctx.instructions_shown = instructions_shown(history, rounds, left_out)
+        timeouts, vision = settings.get("timeouts"), bool((model_info or {}).get("vision"))
+        # A server that rejects these optional fields gets the request again without them.
+        optional = [
+            *think_fields(chat.params.get("think"), model, (model_info or {}).get("kind")),
+            "return_progress",
+        ]
+        if work_dir is not None and any(t.name == "task" for t in tools):
+            ctx.run_task = make_runner(
+                http=http,
+                ep=ep,
+                body=body,
+                tools=for_helpers,
+                ctx=ctx,
+                work_dir=work_dir,
+                folder_context=context.text,
+                instructions=str(override.get("instructions") or "").strip(),
+                context_len=(model_info or {}).get("context_len"),
+                text_tools=text_tools,
+                retry_without=optional,
+                timeouts=timeouts,
+                vision=vision,
+            )
 
-    fit = ContextFit(
-        (model_info or {}).get("context_len"), left_out, chars_per_token, forget_instructions
-    )
+        def forget_instructions(left_out: int) -> None:
+            rounds = [r.to_json() for r in state.rounds[state.compacted :]]
+            ctx.instructions_shown = instructions_shown(seen, rounds, left_out)
 
-    try:
-        finish_reason = await run_loop(
+        async def summarise(messages: list[dict[str, Any]], rounds: int) -> str | None:
+            nonlocal seen
+            log.info("Summarising the older part of a conversation that got too long")
+            done = [r.to_json() for r in state.rounds]
+            text = await compact.write(
+                http,
+                ep,
+                model,
+                messages,
+                compact.facts(history, done, uncertain_calls(history)),
+                context_len=fit.context_len,
+                seconds=float((settings.get("timeouts") or {}).get("first_token") or 600),
+            )
+            if text is not None:
+                seen = []  # the model sees none of it any more
+            return text
+
+        fit = ContextFit(
+            (model_info or {}).get("context_len"), left_out, chars_per_token, forget_instructions
+        )
+        return await run_loop(
             gen.emit,
             http=http,
             ep=ep,
@@ -877,29 +1165,68 @@ async def run_reply(
             approvals=gen.approvals,
             timeouts=timeouts,
             vision=vision,
-            progress=progress,
+            progress=lambda: save(ended=False),
             fit=fit,
+            compact=summarise,
+            run=run,
         )
+
+    # From here to `gen.over()`, whatever goes wrong ends in a reply that says so.
+    try:
+        finish_reason = await write()
+        run.move(Phase.FINALIZING)
     except asyncio.CancelledError:
+        run.move(Phase.STOPPING)
         status, finish_reason = "stopped", "cancelled"
     except UpstreamError as exc:
         status, error = "error", str(exc)
-    except Exception:
+    except Exception as exc:
         log.exception("reply failed")
+        run.record("failed", kind=type(exc).__name__)
         status, error = "error", "Internal error while streaming the reply"
+    if run.stopping:
+        # Also when something failed because of that.
+        status, finish_reason, error = "stopped", "cancelled", None
+    run.move(Phase.FINALIZING)
 
-    # Saving must finish even if a second cancel arrives.
-    await asyncio.shield(save())
-    gen.replied = True
+    state.end_thinking()
+    for call in state.finish_calls():
+        await gen.emit(
+            "tool_result",
+            {
+                "call_id": call["id"],
+                "ok": False,
+                "status": call["status"],
+                "summary": call["summary"],
+                "meta": call.get("meta") or {},
+                "duration_ms": 0,
+                "cached": False,
+            },
+        )
+    try:
+        # Saving must finish even if it is cancelled.
+        await unbroken(save(ended=True))
+    except Exception as exc:
+        log.exception("a reply couldn't be saved")
+        run.record("save_failed", kind=type(exc).__name__)
+        status = "error"
+        error = "The reply couldn't be saved. What its tools did stands. Is the disk full?"
+    run.move({"done": Phase.COMPLETED, "stopped": Phase.STOPPED}.get(status, Phase.FAILED))
+    with contextlib.suppress(Exception):
+        await unbroken(store.add_events(reply, run.take()))
+    if status != "done" or not settings.get("auto_title", True):
+        gen.title_from = None
+    gen.over()
     if status == "error":
         await gen.emit("error", {"message": error})
     else:
         # think_ms: the server's own measure, right even for a tab that attached late.
         await gen.emit("done", {"finish_reason": finish_reason, "think_ms": state.think_ms})
 
-    if title_from is not None and status == "done" and settings.get("auto_title", True):
-        title = await write_title(http, ep, model, title_from, "".join(state.content))
+    if gen.title_from is not None:
+        title = await write_title(http, ep, model, gen.title_from, "".join(state.content))
         current = await store.get(chat.id)
+        gen.title_from = None
         # Only if the user hasn't renamed the chat in the meantime.
         if title and current and current.title == chat.title:
             await store.update(chat.id, title=title)

@@ -17,7 +17,8 @@ import {
   BookIcon,
 } from "@/components/icons";
 import { Markdown } from "@/components/Markdown";
-import { useThisChat, type ToolCall } from "./store";
+import type { Answer } from "./permissions";
+import { isPending, useThisChat, type ToolCall } from "./store";
 import { useFileLink, usePreview } from "@/features/preview/store";
 import { FILE_WRITERS } from "./derive";
 import { QuestionCard } from "./QuestionCard";
@@ -89,8 +90,21 @@ export function Status({ call, extra }: { call: ToolCall; extra?: string }) {
   if (call.status === "skipped") {
     return <span className="ml-auto shrink-0 pl-2 text-xs text-text-faint">Skipped</span>;
   }
+  if (call.status === "queued") {
+    return <span className="ml-auto shrink-0 pl-2 text-xs text-text-faint">Waiting its turn</span>;
+  }
   if (call.status === "running") {
     return <Running startedAt={call.startedAt} />;
+  }
+  if (call.status === "unknown") {
+    return (
+      <span
+        title={`${call.summary ?? "Interrupted"}. It may have done part of its work, or all of it.`}
+        className="ml-auto shrink-0 pl-2 text-xs text-danger"
+      >
+        Cut off: may have run
+      </span>
+    );
   }
   if (call.status === "cancelled") {
     return <span className="ml-auto text-xs text-text-faint">Cancelled</span>;
@@ -113,7 +127,7 @@ export function WebSearchCard({ call }: { call: ToolCall }) {
   const query = (call.meta?.query as string | undefined) ?? arg(call, "query");
   const problems = (call.meta?.problems as string[] | undefined) ?? [];
   const canOpen = results.length > 0;
-  const title = call.status === "running" ? "Searching the web" : "Searched the web";
+  const title = isPending(call) ? "Searching the web" : "Searched the web";
   return (
     <div className={card}>
       <button
@@ -174,7 +188,7 @@ export function FetchPageCard({ call }: { call: ToolCall }) {
   return (
     <div className={`${card} ${row}`}>
       <PageIcon size={16} className="shrink-0 text-accent" />
-      <span className="shrink-0">{call.status === "running" ? "Reading page" : "Read page"}</span>
+      <span className="shrink-0">{isPending(call) ? "Reading page" : "Read page"}</span>
       {isHttp ? (
         <a
           href={url}
@@ -212,7 +226,7 @@ export function BrowserCard({ call }: { call: ToolCall }) {
   const more = steps.length > 0 || !!failed;
   const open = more && (opened ?? waiting);
   const label = url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
-  const running = call.status === "running";
+  const running = isPending(call);
   const wantsLocal = waiting && !!m.local;
   const find = m.find as string | undefined;
   const title =
@@ -319,6 +333,20 @@ export function BrowserCard({ call }: { call: ToolCall }) {
 const pre =
   "max-h-60 overflow-auto rounded-lg bg-sidebar p-3 font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-text-soft";
 
+/** In place of the buttons, from when the user answers until the reply goes on. */
+export function AnswerSent({ answer }: { answer: Answer }) {
+  return (
+    <p
+      role="status"
+      className="border-t border-surface-2 px-3.5 py-2.5 text-[12.5px] text-text-muted"
+    >
+      {answer.state === "checking"
+        ? "No answer from the app yet. Checking whether yours got there…"
+        : "Sending your answer…"}
+    </p>
+  );
+}
+
 /** Run / Skip buttons for a call that waits for the user. */
 function ApprovalBar({
   call,
@@ -334,18 +362,70 @@ function ApprovalBar({
   question?: string;
 }) {
   const answer = useThisChat((s) => s.answerTool);
+  const sent = useThisChat((s) => s.answers[call.approvalId ?? ""]);
+  const again = call.meta?.asked_again === true;
+  // Asked again: a second click meant for the question before must not answer this one.
+  const [ready, setReady] = useState<string | undefined>();
+  const [checked, setChecked] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setReady(call.approvalId), 700);
+    return () => clearTimeout(t);
+  }, [call.approvalId]);
   if (call.status !== "needs_approval") return null;
+  if (sent && sent.state !== "open") return <AnswerSent answer={sent} />;
+  // Its question comes with the reply's events, right after the chat is loaded.
+  const unknown = !call.approvalId;
+  const tooSoon = again && ready !== call.approvalId;
   // A private file: "always allow" doesn't hold for it.
   const alwaysAsks = call.meta?.always_asks === true;
-  const btn = "h-8 rounded-lg px-3 text-[13px]";
+  // Earlier steps in the browser nobody knows the outcome of.
+  const unsettled = Array.isArray(call.meta?.unsettled) ? (call.meta.unsettled as string[]) : [];
+  const btn = "h-8 rounded-lg px-3 text-[13px] disabled:opacity-50";
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-surface-2 px-3.5 py-2.5">
+      {again && (
+        <p role="alert" className="w-full text-[12.5px] text-danger">
+          This changed after you were asked, so nothing was done. Have another look.
+        </p>
+      )}
+      {unsettled.length > 0 && (
+        <div role="alert" className="w-full text-[12.5px] text-danger">
+          It isn&apos;t known whether this was done before, so check the page:
+          <ul className="list-disc pl-5">
+            {unsettled.map((s) => (
+              <li key={s} className="break-words">
+                {s}
+              </li>
+            ))}
+          </ul>
+          <label className="mt-1 flex items-center gap-2 text-text-soft">
+            <input
+              type="checkbox"
+              checked={checked}
+              onChange={(e) => setChecked(e.target.checked)}
+            />
+            I&apos;ve checked. Don&apos;t warn about it again
+          </label>
+        </div>
+      )}
+      {call.meta?.uncertain === true && !unsettled.length && (
+        <p role="alert" className="w-full text-[12.5px] text-danger">
+          A call like this one was cut off before and may already have done its work. Running this
+          could do it twice.
+        </p>
+      )}
+      {sent?.error && (
+        <p role="alert" className="w-full text-[12.5px] text-danger">
+          {sent.error}
+        </p>
+      )}
       <span className="mr-auto text-[12.5px] text-text-muted">
         {question ?? `Run ${what}?`}
-        {alwaysAsks && ` ${reason}`}
+        {alwaysAsks && !call.meta?.uncertain && ` ${reason}`}
       </span>
       <button
         type="button"
+        disabled={unknown}
         onClick={() => void answer(call.id, false)}
         className={`${btn} border border-border text-text-soft hover:bg-surface-2`}
       >
@@ -354,6 +434,7 @@ function ApprovalBar({
       {!alwaysAsks && (
         <button
           type="button"
+          disabled={unknown || tooSoon}
           onClick={() => void answer(call.id, true, true)}
           data-tip="Run this tool without asking for the rest of this chat"
           className={`${btn} border border-border text-text-soft hover:bg-surface-2`}
@@ -363,7 +444,8 @@ function ApprovalBar({
       )}
       <button
         type="button"
-        onClick={() => void answer(call.id, true)}
+        disabled={unknown || tooSoon}
+        onClick={() => void answer(call.id, true, false, checked)}
         className={`${btn} bg-accent text-white hover:brightness-110`}
       >
         Run
@@ -399,7 +481,7 @@ export function PythonCard({ call }: { call: ToolCall }) {
   const firstLine = code.split("\n").find((l) => l.trim()) ?? "";
   const title = waiting
     ? "Wants to run Python"
-    : call.status === "running"
+    : isPending(call)
       ? "Running Python"
       : call.status === "skipped"
         ? "Python (skipped)"
@@ -472,8 +554,11 @@ export function SkillCard({ call }: { call: ToolCall }) {
   const file = (m.file as string | null | undefined) ?? (arg(call, "file") || null);
   const text = (m.text as string | undefined) ?? "";
   const inFolder = m.source === "folder";
-  const title =
-    call.status === "running" ? "Loading a skill" : file ? "Read from the skill" : "Used the skill";
+  const title = isPending(call)
+    ? "Loading a skill"
+    : file
+      ? "Read from the skill"
+      : "Used the skill";
   return (
     <div className={card}>
       <button
@@ -523,7 +608,7 @@ export function CommandCard({ call }: { call: ToolCall }) {
   const firstLine = command.split("\n").find((l) => l.trim()) ?? "";
   const title = waiting
     ? "Wants to run a command"
-    : call.status === "running"
+    : isPending(call)
       ? "Running a command"
       : call.status === "skipped"
         ? "Command (skipped)"
@@ -686,11 +771,13 @@ export function FileToolCard({ call }: { call: ToolCall }) {
   const showFile = useFileLink();
   const title = waiting
     ? `Wants to ${verb}`
-    : call.status === "error"
-      ? `Couldn't ${verb}`
-      : call.status === "skipped" || call.status === "cancelled"
-        ? `Didn't ${verb}`
-        : label;
+    : call.status === "queued"
+      ? `Going to ${verb}`
+      : call.status === "error"
+        ? `Couldn't ${verb}`
+        : call.status === "skipped" || call.status === "cancelled"
+          ? `Didn't ${verb}`
+          : label;
   const saving = call.name === "browser_save";
   const copying = call.name === "copy_file";
   const saved = saving || copying ? ((call.meta?.path as string | undefined) ?? "") : "";
@@ -976,10 +1063,11 @@ function summaryOf(calls: ToolCall[]): string {
  */
 export function ToolGroup({ calls }: { calls: ToolCall[] }) {
   const waiting = calls.some((c) => c.status === "needs_approval");
-  const running = calls.find((c) => c.status === "running");
+  const running = calls.find((c) => c.status === "running") ?? calls.find(isPending);
   const [opened, setOpen] = useState<boolean | null>(null);
   const open = opened ?? waiting;
-  const failed = calls.filter((c) => c.ok === false).length;
+  const unsure = calls.filter((c) => c.status === "unknown").length;
+  const failed = calls.filter((c) => c.ok === false).length - unsure;
   const ms = calls.reduce((t, c) => t + (c.cached ? 0 : (c.durationMs ?? 0)), 0);
   const images = open
     ? []
@@ -1004,6 +1092,7 @@ export function ToolGroup({ calls }: { calls: ToolCall[] }) {
             <Running startedAt={running.startedAt} />
           ) : (
             <span className="ml-auto shrink-0 pl-2 text-xs text-text-faint">
+              {unsure > 0 && <span className="text-danger">{unsure} cut off · </span>}
               {failed > 0 && <span className="text-danger">{failed} failed · </span>}
               {ms > 0 && seconds(ms)}
             </span>

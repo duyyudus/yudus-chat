@@ -67,6 +67,7 @@ def create_app(
         app.state.chats = Chats(app.state.db, backups=backups, files=files)
         if backups:
             backups.start()
+        await app.state.chats.saved.forget_events()
         app.state.generations = Generations()
         app.state.browsers = Browsers(data_dir)
         app.state.tools = default_registry()

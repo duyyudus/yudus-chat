@@ -38,8 +38,9 @@ Built and covered by tests, with no record of a try against the real thing:
 
 ## To decide
 
-- **Automatic compaction**: when leaving out tool results isn't enough, the model would summarise the older part (with the files changed, decisions and task list) and go on in the same chat. A card would show the summary, and a summary would belong to its place in the chat, so branches work. Worth it for long jobs nobody watches.
+- **Background and resumable tasks**: the last step of the [reliability review](AGENT_RELIABILITY_REVIEW.md). After a crash the model knows what each call did, and the user can say "go on". Open: whether the app should go on by itself, what it may do then without anyone to ask, and where such tasks are shown.
+- **Connect to an MCP server from the chat** (wanted, for later): the user pastes a server's URL, and a tool lets the model connect to it, instead of adding it in Settings first. A card asks "Connect to mcp.exa.ai?", always, and the server's tools are then there in that chat, each call asking as usual. Only addresses the user typed: a page the model reads must not be able to talk it into connecting somewhere. Open: whether the server is kept for other chats (added to Settings), servers that need a key or a sign-in, and that new tools change the prompt in the middle of a chat.
+- **Left from the reliability review**: MCP servers that reconnect by themselves, browser tabs that survive a browser crash, a time limit and Stop per helper, the skill version a reply used, a hint when a branch and the folder's files no longer match, and saying that a call waits for another chat's command (it shows as running).
 - **The summary for "Continue in a new chat" misses the work**: it reads the text only, not which files were changed, which commands ran, or the task list.
 - **JS bundle size**: the main file is about 1.3 MB (Shiki and KaTeX). Loading the Markdown renderer on demand would help if start-up is ever slow.
-- **Request log**: the original plan had one line per request and tool call, without message content. It was never built. Worth it only if problems are hard to trace.
 - **Long chat lists**: the sidebar renders every chat. Virtualize it if it gets slow.

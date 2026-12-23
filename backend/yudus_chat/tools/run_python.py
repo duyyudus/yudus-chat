@@ -34,9 +34,10 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from weakref import WeakValueDictionary
 
+from .. import workspace
 from ..chat_files import IMAGE_TYPES, OWN_NAMES, UPLOADS, write_upload
+from ..settle import Halt, settled, to_end
 from .registry import Tool, ToolContext, ToolResult
 
 ENV_DIRNAME = "python-env"
@@ -131,8 +132,6 @@ except BaseException as e:
 _env_lock = asyncio.Lock()
 # Installs under way: they finish (and keep the lock) even when the reply is stopped.
 _installs: set[asyncio.Task[tuple[bool, str]]] = set()
-# One run at a time in a chat's folder, so each card shows its own images.
-_folder_locks: WeakValueDictionary[Path, asyncio.Lock] = WeakValueDictionary()
 # Snippets running now; the venv is not reset under them.
 _active = 0
 # Windows: don't flash a console window for each process.
@@ -243,6 +242,10 @@ async def add_packages(data_dir: Path, packages: list[str]) -> tuple[bool, str]:
     return await asyncio.shield(task)
 
 
+class EnvError(RuntimeError):
+    nothing_done = True  # the code didn't run
+
+
 async def ensure_env(data_dir: Path | None) -> Path:
     """The interpreter snippets run on. Without a data dir (tests), the app's own Python."""
     if data_dir is None:
@@ -250,9 +253,9 @@ async def ensure_env(data_dir: Path | None) -> Path:
     venv = env_dir(data_dir)
     async with _env_lock:
         if not env_python(venv).exists():
-            ok, log = await asyncio.to_thread(create_env, venv)
+            ok, log = await to_end(create_env, venv)
             if not ok or not env_python(venv).exists():
-                raise RuntimeError(f"Couldn't create the Python environment: {log[-500:]}")
+                raise EnvError(f"Couldn't create the Python environment: {log[-500:]}")
     return env_python(venv)
 
 
@@ -445,7 +448,9 @@ def _run_snippet(
     uploads: list[tuple[str, str, bytes]],
     work_dir: Path | None = None,
     list_made: bool = False,
+    halt: Halt | None = None,
 ) -> RunOutput:
+    halt = halt or Halt()
     home = tempfile.mkdtemp(prefix="yudus-py-")
     try:
         code_path = Path(home, "snippet.py")
@@ -460,6 +465,7 @@ def _run_snippet(
         list_made = list_made or own
         before = image_files(workdir, own, list_made)
         code_path.write_text(code, encoding="utf-8")
+        halt.check()
         # -u: what it printed before being stopped isn't lost in a buffer.
         proc = subprocess.Popen(
             [
@@ -475,6 +481,8 @@ def _run_snippet(
             start_new_session=sys.platform != "win32",
         )
         started.append(proc)
+        if halt.is_set():  # stopped while it was starting
+            _kill(proc)
         out: dict[str, tuple[bytes, bool]] = {}
 
         def drain(name: str, stream: Any) -> None:
@@ -505,6 +513,7 @@ def _run_snippet(
                 proc.wait(5)
         for t in threads:
             t.join(5)
+        halt.check()
 
         def text(name: str) -> tuple[str, bool]:
             raw, cut = out.get(name, (b"", False))
@@ -567,24 +576,18 @@ async def run_code(
     it. `list_made`: say which files it made in `work_dir` too.
     """
     started: list[subprocess.Popen[bytes]] = []
-    try:
-        return await asyncio.to_thread(
-            _run_snippet,
-            python,
-            code,
-            limit,
-            cap,
-            started,
-            folder,
-            uploads or [],
-            work_dir,
-            list_made,
-        )
-    except asyncio.CancelledError:
-        # Stopped by the user: the thread ends once the process is gone.
+
+    def kill() -> None:
         for p in started:
             _kill(p)
-        raise
+
+    # Stopped by the user: this ends once the process is gone.
+    return await settled(
+        lambda halt: _run_snippet(
+            python, code, limit, cap, started, folder, uploads or [], work_dir, list_made, halt
+        ),
+        kill,
+    )
 
 
 def format_output(o: RunOutput, timeout: float, kept: bool = True) -> str:
@@ -662,8 +665,8 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             ok=False,
         )
     where = ctx.work_dir or ctx.folder
-    lock = _folder_locks.setdefault(where, asyncio.Lock()) if where else asyncio.Lock()
-    async with lock:
+    # One run at a time in a folder: it may change any file, and each card shows its own images.
+    async with workspace.claim(where, alone=True):
         if packages:
             if ctx.data_dir is None:
                 return ToolResult("Error: no environment to install into.", ok=False)
@@ -720,6 +723,7 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         meta=meta,
         ok=ok,
         model_images=for_model(o.images),
+        uncertain=o.timed_out,
     )
 
 
@@ -746,6 +750,7 @@ TOOL = Tool(
         "required": ["code"],
     },
     run=run,
+    changes=True,
     aliases={
         "python": "code",
         "script": "code",

@@ -231,7 +231,9 @@ function HeaderActions({
   const hasBrowser = tools?.some((t) => t.name === "browser_open" && t.available) ?? false;
   const [menu, setMenu] = useState(false);
   const [renaming, setRenaming] = useState(false);
-  const [keepErr, setKeepErr] = useState<string | null>(null);
+  const keepState = useChat((s) => s.keepState);
+  const [keepFailed, setKeepFailed] = useState<{ chatId: string; why: string } | null>(null);
+  const keepErr = keepFailed && keepFailed.chatId === chat?.id ? keepFailed.why : null;
 
   const iconBtn =
     "flex size-9 items-center justify-center rounded-lg text-text-muted hover:bg-surface aria-[pressed=true]:bg-surface aria-[expanded=true]:bg-surface";
@@ -285,17 +287,25 @@ function HeaderActions({
             <DashedBubbleIcon size={14} />
             <span className="@max-[640px]:hidden">Temporary chat</span>
           </span>
+          {keepErr && !keepState && (
+            <span role="alert" className="text-[12.5px] whitespace-nowrap text-danger">
+              Not saved
+            </span>
+          )}
           <button
             type="button"
-            disabled={streaming}
+            disabled={streaming || !!keepState}
             data-tip={keepErr ?? "Save this chat to the sidebar"}
             onClick={() => {
-              setKeepErr(null);
-              keep().catch((e: unknown) => setKeepErr(e instanceof Error ? e.message : String(e)));
+              const chatId = chat.id;
+              setKeepFailed(null);
+              keep().catch((e: unknown) =>
+                setKeepFailed({ chatId, why: e instanceof Error ? e.message : String(e) }),
+              );
             }}
             className="h-8 rounded-lg border border-border px-2.5 text-[12.5px] whitespace-nowrap text-text-soft hover:bg-surface disabled:opacity-50"
           >
-            Keep this chat
+            {keepState ? "Saving…" : "Keep this chat"}
           </button>
         </>
       )}

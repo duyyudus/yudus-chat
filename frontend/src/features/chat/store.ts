@@ -11,13 +11,15 @@ import { persist } from "zustand/middleware";
 import { useUi } from "@/app/ui";
 import {
   createChat,
-  deleteChat,
+  discardChat,
   getChat,
   keepChat,
   stopChat,
+  withdraw,
   updateChat,
   uploadAttachment,
   type AttachmentMeta,
+  type ChatFull,
   type ChatMeta,
   type ChatPatch,
   type Params,
@@ -25,12 +27,16 @@ import {
   type ServerRound,
   type ToolCallStatus,
   type ToolSwitches,
+  ApiError,
   answerToolCall,
+  isNotSaved,
+  isRefusal,
   undoReply,
 } from "@/lib/api";
 import { streamChat, type ChatEvent, type StreamRequest, type Usage } from "@/lib/chatStream";
 import type { PendingFile } from "@/lib/files";
 import { chatsKey, queryClient, refreshChatList } from "@/lib/queryClient";
+import { permissions, type Answer } from "./permissions";
 import { childrenIndex, newestLeaf, pathTo } from "./tree";
 
 export interface Selection {
@@ -58,6 +64,10 @@ export interface ToolCall {
   ok?: boolean;
   summary?: string;
   meta?: Record<string, unknown>;
+  /** The open question about it, while it needs approval. */
+  approvalId?: string;
+  /** What "Always allow" answers, if that isn't just the question. */
+  alwaysId?: string;
   /** When it started running (ms since 1970), while it runs. */
   startedAt?: number;
   durationMs?: number;
@@ -87,10 +97,16 @@ export interface Msg {
   status: MessageStatus;
   createdAt: string;
   error?: string;
+  /** Nobody knows how it went on: the backend couldn't be reached. It can be asked again. */
+  unsure?: boolean;
   finishReason?: string;
   usage?: Usage;
   /** Older tool results left out of the request to fit the context. */
   contextTrimmed?: number;
+  /** What the model has of the older conversation from this reply on, instead of all of it. */
+  compacted?: string;
+  /** The model is summing up the older conversation. */
+  compacting?: boolean;
   /** While waiting: how much of the prompt the server has read (0 to 1), if it says. */
   promptProgress?: number;
   /** When reasoning started streaming (client clock), and how long it took once it ended. */
@@ -122,6 +138,12 @@ export interface ChatState {
   messages: Record<string, Msg>;
   leafId: string | null;
   streaming: boolean;
+  /** Stop was asked for, but something the reply started is still being finished. */
+  stopping: boolean;
+  /** The backend didn't answer when asked to stop, so the reply may go on. */
+  stopFailed: boolean;
+  /** The reply being written is on another branch than the one the user went to. */
+  aside: boolean;
   loading: boolean;
   loadError: string | null;
   /** New-chat screen: start the next chat as a temporary one. */
@@ -130,22 +152,41 @@ export interface ChatState {
   draft: Draft;
   /** Text the new chat's message box starts with ("Continue in a new chat"). */
   prefill: string | null;
+  /** A message stopped before it was sent, for the message box to take back. */
+  unsent: Unsent | null;
+  /** A message wasn't sent, as it isn't known yet what became of one before it. */
+  held: boolean;
+  /** The temporary chat is being kept. "unsure": an answer to that was lost, so it may be saved. */
+  keepState: "asked" | "unsure" | null;
+  /** Tools that may run without asking: it isn't known (yet) what became of "Always allow". */
+  maybeAllowed: string[];
+  /** What became of the user's answers to tool calls, by question (`approvalId`). */
+  answers: Record<string, Answer>;
 
   open: (chatId: string) => Promise<void>;
   newChat: (opts?: { temporary?: boolean; prefill?: string; draft?: Draft }) => void;
   setTemporary: (on: boolean) => void;
   send: (text: string, selection: Selection, files?: PendingFile[]) => Promise<void>;
+  /** `unsent`, once. */
+  takeUnsent: () => Unsent | null;
   edit: (messageId: string, text: string, selection: Selection) => Promise<void>;
   /** `once`: use this model for this reply only; the chat keeps its own. */
   regenerate: (messageId: string, selection: Selection, once?: boolean) => Promise<void>;
   switchBranch: (messageId: string, dir: -1 | 1) => void;
   stop: () => void;
+  /** Find out what became of a reply that is `unsure`. */
+  reconnect: () => void;
   /** Run or skip a tool call that waits for approval; `always` allows the tool in this chat. */
-  answerTool: (callId: string, approve: boolean, always?: boolean) => Promise<void>;
+  answerTool: (
+    callId: string,
+    approve: boolean,
+    always?: boolean,
+    settled?: boolean,
+  ) => Promise<void>;
   /** Answer the model's question (the question tool), or skip it with null. */
-  answerQuestion: (callId: string, answer: string | null) => Promise<boolean>;
-  /** Undo a reply's file changes, and those of `replies` (the later ones the user was shown). */
-  undo: (messageId: string, replies: string[]) => Promise<void>;
+  answerQuestion: (callId: string, answer: string | null) => Promise<void>;
+  /** Undo a reply's file changes, and what else is in the plan the user was shown (`token`). */
+  undo: (messageId: string, token: string, keep: boolean) => Promise<void>;
   /** System prompt, sampling or title; before the chat exists this edits the draft. */
   update: (
     patch: Pick<
@@ -156,6 +197,7 @@ export interface ChatState {
       | "tools"
       | "skills"
       | "allow_tools"
+      | "ask_tools"
       | "pinned"
       | "work_dir"
     >,
@@ -165,6 +207,11 @@ export interface ChatState {
   dropIfOpen: (chatIds: string[]) => void;
 }
 
+export interface Unsent {
+  text: string;
+  files: PendingFile[];
+}
+
 const emptyDraft = (): Draft => ({ system_prompt: null, params: {}, tools: null });
 
 const blank = () => ({
@@ -172,10 +219,17 @@ const blank = () => ({
   messages: {},
   leafId: null,
   streaming: false,
+  stopping: false,
+  stopFailed: false,
+  aside: false,
   loading: false,
   loadError: null,
   draft: emptyDraft(),
   prefill: null,
+  unsent: null,
+  held: false,
+  keepState: null,
+  maybeAllowed: [],
 });
 
 /** A passage of a chat, and the message it is from. */
@@ -186,14 +240,47 @@ export interface Passage {
 }
 
 const tempId = () => `tmp-${crypto.randomUUID()}`;
+/** Whether a message has an id of ours: the backend doesn't have it (yet). */
+const isTemp = (id: string) => id.startsWith("tmp-");
+/** The id the backend is to give a message that has this one until then. */
+const realId = (temp: string) => temp.slice(4).replaceAll("-", "");
 const nowIso = () => new Date().toISOString();
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** What `ask` returns, if that is there in time and before `stop`; else it is given up. */
+const within = async <T>(
+  ms: number,
+  ask: (signal: AbortSignal) => Promise<T>,
+  stop?: AbortSignal,
+): Promise<T> => {
+  stop?.throwIfAborted();
+  const ctrl = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, no) => {
+    const giveUp = (why: unknown) => {
+      no(why);
+      ctrl.abort();
+    };
+    timer = setTimeout(() => giveUp(new Error("No answer")), ms);
+    stop?.addEventListener("abort", () => giveUp(stop.reason), { signal: ctrl.signal });
+  });
+  try {
+    return await Promise.race([ask(ctrl.signal), late]);
+  } finally {
+    clearTimeout(timer);
+    ctrl.abort(); // nobody listens to it any more
+  }
+};
 
 const nextFrame: (cb: () => void) => void =
   typeof requestAnimationFrame === "function"
     ? (cb) => requestAnimationFrame(cb)
     : (cb) => setTimeout(cb, 16);
 
-const isPending = (c: ToolCall) => c.status === "running" || c.status === "needs_approval";
+/** Not over yet: waiting for its turn or for the user, or running. */
+export const isPending = (c: ToolCall) =>
+  c.status === "queued" || c.status === "running" || c.status === "needs_approval";
 
 export function contentText(content: ServerMessage["content"]): string {
   if (typeof content === "string") return content;
@@ -248,6 +335,7 @@ export function fromServer(m: ServerMessage): Msg | null {
   if (s.error) msg.error = s.error;
   if (s.finish_reason) msg.finishReason = s.finish_reason;
   if (s.context_trimmed) msg.contextTrimmed = s.context_trimmed;
+  if (s.compaction) msg.compacted = s.compaction.summary;
   if (s.undone) msg.undone = true;
   if (s.think_ms != null) msg.thinkMs = s.think_ms;
   if (s.completion_tokens != null || s.tok_per_s != null) {
@@ -261,9 +349,16 @@ export function fromServer(m: ServerMessage): Msg | null {
   return msg;
 }
 
+/** Temporary chats being kept: nobody knows yet that they are saved. */
+const keeping = new Set<string>();
+/** How often that was asked for. */
+let attempts = 0;
+
 /** Remove a temporary chat from the backend (fire and forget). */
-function discard(chat: ChatMeta | null) {
-  if (chat?.temporary) void deleteChat(chat.id).catch(() => {});
+function discard(chat: ChatMeta | null, keepalive = false) {
+  if (chat?.temporary && !keeping.has(chat.id)) {
+    void discardChat(chat.id, keepalive).catch(() => {});
+  }
 }
 
 /** The siblings of a message (itself included), oldest first, and its position among them. */
@@ -274,12 +369,331 @@ export function siblingsOf(messages: Record<string, Msg>, id: string) {
   return { list, index: list.findIndex((m) => m.id === id) };
 }
 
+/** `m` with `fn` applied to one of its tool calls. */
+const patchedCall = (
+  m: Msg,
+  callId: string,
+  fn: (c: ToolCall) => Partial<ToolCall>,
+): Partial<Msg> => ({
+  rounds: m.rounds.map((r) =>
+    r.calls.some((c) => c.id === callId)
+      ? { ...r, calls: r.calls.map((c) => (c.id === callId ? { ...c, ...fn(c) } : c)) }
+      : r,
+  ),
+});
+
+/** Whether `m` has less of a reply than `old`. */
+function isBehind(m: Msg, old: Msg): boolean {
+  if (m.rounds.length !== old.rounds.length) return m.rounds.length < old.rounds.length;
+  // A call counts for more once it runs, and again once it is over.
+  const far = (c: ToolCall) => (c.status === "queued" ? 1 : isPending(c) ? 2 : 3);
+  const calls = (x: Msg) => x.rounds.flatMap((r) => r.calls).reduce((n, c) => n + far(c), 0);
+  if (calls(m) !== calls(old)) return calls(m) < calls(old);
+  return m.content.length + m.reasoning.length < old.content.length + old.reasoning.length;
+}
+
+/** What a stream broke off from. */
+interface Lost {
+  chatId: string;
+  /** The reply, if its id was known by then (`named`), else what was sent. */
+  id: string;
+  named: boolean;
+  /** What was sent may be there or not, or a reply to it: what comes next has no parent yet. */
+  adrift?: boolean;
+  /** What to give back if it doesn't, once the chat was left. */
+  back?: Sent;
+  /** The same if the user pressed Stop, while the chat is still open. Kept until it is known. */
+  draft?: Sent;
+  /** Stop was pressed; `owed`: and didn't get there. */
+  stop?: "asked" | "owed";
+  /** The backend has another reply, or this one already. */
+  conflict?: boolean;
+  why: string;
+}
+
+interface Returned {
+  n: number;
+  chatId: string;
+  message: Unsent;
+  /** Its id, while it isn't known whether the backend has it after all. */
+  unsure?: string;
+  /** That is being found out. */
+  asked?: boolean;
+  /** It was written in the chat that is open: it doesn't wait for others. */
+  now?: boolean;
+}
+
+/** What was sent, with its number. */
+interface Sent extends Unsent {
+  n: number;
+}
+
+/** A chat without its messages and what is written in it. */
+const settingsIn = (full: ChatFull): ChatMeta => {
+  const chat: ChatMeta & Partial<ChatFull> = { ...full };
+  delete chat.messages;
+  delete chat.generating;
+  delete chat.generating_id;
+  delete chat.generating_for;
+  delete chat.preparing;
+  return chat;
+};
+
+const isEmpty = (m: Unsent) => !m.text.trim() && m.files.length === 0;
+
+const asOne = (list: Returned[]): Unsent => ({
+  text: list
+    .map((r) => r.message.text)
+    .filter((t) => t.trim())
+    .join("\n\n"),
+  files: list.flatMap((r) => r.message.files),
+});
+
 /** One chat's state. `passage` makes it a side chat about what it returns. */
 const chatState =
   (passage?: () => Passage): StateCreator<ChatState> =>
   (set, get) => {
     let controller: AbortController | null = null;
-    let stopRequested = false;
+    /** The end of the branch the user went to in this chat, which a refresh leaves alone. */
+    let chosen: string | null = null;
+    /** Choices being saved, by chat: one at a time, so that the last one stays. `leafId`: what
+     *  it is, or null once a newer message counts. */
+    const saves = new Map<string, { leafId: string | null; done: Promise<unknown> }>();
+    /** How often in a row a reply couldn't be followed to its end. */
+    let misses = { id: "", n: 0 };
+    /** What a stream broke off from, and nobody could tell what became of it. */
+    let open: Lost | null = null;
+    /** That is being found out. */
+    let asking = false;
+    /** Stops following the reply because its chat is left. */
+    let letGo: (() => void) | null = null;
+    /** Stops the reply that is being followed. */
+    let halt: (() => void) | null = null;
+    /** Whether the stream being followed is of the reply `id`, or of what was sent as `id`. */
+    let follows: (id: string) => boolean = () => false;
+    /** Counts what the user does in a chat, so that a slow refresh can tell it is out of date. */
+    let turn = 0;
+    /** Chats with messages this view doesn't show yet. */
+    const due = new Set<string>();
+    /** The view that is being brought up to date. */
+    let refreshing: object | null = null;
+    /** The view of a chat in which a reply is being prepared: it is loaded again soon. */
+    let coming: object | null = null;
+    /** A message on its way: its chat is being made or its files uploaded. */
+    let sending: AbortController | null = null;
+    /** What is on screen: another object after each move to another chat. Work that began in one
+     *  view and ends in another must leave the new one alone. */
+    let view = {};
+    /** The chat being made. Stop doesn't end that: the next message sent from there goes to it. */
+    let making: { id: string; from: object; chat: Promise<ChatMeta> } | null = null;
+    /** Messages on their way to the backend, by number: the view they were sent from, and their
+     *  chat, which may be yet to be made. */
+    const underway = new Map<number, { from: object; chatId: string }>();
+    let sends = 0;
+    const publish = () => {
+      const chatId = get().chat?.id;
+      const maybeAllowed = chatId ? permissions.maybe(chatId) : [];
+      set({ answers: permissions.answers(), maybeAllowed });
+    };
+    /** When each answer was asked for. */
+    const readAt = new WeakMap<ChatFull, number>();
+    const read = async (chatId: string): Promise<ChatFull> => {
+      const at = permissions.now();
+      const full = await getChat(chatId);
+      readAt.set(full, at);
+      return full;
+    };
+    /** Take a chat's settings, asked for at `asked`. */
+    const learn = (said: ChatMeta, asked: number): ChatMeta => {
+      const chat = permissions.learn(said, asked);
+      // The title may have come with the reply since.
+      if (isOpen(chat.id)) set((s) => ({ chat: { ...chat, title: s.chat?.title || chat.title } }));
+      if (isOpen(chat.id) && !chat.temporary && get().keepState) set({ keepState: null });
+      publish();
+      return chat;
+    };
+    const looking = new Set<string>();
+    /** Look at a chat's settings again. If it isn't open, that is done when it is. */
+    const look = async (chatId: string) => {
+      permissions.mark(chatId);
+      if (looking.has(chatId)) return;
+      looking.add(chatId);
+      while (isOpen(chatId) && permissions.isMarked(chatId)) {
+        try {
+          const full = await within(15_000, () => read(chatId));
+          learn(settingsIn(full), readAt.get(full)!);
+        } catch (e) {
+          if (e instanceof ApiError && e.status === 404) break; // the chat is gone
+          await sleep(5000);
+        }
+      }
+      looking.delete(chatId);
+    };
+    /** The backend may know by now what became of an answer to the call, or to any of the chat. */
+    const news = (chatId: string, callId?: string) => {
+      if (permissions.isWaiting(chatId, callId)) void look(chatId);
+    };
+    /** Send an answer to the open question about a call. */
+    const answerCall = async (
+      callId: string,
+      approve: boolean,
+      more: { always?: boolean; settled?: boolean; answer?: string } = {},
+    ) => {
+      const { chat, leafId } = get();
+      const call = callOf(leafId, callId);
+      if (!chat || !call?.approvalId) return;
+      const question = call.approvalId;
+      const always = more.always ? (call.alwaysId ?? question) : null;
+      const sent = permissions.send({
+        chatId: chat.id,
+        callId,
+        question,
+        always,
+        tool: call.name,
+      });
+      if (!sent) return;
+      publish();
+      try {
+        const names = always ? { ...more, always_id: always } : more;
+        const { chat: now } = await within(15_000, (signal) =>
+          answerToolCall(chat.id, leafId, callId, question, approve, names, signal),
+        );
+        if (now) learn(now, sent.sentAt);
+        permissions.accepted(sent);
+      } catch (e) {
+        const why =
+          e instanceof ApiError ? e.message : "Your answer didn't get through. Try again.";
+        if (isNotSaved(e)) permissions.refused(sent, why);
+        else {
+          permissions.lost(sent, why);
+          void look(chat.id);
+        }
+      }
+      publish();
+    };
+    /** Messages that couldn't be sent, or may not have been, until the message box takes them. */
+    let returned: Returned[] = [];
+    /** The numbers of all that ever were in it: whoever finds out first that a message wasn't sent
+     *  gives it back, and nobody does so again. */
+    const queued = new Set<number>();
+    const queue = (r: Returned) => {
+      if (queued.has(r.n)) return;
+      queued.add(r.n);
+      returned.push(r);
+    };
+    /** Whether something is on its way to a chat from a view that was left, or may be in it. */
+    const pendingIn = (chatId: string) =>
+      returned.some((r) => r.chatId === chatId && r.unsure) ||
+      [...underway.values()].some((u) => u.chatId === chatId && u.from !== view);
+    /** Whether the open chat may have messages that aren't on screen: what is sent now could go
+     *  past them, down another branch. */
+    const isBehindHere = () => {
+      const chatId = get().chat?.id;
+      return (
+        !!chatId && (pendingIn(chatId) || due.has(chatId) || refreshing === view || coming === view)
+      );
+    };
+    /** Whether nobody can say if what is written in the open chat will be saved. */
+    const isUnsettled = () => {
+      const chat = get().chat;
+      return !!chat?.temporary && keeping.has(chat.id);
+    };
+    /** What was sent from the view on screen, by the id its message has there until it is sent. */
+    let written = new Map<string, Sent>();
+    /** Give back what is on screen as not sent, as the chat is being left. Not in a temporary chat:
+     *  that is its end. */
+    const saveUnsent = () => {
+      const { chat, messages, temporary } = get();
+      if (!passage && !(chat ? chat.temporary : temporary)) {
+        for (const m of Object.values(messages)) {
+          const sent = m.role === "assistant" && m.status === "error" && written.get(m.parentId!);
+          if (!sent || !messages[m.parentId!]) continue;
+          const { n, text, files } = sent;
+          queue({ n, chatId: chat?.id ?? "", message: { text, files } });
+        }
+      }
+      written = new Map();
+    };
+    /** Those of the open chat that can come back, in the order they were sent. While it isn't known
+     *  what comes of others they wait, so that they come back in order. */
+    const ready = () => {
+      const chatId = get().chat?.id ?? "";
+      const wait = !!chatId && pendingIn(chatId);
+      return returned
+        .filter((r) => r.chatId === chatId && !r.unsure && (r.now || !wait))
+        .sort((a, b) => a.n - b.n);
+    };
+    /** Show the message box what it can take. It stays here until then. */
+    const offer = () => {
+      const back = ready();
+      if (back.length || get().unsent) set({ unsent: back.length ? asOne(back) : null });
+      if (get().held && !isBehindHere() && !isUnsettled()) set({ held: false });
+    };
+    /** Give back what was written in the open chat. */
+    const giveBack = (n: number, text: string, files: PendingFile[]) => {
+      queue({ n, chatId: get().chat?.id ?? "", message: { text, files }, now: true });
+      offer();
+    };
+    /** A message whose chat was left is sent, or `failed` and comes back; not yet if that is
+     *  `unsure`. */
+    const settle = (n: number, chatId: string, failed?: Unsent, unsure?: string) => {
+      underway.delete(n);
+      if (failed && (unsure || !isEmpty(failed))) {
+        queue({ n, chatId, message: failed, unsure });
+      }
+      if (!chatId || !isOpen(chatId)) return;
+      offer();
+      if (unsure) setTimeout(() => isOpen(chatId) && askAgain(chatId), 5000);
+    };
+    /** Find out about the chat's messages that are `unsure`. */
+    const askAgain = (chatId: string) => {
+      for (const r of returned.filter((r) => r.chatId === chatId && r.unsure && !r.asked)) {
+        const drop = () => (returned = returned.filter((x) => x !== r));
+        if (get().messages[r.unsure!]) {
+          drop(); // it's there; if its reply isn't yet, the chat is `coming`
+          continue;
+        }
+        r.asked = true;
+        void taken(chatId, r.unsure!).then((has) => {
+          r.asked = false;
+          if (has === null) {
+            setTimeout(() => isOpen(chatId) && askAgain(chatId), 5000);
+            return;
+          }
+          if (!has) r.unsure = undefined;
+          if (has || isEmpty(r.message)) drop();
+          if (has) arrived(chatId);
+          else if (isOpen(chatId)) offer();
+        });
+      }
+    };
+    /** Whether the backend has what was sent as `id`; null if it can't be asked. If it doesn't, it
+     *  won't take it any more either. */
+    async function taken(
+      chatId: string,
+      id: string,
+      wanted: () => boolean = () => true,
+    ): Promise<boolean | null> {
+      for (let fails = 0; fails < 3 && wanted();) {
+        try {
+          const late = sleep(10_000).then(() => Promise.reject(new Error("No answer")));
+          const { state } = await Promise.race([withdraw(chatId, id), late]);
+          if (state !== "preparing") return state === "here";
+          fails = 0;
+          await sleep(300);
+        } catch (e) {
+          if (e instanceof ApiError && e.status === 404) return false; // the chat is gone
+          fails += 1;
+          if (fails < 3) await sleep(300 * (fails + 1));
+        }
+      }
+      return null;
+    }
+    /** Something came to a chat that may be open without showing it. */
+    const arrived = (chatId: string) => {
+      due.add(chatId);
+      if (isOpen(chatId)) catchUp();
+    };
     /** A side chat that was closed. */
     let closed = false;
 
@@ -330,30 +744,124 @@ const chatState =
       attachments: [],
     });
 
-    /** Apply `fn` to one tool call of the reply. */
-    const patchCall = (
-      chatId: string,
-      msgId: string,
-      callId: string,
-      fn: (c: ToolCall) => Partial<ToolCall>,
-    ) =>
-      patchMsg(chatId, msgId, (m) => ({
-        rounds: m.rounds.map((r) =>
-          r.calls.some((c) => c.id === callId)
-            ? { ...r, calls: r.calls.map((c) => (c.id === callId ? { ...c, ...fn(c) } : c)) }
-            : r,
-        ),
-      }));
+    const callOf = (messageId: string | null, callId: string) => {
+      const rounds = (messageId && get().messages[messageId]?.rounds) || [];
+      return rounds.flatMap((r) => r.calls).find((c) => c.id === callId);
+    };
 
     /** Stream one reply into the open chat. `userId`/`replyId` are optimistic client ids. */
-    async function run(req: StreamRequest, ids: { userId?: string; replyId?: string }) {
+    async function run(
+      req: StreamRequest,
+      ids: { userId?: string; replyId?: string },
+      /** What was written, if it goes back to the message box when it isn't sent. */
+      draft?: Sent,
+    ): Promise<void> {
       controller?.abort();
       const ctrl = new AbortController();
       controller = ctrl;
-      stopRequested = false;
+      turn += 1;
       const chatId = req.chatId;
       let replyId = ids.replyId ?? null;
-      set({ streaming: true });
+      // The reply's id on the backend.
+      let started: string | null = req.kind === "attach" ? req.messageId : null;
+      follows = (id) =>
+        controller === ctrl &&
+        // Not by what it replies to: a newer reply may be to the same message.
+        (id === started || id === sent || (req.kind === "attach" && id === req.sentAs));
+      let heard = false; // anything of it
+      let ended = false; // with `done` or `error`
+      let lost: string | null = null; // why the stream broke off
+      let conflict = false;
+      // What the backend has if it took the request.
+      let sent = req.kind === "attach" ? null : req.newId;
+      const shown = started ? get().messages[started] : undefined;
+      /** The reply when the stream begins it again: built here until it has got as far as what is
+       *  on screen, which stays until then. */
+      let replay: Msg | null = null;
+      const patch = (fn: (m: Msg) => Partial<Msg>) => {
+        if (!replyId) return;
+        if (!replay) return patchMsg(chatId, replyId, fn);
+        replay = { ...replay, ...fn(replay) };
+        const visible = get().messages[replyId];
+        if (!visible || !isBehind(replay, visible)) showReplay();
+      };
+      const showReplay = () => {
+        const m = replay;
+        replay = null;
+        if (m && replyId) patchMsg(chatId, replyId, () => m);
+      };
+      const patchOne = (callId: string, fn: (c: ToolCall) => Partial<ToolCall>) =>
+        patch((m) => patchedCall(m, callId, fn));
+      // Stop was asked for, but didn't get there, or there was nothing to call the reply by.
+      let stopOwed = false;
+      let stopAsked = false;
+      // What nobody may lose sight of if the chat is left. An edited message or a new version of a
+      // reply has nothing to give back.
+      const lasts = req.kind !== "attach" && !passage && !get().chat?.temporary;
+      const back = lasts ? (draft ?? { n: ++sends, text: "", files: [] }) : undefined;
+      let gone = false; // the chat was left before the backend said that it has the message
+      letGo = () => {
+        const id = started ?? sent;
+        if (stopOwed && id) void stopBehind(chatId, id);
+        if (back && !heard) {
+          gone = true;
+          underway.set(back.n, { from: view, chatId });
+          setTimeout(() => !heard && ctrl.abort(), 60_000);
+        } else ctrl.abort();
+      };
+      // A reply that runs elsewhere doesn't take the user away from the branch they went to.
+      const aside = req.kind === "attach" && chosen !== null;
+      if (req.kind !== "attach") {
+        chosen = null;
+        const save = saves.get(chatId);
+        if (save) save.leafId = null;
+        open = null;
+      }
+      let cut = false; // the stream was given up on
+      const askToStop = async (id: string) => {
+        const over = () => controller !== ctrl || ended;
+        let known = false; // it got there
+        for (let fails = 0; ;) {
+          try {
+            const { stopped, stopping } = await stopChat(chatId, id);
+            known = true;
+            fails = 0;
+            // Before the reply began, neither means that it won't.
+            if (!stopped && !stopping && started && !over()) set({ stopping: false });
+            if (!stopping) break;
+          } catch {
+            // It may have got there or not. The stream, still followed, will tell.
+            fails += 1;
+            // Once it got there, one that fails means little; several, that nobody knows.
+            if (!known || fails >= 3) {
+              if (over()) {
+                if (!known && !ended) void stopBehind(chatId, id); // nobody sees that it failed
+                return;
+              }
+              stopOwed = true;
+              set({ stopping: false, stopFailed: get().streaming });
+              return;
+            }
+          }
+          await sleep(5000); // it is still finishing something
+          if (over()) return;
+        }
+        // It is over. If the stream doesn't say so, something holds it up.
+        await sleep(3000);
+        if (over()) return;
+        cut = true;
+        ctrl.abort();
+      };
+      halt = () => {
+        set({ stopping: true, stopFailed: false });
+        // The backend knows the reply by what was sent for it, too. Without either it waits: else
+        // it could stop another reply.
+        const id = started ?? sent;
+        stopAsked = true;
+        stopOwed = !id;
+        if (id) void askToStop(id);
+      };
+      set({ streaming: true, stopping: false, stopFailed: false, aside });
 
       // Deltas are buffered and applied once per frame, so long replies don't re-render per token.
       let pendingContent = "";
@@ -365,13 +873,13 @@ const chatState =
         const c = pendingContent;
         const r = pendingReasoning;
         pendingContent = pendingReasoning = "";
-        patchMsg(chatId, replyId, (m) => {
+        patch((m) => {
           const now = Date.now();
-          const patch: Partial<Msg> = { content: m.content + c, reasoning: m.reasoning + r };
-          if (r && m.thinkStartedAt === undefined) patch.thinkStartedAt = now;
-          const started = patch.thinkStartedAt ?? m.thinkStartedAt;
-          if (c && started !== undefined && m.thinkMs === undefined) patch.thinkMs = now - started;
-          return patch;
+          const next: Partial<Msg> = { content: m.content + c, reasoning: m.reasoning + r };
+          if (r && m.thinkStartedAt === undefined) next.thinkStartedAt = now;
+          const began = next.thinkStartedAt ?? m.thinkStartedAt;
+          if (c && began !== undefined && m.thinkMs === undefined) next.thinkMs = now - began;
+          return next;
         });
       };
       const schedule = () => {
@@ -380,11 +888,12 @@ const chatState =
           nextFrame(flush);
         }
       };
-      const finish = (patch: Partial<Msg>) => {
+      const finish = (last: Partial<Msg>) => {
         flush();
         if (!replyId) return;
-        patchMsg(chatId, replyId, (m) => ({
-          ...patch,
+        patch((m) => ({
+          ...last,
+          compacting: false,
           rounds: m.rounds.map((r) =>
             r.calls.some(isPending)
               ? {
@@ -396,19 +905,31 @@ const chatState =
               : r,
           ),
           thinkMs:
-            patch.thinkMs ??
+            last.thinkMs ??
             m.thinkMs ??
             (m.thinkStartedAt !== undefined ? Date.now() - m.thinkStartedAt : undefined),
         }));
+        showReplay(); // that's all there is
       };
 
       try {
         for await (const ev of streamChat(req, ctrl.signal) as AsyncGenerator<ChatEvent>) {
+          heard = true;
+          if (gone) {
+            settle(back!.n, chatId);
+            arrived(chatId);
+            break;
+          }
           if (!isOpen(chatId)) break;
+          if (ev.type === "done" || ev.type === "error") {
+            ended = true;
+            news(chatId);
+          }
           switch (ev.type) {
             case "user_message": {
               const real = fromServer(ev);
               if (!real) break;
+              if (sent) sent = real.id;
               if (ids.userId && get().messages[ids.userId]) {
                 const previews = new Map(
                   (get().messages[ids.userId]?.attachments ?? []).map((a) => [a.id, a.previewUrl]),
@@ -435,8 +956,10 @@ const chatState =
                   ...(ev.created_at ? { createdAt: ev.created_at } : {}),
                 });
               } else if (get().messages[ev.message_id]) {
-                // Re-attached after a reload: the stream replays from the start.
-                patchMsg(chatId, ev.message_id, () => ({
+                // Re-attached after a reload, or fallen behind: the stream begins it again.
+                flush();
+                replay = {
+                  ...get().messages[ev.message_id]!,
                   content: "",
                   reasoning: "",
                   rounds: [],
@@ -444,7 +967,8 @@ const chatState =
                   promptProgress: undefined,
                   thinkStartedAt: undefined,
                   thinkMs: undefined,
-                }));
+                  compacting: false,
+                };
               } else {
                 const m = {
                   ...placeholder(ev.parent_id, ev.model),
@@ -455,8 +979,13 @@ const chatState =
                 }));
               }
               replyId = ev.message_id;
-              set({ leafId: ev.message_id });
-              if (stopRequested) void stopChat(chatId).catch(() => ctrl.abort());
+              if (!aside) set({ leafId: ev.message_id });
+              if (stopOwed && !started) {
+                stopOwed = false;
+                set({ stopping: true, stopFailed: false });
+                void askToStop(ev.message_id);
+              }
+              started = ev.message_id;
               break;
             }
             case "reasoning_delta":
@@ -474,9 +1003,9 @@ const chatState =
                 id: ev.call_id,
                 name: ev.name,
                 arguments: ev.arguments,
-                status: "running",
+                status: "queued",
               };
-              patchMsg(chatId, replyId, (m) => {
+              patch((m) => {
                 const rounds = [...m.rounds];
                 if (rounds.length <= ev.round) {
                   // The first call of a round: the text so far belongs to this round.
@@ -508,21 +1037,26 @@ const chatState =
               break;
             }
             case "tool_status":
+              news(chatId, ev.call_id);
               if (replyId) {
-                patchCall(chatId, replyId, ev.call_id, () => ({
+                patchOne(ev.call_id, () => ({
                   status: ev.status,
                   startedAt: ev.started_at,
+                  approvalId: ev.approval_id,
+                  alwaysId: ev.always_id,
                   ...(ev.arguments !== undefined ? { arguments: ev.arguments } : {}),
                   ...(ev.meta !== undefined ? { meta: ev.meta } : {}),
                 }));
+                if (ev.status === "needs_approval") showReplay(); // the user has to see it
               }
               break;
             case "tool_progress":
-              if (replyId) patchCall(chatId, replyId, ev.call_id, () => ({ meta: ev.meta }));
+              if (replyId) patchOne(ev.call_id, () => ({ meta: ev.meta }));
               break;
             case "tool_result":
+              news(chatId, ev.call_id);
               if (replyId) {
-                patchCall(chatId, replyId, ev.call_id, () => ({
+                patchOne(ev.call_id, () => ({
                   status: ev.status ?? (ev.ok ? "done" : "error"),
                   ok: ev.ok,
                   summary: ev.summary,
@@ -540,7 +1074,7 @@ const chatState =
                   tok_per_s: ev.tok_per_s,
                   context_tokens: ev.context_tokens ?? null,
                 };
-                patchMsg(chatId, replyId, () => ({ usage }));
+                patch(() => ({ usage }));
               }
               break;
             case "done":
@@ -550,19 +1084,35 @@ const chatState =
                 ...(ev.think_ms != null ? { thinkMs: ev.think_ms } : {}),
               });
               // The title (if any) may still follow; the reply itself is over.
-              if (controller === ctrl) set({ streaming: false });
+              if (controller === ctrl)
+                set({ streaming: false, stopping: false, stopFailed: false });
               break;
             case "prompt_progress":
               if (replyId) {
-                patchMsg(chatId, replyId, () => ({ promptProgress: ev.processed / ev.total }));
+                patch(() => ({ promptProgress: ev.processed / ev.total }));
               }
               break;
             case "context_trimmed":
-              if (replyId) patchMsg(chatId, replyId, () => ({ contextTrimmed: ev.count }));
+              if (replyId) patch(() => ({ contextTrimmed: ev.count }));
+              break;
+            case "compacting":
+              if (replyId) patch(() => ({ compacting: true }));
+              break;
+            case "compacted":
+              if (replyId) {
+                patch(() => ({
+                  compacting: false,
+                  ...(ev.summary ? { compacted: ev.summary } : {}),
+                }));
+              }
+              break;
+            case "stopping":
+              if (controller === ctrl) set({ stopping: true, stopFailed: false });
               break;
             case "error":
               finish({ status: "error", error: ev.message });
-              if (controller === ctrl) set({ streaming: false });
+              if (controller === ctrl)
+                set({ streaming: false, stopping: false, stopFailed: false });
               break;
             case "title":
               applyTitle(ev.chat_id, ev.title);
@@ -571,24 +1121,55 @@ const chatState =
         }
         // Stream ended without `done` or `error` (server or proxy cut it off).
         flush();
-        if (replyId) {
-          patchMsg(chatId, replyId, (m) =>
-            m.status === "streaming" ? { status: "error", error: "The reply was cut off" } : {},
-          );
-        }
+        if (gone ? !heard : !ended && isOpen(chatId)) lost = "The reply was cut off";
       } catch (e) {
-        if (ctrl.signal.aborted) {
-          // Left the chat (the reply goes on and is saved), or a stop that couldn't reach the
-          // backend.
-          if (stopRequested) finish({ status: "stopped" });
-        } else {
+        if (cut && isOpen(chatId)) lost = "Stopped";
+        if (gone && !heard) lost = "No answer";
+        // Not if the chat was left: the reply goes on and is saved.
+        if (!ctrl.signal.aborted) {
+          const refused = !heard && isRefusal(e);
+          conflict = !heard && e instanceof ApiError && e.status === 409;
           const error = e instanceof Error ? e.message : String(e);
-          if (replyId) finish({ status: "error", error });
+          // Unless it was refused, the backend may have taken it all the same.
+          if (gone) lost = heard ? null : error;
+          else if (req.kind === "attach" || !refused) lost = ended ? null : error;
+          else if (replyId) finish({ status: "error", error });
         }
       } finally {
+        if (gone) {
+          ctrl.abort(); // nobody follows it
+          if (lost !== null && sent && back) {
+            const id = sent;
+            void taken(chatId, id).then((has) => {
+              settle(back.n, chatId, has ? undefined : back, has === null ? id : undefined);
+              if (has) arrived(chatId);
+            });
+          }
+        }
         if (controller === ctrl) {
-          controller = null;
-          set({ streaming: false });
+          controller = letGo = halt = null;
+          if (lost !== null) {
+            // It is still "streaming" until it is known what became of it: nothing can be sent
+            // on top of a message that may not be there.
+            const key = started ?? sent ?? "";
+            const now = started ? get().messages[started] : undefined;
+            // It counts anew if it got further than ever, however long it took.
+            if (sent || (now && (!shown || isBehind(shown, now)))) misses = { id: key, n: 0 };
+            const what = {
+              chatId,
+              id: key,
+              named: !!started,
+              why: lost,
+              back,
+              draft,
+              stop: stopOwed ? "owed" : stopAsked ? "asked" : undefined,
+              conflict,
+            } as const;
+            void missed(what);
+          } else {
+            set({ streaming: false, stopping: false, stopFailed: false, aside: false });
+            catchUp();
+          }
         }
         void refreshChatList();
         // Left right after sending: the backend may not have had the reply running yet.
@@ -603,13 +1184,287 @@ const chatState =
       );
     }
 
+    /** A stream broke off: show what became of its reply, and follow it again if it is still
+     *  written. */
+    async function missed(lost: Lost): Promise<void> {
+      const { chatId, id, named, why, back, draft } = lost;
+      let stopAsked = lost.stop !== undefined;
+      const mine = view;
+      const left = () => view !== mine;
+      asking = true;
+      /** The chat was left, and `has`: whether the backend has the message. */
+      const away = (has: boolean | null) => {
+        if (!back || named) return;
+        settle(back.n, chatId, has ? undefined : back, has === null ? id : undefined);
+        if (has) arrived(chatId);
+      };
+      letGo = back && !named ? () => void underway.set(back.n, { from: view, chatId }) : null;
+      let handed = false; // to the stream that follows the reply again
+      if (stopAsked) set({ stopping: true, stopFailed: false });
+      // The backend knows it by either id.
+      halt = () => {
+        stopAsked = true;
+        set({ stopping: true, stopFailed: false });
+        if (id) void stopBehind(chatId, id, () => !handed);
+      };
+      if (lost.stop === "owed") halt();
+      if (misses.id !== id) misses = { id, n: 0 };
+      const has = named || !id || (await taken(chatId, id, () => !left() || !!back));
+      if (left()) return away(has);
+      let full: ChatFull | null = null;
+      for (let n = misses.n + 1; has && n <= 3; n++) {
+        misses.n = n;
+        if (n > 1) await sleep(300 * n);
+        if (left()) return away(true);
+        full = await Promise.race([read(chatId), sleep(10_000).then(() => null)]).catch(() => null);
+        if (left()) return away(true);
+        if (!full) continue;
+        const reply = full.messages.some(
+          (m) => m.role === "assistant" && (m.id === id || m.parent_id === id),
+        );
+        if (id && !named && !reply) break; // and there won't be one
+        asking = false;
+        halt = letGo = null;
+        due.delete(chatId);
+        set({ streaming: false, stopping: false, stopFailed: false, aside: false });
+        handed = true;
+        show(full);
+        // Still written, though it should stop: from here on the user sees if that fails.
+        if (stopAsked && id && full.generating && follows(id)) get().stop();
+        return;
+      }
+      asking = false;
+      halt = letGo = null;
+      set({ streaming: false, stopping: false, stopFailed: false, aside: false });
+      if (full) {
+        // It has the message, but no reply to it.
+        const model = Object.values(get().messages).find((m) => m.status === "streaming")?.model;
+        show(full);
+        if (get().streaming) return; // another reply is
+        addMsgs({ ...placeholder(id, model ?? ""), status: "error", error: why, unsure: true });
+      }
+      if (has === false && (stopAsked || lost.conflict) && draft && takeBack(id, draft)) {
+        open = null;
+        if (lost.conflict) due.add(chatId); // there may be a reply that this view doesn't know of
+        catchUp();
+        return;
+      }
+      for (const m of Object.values(get().messages)) {
+        if (m.status !== "streaming") continue;
+        patchMsg(chatId, m.id, () => ({ status: "error", error: why, unsure: has !== false }));
+      }
+      // If the backend doesn't have it, it is as if it had said no. Else it can be asked again.
+      open =
+        has === false
+          ? null
+          : {
+              ...lost,
+              adrift: !named && !full,
+              back: undefined,
+              stop: stopAsked ? "asked" : undefined,
+            };
+      catchUp();
+    }
+
+    /** As if what was sent as `id` never was: back to the message box. False if it isn't shown. */
+    const takeBack = (id: string, draft: Sent): boolean => {
+      const user = Object.values(get().messages).find((m) => isTemp(m.id) && realId(m.id) === id);
+      if (!user) return false;
+      set((s) => ({
+        messages: Object.fromEntries(
+          Object.entries(s.messages).filter(([k, m]) => k !== user.id && m.parentId !== user.id),
+        ),
+        leafId: user.parentId,
+        streaming: false,
+        stopping: false,
+      }));
+      giveBack(draft.n, draft.text, draft.files); // before what was written since
+      return true;
+    };
+
+    /** Whether a message can't be sent yet, as it isn't known what became of the last one, or
+     *  which reply it got: then it goes back to the message box, and that is found out. */
+    const mustWait = (text: string, files: PendingFile[]): boolean => {
+      const unknown = asking || (open?.adrift && isOpen(open.chatId));
+      if (!unknown && !isBehindHere() && !isUnsettled()) return false;
+      if (!isEmpty({ text, files })) giveBack(++sends, text, files);
+      set({ held: true });
+      get().reconnect();
+      const chatId = get().chat?.id;
+      if (chatId) askAgain(chatId);
+      catchUp();
+      return true;
+    };
+
+    /** The nearest message from here up that the backend has. */
+    const persisted = (id: string | null): string | null => {
+      while (id && isTemp(id)) id = get().messages[id]?.parentId ?? null;
+      return id;
+    };
+
+    /** Stop a reply whose chat was left, or what was sent as `id` before there is one, for as long
+     *  as nothing else sees to it. */
+    async function stopBehind(chatId: string, id: string, wanted: () => boolean = () => true) {
+      for (let n = 0; n < 8 && wanted(); n++) {
+        try {
+          await stopChat(chatId, id);
+          return;
+        } catch (e) {
+          if (e instanceof ApiError && e.status < 500) return; // the chat is gone
+          await sleep(Math.min(1000 * 2 ** n, 10_000));
+        }
+      }
+      // The user may be back, and see it going on.
+      if (wanted() && isOpen(chatId) && follows(id) && get().streaming && !get().stopping) {
+        set({ stopFailed: true });
+      }
+    }
+
+    /** Send a message whose chat was left meanwhile, without touching what is on screen. The
+     *  reply is written and saved without anyone following it. Returns whether the backend has
+     *  it; null if nobody knows. */
+    async function sendBehind(
+      req: Extract<StreamRequest, { kind: "send" }>,
+    ): Promise<boolean | null> {
+      const ctrl = new AbortController();
+      let has: boolean | null = null;
+      const late = setTimeout(() => ctrl.abort(), 60_000);
+      try {
+        for await (const ev of streamChat(req, ctrl.signal) as AsyncGenerator<ChatEvent>) {
+          if (ev.type !== "error") has = true;
+          break;
+        }
+      } catch (e) {
+        if (isRefusal(e)) has = false;
+      } finally {
+        clearTimeout(late);
+        ctrl.abort();
+        void refreshChatList();
+      }
+      has ??= await taken(req.chatId, req.newId);
+      // The user may have come back to the chat before its message was there.
+      if (has) arrived(req.chatId);
+      return has;
+    }
+
+    /** Show what came to the open chat behind its back, once nothing else goes on in it. */
+    function catchUp() {
+      const chatId = get().chat?.id;
+      if (!chatId || get().streaming || refreshing === view) return;
+      if (due.has(chatId)) void load(chatId, true);
+      else offer();
+    }
+
+    /** Show a saved chat, unless the user goes elsewhere before it's there. `again`: it is shown
+     *  already, and may be used meanwhile, which makes the answer out of date. */
+    async function load(chatId: string, again = false) {
+      const mine = view;
+      const before = turn;
+      due.delete(chatId);
+      if (again) refreshing = mine;
+      try {
+        const save = saves.get(chatId);
+        if (save) {
+          // Else the answer may have the branch before it. Not for long, if it doesn't get there.
+          await Promise.race([save.done, new Promise((r) => setTimeout(r, 3000))]);
+          if (view !== mine) return;
+        }
+        const late = () => sleep(15_000).then(() => Promise.reject(new Error("No answer")));
+        const full = await (again ? Promise.race([read(chatId), late()]) : read(chatId));
+        if (view !== mine) return;
+        if (refreshing === mine) refreshing = null;
+        if (again && turn !== before) due.add(chatId);
+        else show(full);
+        catchUp(); // more may have come meanwhile: then it is refreshing again
+      } catch (e) {
+        if (view !== mine) return;
+        if (!again) {
+          set({ loading: false, loadError: e instanceof Error ? e.message : String(e) });
+          return;
+        }
+        refreshing = null;
+        // Nothing can be sent until it is shown.
+        due.add(chatId);
+        setTimeout(() => view === mine && catchUp(), 5000);
+      }
+    }
+
+    /** Put a chat on screen as the backend has it, and follow the reply being written in it. */
+    function show(full: ChatFull) {
+      const { messages: serverMessages, generating, generating_id, generating_for } = full;
+      const chat = settingsIn(full);
+      const chatId = chat.id;
+      open = null;
+      const messages: Record<string, Msg> = {};
+      for (const m of serverMessages) {
+        const msg = fromServer(m);
+        if (msg) messages[msg.id] = msg;
+      }
+      const old = isOpen(chatId) ? get().messages : {};
+      // What is on screen of the reply being written may be more than is saved.
+      const now = generating_id ? messages[generating_id] : undefined;
+      const seen = generating_id ? old[generating_id] : undefined;
+      if (now && seen && isBehind(now, seen)) {
+        messages[now.id] = { ...seen, status: "streaming", error: undefined, unsure: undefined };
+      }
+      // Messages that couldn't be sent stay, with what the user wrote.
+      for (const m of Object.values(old)) {
+        if (m.role !== "assistant" || m.status !== "error" || !isTemp(m.id)) continue;
+        const user = old[m.parentId ?? ""];
+        if (!user || !isTemp(user.id) || messages[realId(user.id)]) continue;
+        const parentId = messages[user.parentId ?? ""] ? user.parentId : null;
+        messages[user.id] = { ...user, parentId };
+        messages[m.id] = m;
+      }
+      chosen ??= saves.get(chatId)?.leafId ?? null; // still not saved
+      const kept = chosen && messages[chosen] ? newestLeaf(messages, chosen) : null;
+      const mine = view;
+      coming = full.preparing ? mine : null;
+      if (coming) {
+        setTimeout(() => {
+          if (view !== mine || coming !== mine) return;
+          coming = null;
+          due.add(chatId);
+          catchUp();
+        }, 500);
+      }
+      set({
+        chat: permissions.learn(chat, readAt.get(full) ?? 0),
+        messages,
+        leafId: kept ?? chat.active_leaf_id,
+        loading: false,
+      });
+      if (!get().chat?.temporary) set({ keepState: null });
+      publish();
+      if (permissions.isMarked(chatId)) void look(chatId);
+      askAgain(chatId);
+      offer();
+      if (chat.endpoint_id && chat.model_id) {
+        useSelection.getState().select({ endpointId: chat.endpoint_id, modelId: chat.model_id });
+      }
+      if (generating) {
+        const [messageId, sentAs] = [generating_id ?? null, generating_for ?? null];
+        void run({ kind: "attach", chatId, messageId, sentAs }, {});
+      }
+    }
+
     /** Create the chat on the backend if this is its first message. */
-    async function ensureChat(selection: Selection): Promise<ChatMeta> {
+    async function ensureChat(
+      selection: Selection,
+      newId: string,
+      stop: AbortSignal,
+    ): Promise<ChatMeta> {
+      const mine = view;
       const existing = get().chat;
       if (existing) return existing;
+      if (making?.from === mine) {
+        const { chat } = making;
+        return within(15_000, () => chat, stop);
+      }
       const { temporary, draft } = get();
       const about = passage?.();
-      const chat = await createChat({
+      const input = {
+        new_id: newId,
         temporary,
         ...(about
           ? { side: { chat_id: about.chatId, message_id: about.messageId, quote: about.quote } }
@@ -621,52 +1476,64 @@ const chatState =
         ...(draft.tools ? { tools: draft.tools } : {}),
         ...(draft.skills ? { skills: draft.skills } : {}),
         ...(draft.work_dir && !temporary && !about ? { work_dir: draft.work_dir } : {}),
-      });
-      if (closed) {
-        discard(chat);
-        throw new Error("Closed");
-      }
-      set({ chat, draft: emptyDraft(), prefill: null });
-      if (!chat.temporary) {
-        useUi.getState().navigate({ view: "chat", chatId: chat.id });
-        void refreshChatList();
-      }
-      return chat;
+      };
+      const make = async () => {
+        const chat = await within(15_000, (signal) => createChat(input, signal));
+        if (closed) {
+          discard(chat);
+          throw new Error("Closed");
+        }
+        if (view !== mine) {
+          discard(chat); // if it is temporary: it was left, which is its end
+          if (!chat.temporary) void refreshChatList();
+          return chat;
+        }
+        set({ chat, draft: emptyDraft(), prefill: null });
+        if (!chat.temporary) {
+          useUi.getState().navigate({ view: "chat", chatId: chat.id });
+          void refreshChatList();
+        }
+        return chat;
+      };
+      const made = { id: newId, from: mine, chat: make() };
+      making = made;
+      const over = () => {
+        if (making === made) making = null;
+      };
+      made.chat.then(over, over);
+      return within(15_000, () => made.chat, stop);
     }
 
     function leave() {
-      controller?.abort();
-      controller = null;
+      letGo?.();
+      // What nobody could tell the fate of yet: that is found out when the user is back.
+      if (open?.adrift && !passage && !get().chat?.temporary) {
+        const { n, text, files } = open.draft ?? { n: ++sends, text: "", files: [] };
+        queue({ n, chatId: open.chatId, message: { text, files }, unsure: open.id });
+      }
+      saveUnsent();
+      controller = letGo = halt = null;
+      chosen = null;
+      misses = { id: "", n: 0 };
+      open = null;
+      asking = false;
+      due.clear();
+      sending = null; // it's still sent: only Stop prevents that
+      view = {};
       discard(get().chat);
       closed = !!passage;
     }
 
     return {
       ...blank(),
+      answers: {},
       temporary: false,
 
       async open(chatId) {
         if (get().chat?.id === chatId) return;
         leave();
         set({ ...blank(), loading: true, temporary: false, chat: null });
-        try {
-          const full = await getChat(chatId);
-          const { messages: serverMessages, generating, ...chat } = full;
-          const messages: Record<string, Msg> = {};
-          for (const m of serverMessages) {
-            const msg = fromServer(m);
-            if (msg) messages[msg.id] = msg;
-          }
-          set({ chat, messages, leafId: chat.active_leaf_id, loading: false });
-          if (chat.endpoint_id && chat.model_id) {
-            useSelection
-              .getState()
-              .select({ endpointId: chat.endpoint_id, modelId: chat.model_id });
-          }
-          if (generating) void run({ kind: "attach", chatId }, {});
-        } catch (e) {
-          set({ loading: false, loadError: e instanceof Error ? e.message : String(e) });
-        }
+        await load(chatId);
       },
 
       newChat(opts) {
@@ -677,6 +1544,7 @@ const chatState =
           prefill: opts?.prefill ?? null,
           draft: opts?.draft ?? emptyDraft(),
         });
+        if (!opts?.prefill && !opts?.temporary) offer();
       },
 
       setTemporary(on) {
@@ -687,10 +1555,10 @@ const chatState =
 
       async send(text, selection, files = []) {
         const content = text.trim();
-        if ((!content && files.length === 0) || get().streaming) return;
+        if ((!content && files.length === 0) || mustWait(text, files) || get().streaming) return;
         const user: Msg = {
           id: tempId(),
-          parentId: get().leafId,
+          parentId: persisted(get().leafId),
           role: "user",
           content,
           reasoning: "",
@@ -709,24 +1577,56 @@ const chatState =
         };
         const reply = placeholder(user.id, selection.modelId);
         addMsgs(user, reply);
-        set({ streaming: true });
-        let chat: ChatMeta;
+        turn += 1;
+        set({ streaming: true, stopping: false, stopFailed: false });
+        const ctrl = new AbortController();
+        sending = ctrl;
+        const mine = view;
+        const left = () => view !== mine;
+        const n = ++sends;
+        written.set(user.id, { n, text, files });
+        // A new chat may be opened from the list before the answer to making it is there.
+        const newId = making?.from === mine ? making.id : realId(tempId());
+        const track = { from: mine, chatId: get().chat?.id ?? newId };
+        underway.set(n, track);
+        /** As if it was never sent: back to the message box. */
+        const unsend = () => takeBack(realId(user.id), { n, text, files });
+        const wasTemporary = get().temporary;
+        let chat: ChatMeta | null = get().chat;
+        const isNew = !chat;
         const attachmentIds: string[] = [];
         try {
-          chat = await ensureChat(selection);
+          chat = await ensureChat(selection, track.chatId, ctrl.signal);
+          track.chatId = chat.id;
+          ctrl.signal.throwIfAborted();
+          if (left() && chat.temporary) {
+            underway.delete(n);
+            return;
+          }
           // Upload, then point the optimistic message's files at the stored ones.
           for (const f of files) {
-            const meta = await uploadAttachment(chat.id, {
-              name: f.name,
-              mime: f.mime,
-              data: f.data,
-            });
+            const [chatId, file] = [chat.id, { name: f.name, mime: f.mime, data: f.data }];
+            const upload = (signal: AbortSignal) => uploadAttachment(chatId, file, signal);
+            const meta = await within(120_000, upload, ctrl.signal);
+            ctrl.signal.throwIfAborted();
             attachmentIds.push(meta.id);
             patchMsg(chat.id, user.id, (m) => ({
               attachments: m.attachments.map((a) => (a.id === f.key ? { ...a, ...meta } : a)),
             }));
           }
         } catch (e) {
+          if (left()) {
+            // Its text is there again when the user comes back.
+            const back = !passage && !chat?.temporary && !wasTemporary;
+            settle(n, chat?.id ?? "", back ? { text, files } : undefined);
+            return;
+          }
+          underway.delete(n);
+          sending = null;
+          if (ctrl.signal.aborted) {
+            unsend(); // stopped before the backend had the message
+            return;
+          }
           set({ streaming: false });
           set((s) => ({
             messages: {
@@ -740,46 +1640,70 @@ const chatState =
           }));
           return;
         }
-        await run(
-          {
-            kind: "send",
-            chatId: chat.id,
-            content,
-            attachments: attachmentIds,
-            parentId: user.parentId,
-            endpointId: selection.endpointId,
-            model: selection.modelId,
-          },
-          { userId: user.id, replyId: reply.id },
-        );
+        const req = {
+          kind: "send" as const,
+          chatId: chat.id,
+          content,
+          attachments: attachmentIds,
+          // A chat made for it can have been found, and written in, before it gets there.
+          parentId: isNew ? undefined : user.parentId,
+          endpointId: selection.endpointId,
+          model: selection.modelId,
+          newId: realId(user.id),
+        };
+        if (left()) {
+          const has = await sendBehind(req);
+          const failed = has ? undefined : { text, files };
+          settle(n, req.chatId, failed, has === null ? req.newId : undefined);
+          return;
+        }
+        underway.delete(n);
+        sending = null; // from here on, the backend stops it
+        const ids = { userId: user.id, replyId: reply.id };
+        await run(req, ids, { n, text, files });
+      },
+
+      takeUnsent() {
+        if (!get().unsent) return null;
+        const back = ready();
+        returned = returned.filter((r) => !back.includes(r));
+        set({ unsent: null });
+        return back.length ? asOne(back) : null;
       },
 
       async edit(messageId, text, selection) {
         const content = text.trim();
         const { chat, messages, streaming } = get();
         const original = messages[messageId];
-        if ((!content && original?.attachments.length === 0) || !chat || streaming || !original) {
-          return;
-        }
+        if ((!content && original?.attachments.length === 0) || !chat || !original) return;
+        if (mustWait(text, []) || streaming) return;
         // The edited message keeps its files.
         const user: Msg = {
           ...original,
           id: tempId(),
+          parentId: persisted(original.parentId),
           content,
           createdAt: nowIso(),
           skill: undefined, // the backend finds it again in the new text
         };
         const reply = placeholder(user.id, selection.modelId);
         addMsgs(user, reply);
+        // Instead of one that wasn't sent.
+        const before = written.get(messageId);
+        if (before) {
+          written.delete(messageId);
+          written.set(user.id, { n: ++sends, text, files: before.files });
+        }
         await run(
           {
             kind: "send",
             chatId: chat.id,
             content,
             attachments: original.attachments.map((a) => a.id),
-            parentId: original.parentId,
+            parentId: user.parentId,
             endpointId: selection.endpointId,
             model: selection.modelId,
+            newId: realId(user.id),
           },
           { userId: user.id, replyId: reply.id },
         );
@@ -790,87 +1714,81 @@ const chatState =
         const target = messages[messageId];
         if (!chat || streaming || !target) return;
         const parentId = target.role === "assistant" ? target.parentId : target.id;
+        if (!parentId || isTemp(parentId)) return;
+        if (mustWait("", [])) return;
         const reply = placeholder(parentId, selection.modelId);
         addMsgs(reply);
         await run(
           {
             kind: "regenerate",
             chatId: chat.id,
-            messageId,
+            // One that never was a message of the backend's: a reply to the same message.
+            messageId: isTemp(messageId) ? parentId : messageId,
             endpointId: selection.endpointId,
             model: selection.modelId,
             once,
+            newId: realId(reply.id),
           },
           { replyId: reply.id },
         );
       },
 
       switchBranch(messageId, dir) {
-        const { chat, messages, streaming } = get();
-        if (!chat || streaming) return;
+        const { chat, messages, streaming, aside } = get();
+        if (!chat || (streaming && !aside)) return;
         const { list, index } = siblingsOf(messages, messageId);
         const target = list[index + dir];
         if (!target) return;
         const leafId = newestLeaf(messages, target.id);
         set({ leafId });
-        if (!leafId.startsWith("tmp-")) {
-          void updateChat(chat.id, { active_leaf_id: leafId }).catch(() => {});
+        if (!isTemp(leafId)) {
+          chosen = leafId;
+          // If this comes late, after a newer message, the backend leaves it out.
+          const newest = Object.values(messages)
+            .filter((m) => !isTemp(m.id))
+            .reduce((a, b) => (b.createdAt >= a.createdAt ? b : a));
+          const patch = { active_leaf_id: leafId, newest_id: newest.id };
+          const save = () => updateChat(chat.id, patch).catch(() => {});
+          const before = saves.get(chat.id)?.done;
+          const mine = { leafId, done: before ? before.then(save) : save() };
+          saves.set(chat.id, mine);
+          void mine.done.then(() => {
+            if (saves.get(chat.id) === mine) saves.delete(chat.id);
+          });
         }
       },
 
       stop() {
-        const chat = get().chat;
-        if (!chat || !get().streaming) return;
-        stopRequested = true;
-        // The backend saves what was written so far and ends the stream with `done: cancelled`.
-        void stopChat(chat.id).catch(() => controller?.abort());
+        if (!get().streaming) return;
+        if (sending) {
+          set({ stopping: true });
+          sending.abort();
+          return;
+        }
+        // The backend lets a file change under way finish, saves what was written so far and ends
+        // the stream with `done: cancelled`.
+        halt?.();
       },
 
-      async answerTool(callId, approve, always = false) {
+      reconnect() {
+        if (!open || asking || get().streaming || !isOpen(open.chatId)) return;
+        misses = { id: "", n: 0 };
+        set({ streaming: true, stopping: !!open.stop, stopFailed: false });
+        void missed(open);
+      },
+
+      answerTool(callId, approve, always = false, settled = false) {
+        return answerCall(callId, approve, { always, ...(settled ? { settled } : {}) });
+      },
+
+      answerQuestion(callId, answer) {
+        return answerCall(callId, answer !== null, answer === null ? {} : { answer });
+      },
+
+      async undo(messageId, token, keep) {
         const chat = get().chat;
         if (!chat) return;
-        const leaf = get().leafId;
-        // Shown at once; the stream confirms with tool_status / tool_result.
-        if (leaf) {
-          patchCall(chat.id, leaf, callId, () =>
-            approve ? { status: "running", startedAt: Date.now() } : { status: "skipped" },
-          );
-        }
-        try {
-          const { tool } = await answerToolCall(chat.id, callId, approve, always);
-          if (always && isOpen(chat.id)) {
-            set((s) =>
-              s.chat && !s.chat.allow_tools.includes(tool)
-                ? { chat: { ...s.chat, allow_tools: [...s.chat.allow_tools, tool] } }
-                : {},
-            );
-          }
-        } catch {
-          // Couldn't answer: show the buttons again while the reply still runs.
-          if (leaf && get().messages[leaf]?.status === "streaming") {
-            patchCall(chat.id, leaf, callId, (c) =>
-              c.status === "running" || c.status === "skipped" ? { status: "needs_approval" } : {},
-            );
-          }
-        }
-      },
-
-      async answerQuestion(callId, answer) {
-        const chat = get().chat;
-        if (!chat) return false;
-        // The card keeps its buttons until the stream confirms, so a failure loses nothing typed.
-        try {
-          await answerToolCall(chat.id, callId, answer !== null, false, answer ?? undefined);
-          return true;
-        } catch {
-          return false;
-        }
-      },
-
-      async undo(messageId, replies) {
-        const chat = get().chat;
-        if (!chat) return;
-        const { undone } = await undoReply(chat.id, messageId, replies);
+        const { undone } = await undoReply(chat.id, messageId, token, keep);
         for (const id of undone) patchMsg(chat.id, id, () => ({ undone: true }));
       },
 
@@ -890,26 +1808,65 @@ const chatState =
           }));
           return;
         }
-        const updated = await updateChat(chat.id, patch);
-        if (isOpen(chat.id)) set({ chat: updated });
-        if (patch.title !== undefined) applyTitle(chat.id, updated.title);
+        const asked = permissions.now();
+        try {
+          const updated = await within(15_000, (signal) => updateChat(chat.id, patch, signal));
+          learn(updated, asked);
+          if (patch.title !== undefined) applyTitle(chat.id, updated.title);
+        } catch (e) {
+          void look(chat.id); // it may be saved all the same
+          throw e;
+        }
       },
 
       async keep() {
         const chat = get().chat;
-        if (!chat?.temporary) return;
-        const kept = await keepChat(chat.id);
-        if (!isOpen(chat.id)) return;
-        set({ chat: kept, temporary: false });
-        useUi.getState().navigate({ view: "chat", chatId: kept.id }, { replace: true });
-        void refreshChatList();
+        if (!chat?.temporary || keeping.has(chat.id)) return;
+        keeping.add(chat.id);
+        set({ keepState: "asked" });
+        try {
+          const done = () => {
+            set({ temporary: false });
+            useUi.getState().navigate({ view: "chat", chatId: chat.id }, { replace: true });
+          };
+          for (let n = 1, behind = 0; ; n++) {
+            try {
+              const asked = permissions.now();
+              const kept = await within(15_000, () => keepChat(chat.id, ++attempts));
+              if (!isOpen(chat.id)) return;
+              learn(kept, asked);
+              return done();
+            } catch (e) {
+              if (isOpen(chat.id)) {
+                if (!get().chat?.temporary) return done(); // another answer said that it is saved
+                if (isNotSaved(e)) throw e;
+                // It may be. Until that is known it is asked for again, which does no harm.
+                set({ keepState: "unsure" });
+              } else if (++behind === 4 || (e instanceof ApiError && e.status < 500)) {
+                return; // nobody would see the error
+              }
+              await sleep(Math.min(1000 * n, 5000));
+            }
+          }
+        } finally {
+          keeping.delete(chat.id);
+          if (isOpen(chat.id)) {
+            set({ keepState: null });
+            offer();
+          }
+          void refreshChatList(); // also on an error: it may be saved all the same
+        }
       },
 
       dropIfOpen(chatIds) {
         const chat = get().chat;
         if (chat && chatIds.includes(chat.id)) {
           controller?.abort();
-          controller = null;
+          controller = letGo = halt = open = null;
+          asking = false;
+          chosen = null;
+          sending = null;
+          view = {};
           set({ ...blank(), temporary: false });
         }
       },
@@ -941,9 +1898,6 @@ export const selectPath = (s: Pick<ChatState, "messages" | "leafId">) =>
 if (typeof window !== "undefined") {
   // Closing or reloading the tab ends a temporary chat.
   window.addEventListener("pagehide", () => {
-    const chat = useChat.getState().chat;
-    if (chat?.temporary) {
-      void fetch(`/api/chats/${chat.id}`, { method: "DELETE", keepalive: true }).catch(() => {});
-    }
+    discard(useChat.getState().chat, true);
   });
 }

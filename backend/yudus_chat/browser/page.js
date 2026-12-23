@@ -493,6 +493,24 @@
     for (let n = hit; n; n = n.parentNode || n.host) if (n === el) return true;
     return false;
   };
+  // What something is part of, in words: "Tea" for the Remove button beside it. Without that,
+  // buttons of a list can't be told apart.
+  const itemOf = (el, kind) => {
+    const known = [textOf(el), nameOf(el), ""];
+    const row = el.closest("tr, li, article, [role=row], [role=listitem], [role=option]");
+    if (row && row !== el) {
+      const text = textOf(row, true) || textOf(row);
+      return known.includes(text) ? "" : text;
+    }
+    if (["textbox", "select"].includes(kind) || / field$/.test(kind)) return "";
+    const whole =
+      "body, main, form, fieldset, section, nav, header, footer, dialog, [role=dialog], [role=main]";
+    for (let a = el.parentElement; a && !a.matches(whole); a = a.parentElement) {
+      const text = textOf(a, true);
+      if (!known.includes(text)) return text.length <= 200 ? text : "";
+    }
+    return "";
+  };
   const describe = (ref) => {
     const el = elementOf(ref);
     if (!el) return null;
@@ -506,6 +524,8 @@
     return {
       kind,
       name: cut(nameOf(el) || textOf(el), 120),
+      to: el.href ? String(el.href) : "",
+      row: cut(itemOf(el, kind), 300),
       secret: secret(el),
       link: plain ? link : "",
       disabled: !!el.disabled || el.getAttribute("aria-disabled") === "true",
@@ -569,7 +589,8 @@
     const el = elementOf(ref);
     return el ? ("value" in el ? el.value : textOf(el)) : null;
   };
-  const choose = (ref, wanted) => {
+  // The option meant by `wanted`: {label, value}, or {options} to choose from if there is none.
+  const option = (ref, wanted) => {
     const el = elementOf(ref);
     if (!el) return { gone: true };
     if (el.localName !== "select") return { other: true };
@@ -589,10 +610,22 @@
           .map((o) => one(o.label))
           .slice(0, 80),
       };
+    return { label: one(o.label), value: o.value };
+  };
+  // With a value, exactly the option of that label and value, or none.
+  const choose = (ref, wanted, value = null) => {
+    const found = value === null ? option(ref, wanted) : { label: wanted, value };
+    if (found.label === undefined) return found;
+    const el = elementOf(ref);
+    if (!el || el.localName !== "select") return { gone: true };
+    const o = [...el.options].find(
+      (o) => one(o.label) === found.label && o.value === found.value && !o.disabled,
+    );
+    if (!o) return { changed: true };
     el.value = o.value;
     o.selected = true;
     fire(el);
-    return { chosen: one(o.label) };
+    return { chosen: found.label };
   };
   const settle = (still, most) =>
     new Promise((done) => {
@@ -675,6 +708,7 @@
     focus,
     setValue,
     valueOf,
+    option,
     choose,
     settle,
     scroll,

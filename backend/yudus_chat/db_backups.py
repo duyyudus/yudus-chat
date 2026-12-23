@@ -85,6 +85,8 @@ def forget(source: Path, ids: list[str] | None) -> None:
                 db.execute("PRAGMA secure_delete = ON")
                 tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master")}
                 for table, col in (
+                    ("run_events", "chat_id"),
+                    ("withdrawn", "chat_id"),
                     ("messages_fts", "chat_id"),
                     ("attachments", "chat_id"),
                     ("messages", "chat_id"),

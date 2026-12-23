@@ -72,6 +72,19 @@ def send_in_background(client: TestClient, chat_id: str, content: str) -> tuple[
     return t, box
 
 
+def asked(client: TestClient, chat_id: str, call_id: str) -> dict[str, str]:  # noqa: F811
+    """What an answer to the open question about a call names."""
+    gen = client.app.state.generations.get(chat_id)  # type: ignore[attr-defined]
+    question = gen.approvals.id_of(call_id) if gen else None
+    return {
+        "call_id": call_id,
+        "message_id": gen.message_id if gen else "",
+        "approval_id": question or "",
+        # As the latest `tool_status` about it says.
+        "always_id": (gen.approvals.always_id_of(call_id) if gen else None) or "",
+    }
+
+
 def answer(
     client: TestClient,  # noqa: F811
     chat_id: str,
@@ -82,13 +95,15 @@ def answer(
     """Answer the call as soon as it is waiting."""
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
+        names = asked(client, chat_id, call_id)
         r = client.post(
             f"/api/chats/{chat_id}/tool-approval",
-            json={"call_id": call_id, "approve": approve, "always": always},
+            json={**names, "approve": approve, "always": always},
         )
         if r.status_code == 200:
             return r.json()
-        assert r.status_code == 404, r.text
+        # Or it began to wait right after `asked` looked.
+        assert r.status_code == 404 or not names["approval_id"], r.text
         time.sleep(0.02)
     raise AssertionError(f"{call_id} never waited for approval")
 
@@ -119,7 +134,8 @@ def test_run_and_skip(client: TestClient, llm: FakeLLM, chat: dict, risky: Recor
     assert [c["status"] for c in reply["tool_calls"][0]["calls"]] == ["done", "skipped"]
     # Nothing waits now.
     r = client.post(
-        f"/api/chats/{chat['id']}/tool-approval", json={"call_id": "c1", "approve": True}
+        f"/api/chats/{chat['id']}/tool-approval",
+        json={**asked(client, chat["id"], "c1"), "approve": True},
     )
     assert r.status_code == 404
 
@@ -165,7 +181,10 @@ def test_stop_while_waiting(
         if gen and gen.approvals.pending():
             break
         time.sleep(0.02)
-    assert client.post(f"/api/chats/{chat['id']}/stop").json() == {"stopped": True}
+    assert client.post(f"/api/chats/{chat['id']}/stop").json() == {
+        "stopped": True,
+        "stopping": False,
+    }
     t.join(5)
     assert box["events"][-1][0] == "done"
     assert risky.runs == []

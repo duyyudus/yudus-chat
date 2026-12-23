@@ -171,7 +171,8 @@ def test_list_says_which_chats_are_writing(client: TestClient) -> None:
 
     async def waits(gen: Generation) -> None:
         await gen.approvals.wait("call", "run_python")
-        gen.replied = True
+        gen.title_from = "Hello"
+        gen.over()
         await asyncio.Event().wait()  # writing the title
 
     assert state() == (False, False)

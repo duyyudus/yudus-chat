@@ -69,7 +69,7 @@ def test_side_chat(client: TestClient, llm: FakeLLM, new_chat: Callable[..., dic
 
     # Stored without the passage; the main chat as it was; not in the sidebar.
     assert client.get(side).json()["messages"][0]["content"] == "Which part?"
-    assert client.get(url).json() == before
+    assert {**client.get(url).json(), "as_of": before["as_of"]} == before
     assert [c["id"] for c in client.get("/api/chats").json()] == [main["id"]]
     assert client.post(f"{side}/keep").status_code == 422
 

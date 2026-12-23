@@ -54,6 +54,7 @@ MAX_HELD = 10  # files offered and not saved, in a chat
 MAX_FRAMES, MAX_DEPTH = 15, 3  # of other sites' frames read in a page
 FETCH_SECONDS = 120.0  # until a file starts to come
 FRAME_SECONDS = 4.0  # for reading one
+POPUP_SECONDS = 10.0  # how long a tab that a page opens may take to be there
 LOAD_SECONDS = 20.0  # a page still loading after this is used as it is
 IDLE_SECONDS = 20 * 60.0  # unused and not shown for this long: the browser is stopped
 FLAGS = (
@@ -76,8 +77,15 @@ FLAGS = (
 Send = Callable[[dict[str, Any] | bytes], Awaitable[None]]
 
 
+def _address(frame: dict[str, Any]) -> str:
+    """A frame's whole address: what follows the # comes on its own."""
+    return str(frame.get("url") or "") + str(frame.get("urlFragment") or "")
+
+
 class BrowserError(Exception):
     """Something the model or the user should be told."""
+
+    nothing_done = True  # raised before a tool changes anything (tools/registry.py)
 
 
 class DialogOpenError(BrowserError):
@@ -154,6 +162,7 @@ class Tab:
     # What each frame's numbers are: (first, one past the last, frame). The rest are the page's.
     owners: list[tuple[int, int, Frame]] = field(default_factory=list)
     next_ref: int = 1
+    pages: int = 0  # how many it has shown: on each, the numbers start again
     dialog: dict[str, Any] | None = None
     asked: asyncio.Event = field(default_factory=asyncio.Event)  # set while `dialog` is open
 
@@ -317,7 +326,7 @@ class Browsers:
                     for chat in self.chats.values():
                         if any(t.target == opener for t in chat.tabs):
                             self._popups[info["targetId"]] = chat
-                            self.later(chat.adopt(info["targetId"]))
+                            chat.popup(info["targetId"])
             elif method in ("Target.targetDestroyed", "Target.targetCrashed"):
                 for chat in self.chats.values():
                     chat.lost(params["targetId"])
@@ -340,7 +349,7 @@ class Browsers:
         if self.cdp is not None:
             await self.cdp.send("Browser.cancelDownload", guid=guid)
 
-    def later(self, work: Any) -> None:
+    def later(self, work: Any) -> asyncio.Task[None]:
         async def quietly() -> None:
             with contextlib.suppress(CdpError, BrowserError):
                 await work
@@ -348,6 +357,7 @@ class Browsers:
         task = asyncio.create_task(quietly())
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
     async def _watch_idle(self) -> None:
         while True:
@@ -427,6 +437,7 @@ class ChatBrowser:
         self.viewer: Viewer | None = None
         self.used = time.monotonic()
         self.lock = asyncio.Lock()  # one tool call at a time
+        self.opening: dict[str, asyncio.Task[None]] = {}  # tabs that pages opened, until shown
         # The page as the agent last read it: (address, lines), to say what changed.
         self.seen: tuple[str, list[str]] | None = None
         self._context: str | None = None
@@ -496,11 +507,46 @@ class ChatBrowser:
         await self.send(tab, "Page.enable")
         await self._attach_frames(session)
         frame = (await self.send(tab, "Page.getFrameTree"))["frameTree"]["frame"]
-        tab.frame, tab.url = frame["id"], frame.get("url") or tab.url
+        tab.frame, tab.url = frame["id"], _address(frame) or tab.url
+        state = await self.send(tab, "Runtime.evaluate", expression="document.readyState")
+        if state.get("result", {}).get("value") == "loading":
+            tab.loading = True  # that it began was said before anyone listened
         self._check_file(tab, tab.url)
         await self.send(tab, "Emulation.setUserAgentOverride", userAgent=self.browsers.agent)
         await self.send(tab, "Emulation.setFocusEmulationEnabled", enabled=True)
         await self.pick(tab)
+
+    def popup(self, target: str) -> None:
+        """A page opened a tab. `opened` waits until it is there."""
+
+        async def take() -> None:
+            try:
+                await self.adopt(target)
+                tab = next((t for t in self.tabs if t.target == target), None)
+                for _ in range(20):  # it starts empty, and goes to its page a moment later
+                    if tab is None or tab.loading or tab.url != "about:blank":
+                        break
+                    await asyncio.sleep(0.05)
+            except (BrowserError, CdpError) as exc:
+                await asyncio.sleep(0.1)
+                if target in self.opening:  # else it closed by itself, as after a download
+                    self.lost(target)
+                    self.notes.append(f"The page opened a new tab, which couldn't be used: {exc}.")
+            finally:
+                self.opening.pop(target, None)
+
+        self.opening[target] = self.browsers.later(take())
+
+    async def opened(self) -> bool:
+        """Wait for tabs that pages have just opened. False if one takes too long."""
+        deadline = time.monotonic() + POPUP_SECONDS
+        while self.opening:
+            if self.tab is not None and self.tab.dialog:
+                return True  # the page is held up by its question
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.wait(set(self.opening.values()), timeout=0.1)
+        return True
 
     async def _attach_frames(self, session: str) -> None:
         """Have the browser report frames that run in a process of their own."""
@@ -539,6 +585,7 @@ class ChatBrowser:
         self.lost(tab.target)
 
     def lost(self, target: str) -> None:
+        self.opening.pop(target, None)
         gone = next((t for t in self.tabs if t.target == target), None)
         if gone is None:
             return
@@ -559,6 +606,7 @@ class ChatBrowser:
         if self.tab is not None and self.tab.url.startswith(("http", "file:")):
             self.last_url = self.tab.url
         self.tabs, self.tab, self._context, self.seen = [], None, None, None
+        self.opening.clear()
         for d in self.downloads:
             d.problem = d.problem or "the browser was closed"
             d.done.set()
@@ -610,9 +658,10 @@ class ChatBrowser:
             self._check_file(tab, frame["url"])
             if frame.get("parentId"):
                 return
-            tab.url, tab.world, tab.frame = frame["url"], None, frame["id"]
+            tab.url, tab.world, tab.frame = _address(frame), None, frame["id"]
             tab.title = ""
             tab.frames, tab.owners, tab.next_ref = [], [], 1
+            tab.pages += 1
             tab.inner.clear()
             self.browsers.later(self._title(tab))
         elif method == "Page.navigatedWithinDocument" and params["frameId"] == tab.frame:
@@ -1028,6 +1077,11 @@ class ChatBrowser:
     async def settle(self, still: int = 400, most: int = 3000) -> None:
         """Wait until the page has loaded and stopped changing, within limits."""
         await asyncio.sleep(0.12)  # a click's navigation starts a moment later
+        if not await self.opened():
+            self.notes.append(
+                "The page opened a new tab that isn't ready yet. This is still the page before: "
+                "use browser_read again for the new one."
+            )
         deadline = time.monotonic() + LOAD_SECONDS
         for _ in range(2):  # once more if it went on to another page meanwhile
             while (tab := self.tab) is not None and tab.loading and time.monotonic() < deadline:

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Modal, buttonDanger, buttonSecondary } from "@/components/Dialog";
-import { getUndoPlan, type UndoPlan } from "@/lib/api";
+import { ApiError, getUndoPlan, type UndoPlan } from "@/lib/api";
 import { useChatStore } from "./store";
 
 const ACTION = {
@@ -11,7 +11,8 @@ const ACTION = {
 
 /**
  * Asks before undoing a reply's file changes. Shows the later replies that are undone with it
- * (they changed the same files) and what happens to each file.
+ * (they changed the same files) and what happens to each file. If a file changes while this is
+ * open, nothing is undone: it shows the new state and asks again.
  */
 export function UndoDialog({
   chatId,
@@ -26,6 +27,8 @@ export function UndoDialog({
   const [plan, setPlan] = useState<UndoPlan | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [changed, setChanged] = useState(false);
+  const [keep, setKeep] = useState(true);
 
   useEffect(() => {
     let live = true;
@@ -38,18 +41,32 @@ export function UndoDialog({
     };
   }, [chatId, messageId]);
 
+  const loses = !!plan?.files.some((f) => f.keeps > 0);
+
   const confirm = async () => {
     if (!plan) return;
     setBusy(true);
     setErr(null);
     try {
-      await undo(
-        messageId,
-        plan.replies.map((r) => r.id),
-      );
+      await undo(messageId, plan.token, keep && loses);
       onClose();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
+      const why = e instanceof Error ? e.message : String(e);
+      const conflict = e instanceof ApiError && e.status === 409;
+      setChanged(false);
+      try {
+        // Also after other errors: some of the files may be back.
+        const next = await getUndoPlan(chatId, messageId);
+        const other = next.token !== plan.token;
+        setChanged(conflict && other);
+        setPlan(next);
+        // The same plan still holds, so it was something else (a reply being written).
+        if (!conflict || !other) setErr(why);
+      } catch (again) {
+        if (again instanceof ApiError) setPlan(null);
+        // After another error, "nothing to undo" only means that the files are back.
+        setErr(again instanceof ApiError && conflict ? again.message : why);
+      }
       setBusy(false);
     }
   };
@@ -91,19 +108,38 @@ export function UndoDialog({
                     {ACTION[f.action]}
                   </span>
                 </div>
-                {f.changed_since && f.action !== "unchanged" && (
+                {(f.keeps > 0 || (f.changed_since && f.action !== "unchanged")) && (
                   <div className="text-[12.5px] text-danger">
-                    Changed since, outside this chat. That change will be lost.
+                    {f.action === "unchanged"
+                      ? "Also changed outside this chat in between. That version will be lost."
+                      : "Also changed outside this chat. That change will be undone too."}
                   </div>
                 )}
               </li>
             ))}
           </ul>
+          {loses && (
+            <label className="flex items-start gap-2 text-text-soft">
+              <input
+                type="checkbox"
+                checked={keep}
+                onChange={(e) => setKeep(e.target.checked)}
+                className="mt-1"
+              />
+              Keep a copy of each version changed outside this chat, with “(before undo)” in the
+              name
+            </label>
+          )}
           <p className="text-[12.5px] text-text-faint">
             Only changes made with the file tools are undone, not what Python snippets changed. Undo
             itself can't be undone.
           </p>
         </div>
+      )}
+      {changed && plan && (
+        <p role="alert" className="mt-3 text-[13px] text-danger">
+          A file changed while this was open, so nothing was undone. This is how it is now.
+        </p>
       )}
       {err && <p className="mt-3 text-[13px] text-danger">{err}</p>}
       <div className="mt-6 flex justify-end gap-2">

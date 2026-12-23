@@ -6,7 +6,6 @@ what a change doesn't name: making it bold leaves its fill, borders and number f
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import datetime as dt
 import json
@@ -21,7 +20,7 @@ from typing import Any
 from .. import calc, documents
 from . import files
 from .files import FileToolError, Folder, Planned
-from .registry import Tool, ToolContext, ToolResult
+from .registry import Preview, Tool, ToolContext, ToolResult
 from .workbook import MAX_WIDTH, check_formula
 from .workbook_edit import _REL, _Book, _child, _make, _parse, _Sheet, _where
 
@@ -1454,14 +1453,12 @@ def _args(
 
 async def format_workbook(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     folder, path, formats, charts = _args(args, ctx)
-    async with files.lock(path):
-        planned = await asyncio.to_thread(plan, folder, path, formats, charts)
-        await asyncio.to_thread(files.store, planned, ctx.checkpoint, folder)
+    planned = await files.change(ctx, plan, folder, path, formats, charts)
     return ToolResult(planned.text, summary="Changed", meta=planned.meta)
 
 
-async def preview_format(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-    return (await asyncio.to_thread(plan, *_args(args, ctx))).meta
+async def preview_format(args: dict[str, Any], ctx: ToolContext) -> Preview:
+    return await files.preview_change(plan, *_args(args, ctx))
 
 
 _ON = {"type": "boolean"}
@@ -1584,6 +1581,9 @@ TOOL = Tool(
         "required": ["path"],
     },
     run=format_workbook,
+    changes=True,
+    all_or_nothing=True,
+    timeout=None,
     preview=preview_format,
     aliases={
         **files._PATH_ALIASES,

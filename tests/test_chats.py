@@ -291,7 +291,10 @@ def test_model_can_change_per_message(client: TestClient, llm: FakeLLM, new_chat
 def test_attach_without_a_running_reply_is_204(client: TestClient, new_chat) -> None:
     chat = new_chat()
     assert client.get(f"/api/chats/{chat['id']}/stream").status_code == 204
-    assert client.post(f"/api/chats/{chat['id']}/stop").json() == {"stopped": False}
+    assert client.post(f"/api/chats/{chat['id']}/stop").json() == {
+        "stopped": False,
+        "stopping": False,
+    }
 
 
 def test_interrupted_reply_reports_an_error(client: TestClient, new_chat) -> None:

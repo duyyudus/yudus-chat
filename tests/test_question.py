@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from test_more_tools import send_in_background
+from test_more_tools import asked, send_in_background
 from test_tools import call_chunks, chat, client, llm  # noqa: F401 (fixtures)
 from yudus_chat.generation import tool_guidance
 from yudus_chat.tools import default_registry, question
@@ -93,8 +93,14 @@ def test_an_answer_goes_to_the_model(client, llm, chat, tmp_path: Path) -> None:
     t, box = ask(client, llm, chat, tmp_path)
     url = f"/api/chats/{chat['id']}/tool-approval"
     # A Run without an answer says nothing: the question stays open.
-    assert client.post(url, json={"call_id": "c1", "approve": True}).status_code == 422
-    body = {"call_id": "c1", "approve": True, "always": True, "answer": " Postgres "}
+    body = {**asked(client, chat["id"], "c1"), "approve": True}
+    assert client.post(url, json=body).status_code == 422
+    body = {
+        **asked(client, chat["id"], "c1"),
+        "approve": True,
+        "always": True,
+        "answer": " Postgres ",
+    }
     assert client.post(url, json=body).json() == {"ok": True, "tool": "question"}
     t.join(10)
     waiting = next(d for e, d in box["events"] if d.get("status") == "needs_approval")
@@ -110,7 +116,10 @@ def test_an_answer_goes_to_the_model(client, llm, chat, tmp_path: Path) -> None:
 def test_a_skipped_question(client, llm, chat, tmp_path: Path) -> None:  # noqa: F811
     t, _ = ask(client, llm, chat, tmp_path)
     url = f"/api/chats/{chat['id']}/tool-approval"
-    assert client.post(url, json={"call_id": "c1", "approve": False}).status_code == 200
+    assert (
+        client.post(url, json={**asked(client, chat["id"], "c1"), "approve": False}).status_code
+        == 200
+    )
     t.join(10)
     assert "chose not to answer" in llm.requests[-1]["messages"][-1]["content"]
     call = saved_call(client, chat)

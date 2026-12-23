@@ -3,6 +3,7 @@ import {
   BookIcon,
   BulbIcon,
   CheckIcon,
+  ChecklistIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -24,6 +25,7 @@ import { contextNotes, replyText, waitLabel } from "./derive";
 import { continueInNewChat, useContinue } from "./continue";
 import { ModelList } from "./ModelList";
 import {
+  isPending,
   useChat,
   useChatStore,
   useThisChat,
@@ -400,6 +402,30 @@ function ContinueLink() {
 }
 
 /** The dots before the first token (and between tool rounds), with the time waited so far. */
+/** Says that the model has a summary of the older conversation, and shows it. */
+function Compacted({ summary }: { summary: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="flex flex-col gap-2">
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        className="flex items-center gap-1.5 self-start py-1 text-[13px] text-text-muted hover:text-text"
+      >
+        <ChecklistIcon size={14} />
+        Older messages summed up for the model
+        <ChevronDownIcon size={12} strokeWidth={2.4} className={open ? "rotate-180" : ""} />
+      </button>
+      {open && (
+        <div className="reply border-l-2 border-border py-0.5 pl-3.5 text-[13.5px] text-text-muted">
+          <Markdown>{summary}</Markdown>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function WaitingForModel({ progress }: { progress?: number }) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
@@ -517,6 +543,8 @@ interface AssistantProps {
   /** The reply changed files that can be put back. */
   canUndo?: boolean;
   onUndo?: () => void;
+  /** Find out how the reply went on, if nobody knows. */
+  onReconnect?: () => void;
 }
 
 export function AssistantReply({
@@ -530,11 +558,10 @@ export function AssistantReply({
   contextSize,
   canUndo,
   onUndo,
+  onReconnect,
 }: AssistantProps) {
   const streaming = message.status === "streaming";
-  const toolRunning = message.rounds.some((r) =>
-    r.calls.some((c) => c.status === "running" || c.status === "needs_approval"),
-  );
+  const toolRunning = message.rounds.some((r) => r.calls.some(isPending));
   const waiting = streaming && !message.content && !message.reasoning && !toolRunning;
   const text = replyText(message);
   const stats: string[] = [];
@@ -557,7 +584,13 @@ export function AssistantReply({
           live={streaming}
         />
       )}
-      {waiting && <WaitingForModel progress={message.promptProgress} />}
+      {message.compacted && !message.compacting && <Compacted summary={message.compacted} />}
+      {message.compacting && (
+        <p role="status" className="thinking-shimmer py-1 text-[13px] text-text-muted">
+          The conversation is getting too long: summing up the older part…
+        </p>
+      )}
+      {waiting && !message.compacting && <WaitingForModel progress={message.promptProgress} />}
       {message.content && (
         <div className="reply">
           <Markdown streaming={streaming} sources={sources}>
@@ -572,6 +605,15 @@ export function AssistantReply({
         >
           {message.error ?? "Something went wrong."}
           {message.error?.includes("no longer fits") && <ContinueLink />}
+          {onReconnect && (
+            <button
+              type="button"
+              onClick={onReconnect}
+              className="ml-2 font-medium underline underline-offset-2"
+            >
+              Check again
+            </button>
+          )}
         </div>
       )}
       {!streaming && (

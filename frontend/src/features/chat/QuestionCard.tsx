@@ -4,7 +4,7 @@ import { useState } from "react";
 import { ChatBubbleIcon } from "@/components/icons";
 import { useThisChat, type ToolCall } from "./store";
 import { arg, card, row } from "./toolCard";
-import { Status } from "./ToolCards";
+import { AnswerSent, Status } from "./ToolCards";
 import { answerText, type QuestionOption } from "./question";
 
 export function QuestionCard({ call }: { call: ToolCall }) {
@@ -35,24 +35,18 @@ export function QuestionCard({ call }: { call: ToolCall }) {
  * of the user's own, and Skip. */
 function AnswerForm({ call }: { call: ToolCall }) {
   const send = useThisChat((s) => s.answerQuestion);
+  const sent = useThisChat((s) => s.answers[call.approvalId ?? ""]);
   const options = (call.meta?.options as QuestionOption[] | undefined) ?? [];
   const multiple = call.meta?.multiple === true;
   const [picked, setPicked] = useState<string[]>([]);
   const [own, setOwn] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  // The card changes when the reply's events confirm the answer.
+  const onItsWay = sent && sent.state !== "open" ? sent : undefined;
+  const busy = !!onItsWay || !call.approvalId;
   const text = answerText(options, picked, own);
 
-  const answer = async (value: string | null) => {
-    if (busy) return;
-    setBusy(true);
-    setFailed(false);
-    const ok = await send(call.id, value);
-    // On success the card changes when the stream confirms.
-    if (!ok) {
-      setBusy(false);
-      setFailed(true);
-    }
+  const answer = (value: string | null) => {
+    if (!busy) void send(call.id, value);
   };
   const btn = "h-8 shrink-0 rounded-lg px-3 text-[13px] disabled:opacity-50";
   return (
@@ -60,7 +54,7 @@ function AnswerForm({ call }: { call: ToolCall }) {
       className="flex flex-col gap-2"
       onSubmit={(e) => {
         e.preventDefault();
-        if (text) void answer(text);
+        if (text) answer(text);
       }}
     >
       {options.map((o) => {
@@ -74,7 +68,7 @@ function AnswerForm({ call }: { call: ToolCall }) {
             onClick={() =>
               multiple
                 ? setPicked(on ? picked.filter((p) => p !== o.label) : [...picked, o.label])
-                : void answer(o.label)
+                : answer(o.label)
             }
             className={`rounded-lg border px-3 py-2 text-left hover:bg-surface-2 disabled:opacity-50 ${
               on ? "border-accent bg-accent/10" : "border-border"
@@ -100,7 +94,7 @@ function AnswerForm({ call }: { call: ToolCall }) {
         <button
           type="button"
           disabled={busy}
-          onClick={() => void answer(null)}
+          onClick={() => answer(null)}
           data-tip="The model goes on without an answer"
           className={`${btn} border border-border text-text-soft hover:bg-surface-2`}
         >
@@ -114,9 +108,10 @@ function AnswerForm({ call }: { call: ToolCall }) {
           Answer
         </button>
       </div>
-      {failed && (
+      {onItsWay && <AnswerSent answer={onItsWay} />}
+      {sent?.state === "open" && (
         <p role="alert" className="text-[12.5px] text-danger">
-          The answer didn't get through. Try again.
+          {sent.error}
         </p>
       )}
     </form>

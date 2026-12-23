@@ -7,7 +7,6 @@ user can restyle the file or add a table of contents in Word.
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import io
 import re
@@ -17,7 +16,7 @@ from typing import Any
 from .. import documents
 from . import files
 from .files import FileToolError, Folder, Planned
-from .registry import Tool, ToolContext, ToolResult
+from .registry import Preview, Tool, ToolContext, ToolResult
 from .workbook import text_of
 
 MAX_CHARS = 1_000_000
@@ -438,15 +437,13 @@ def _args(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path, str, di
 
 async def write_document(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     folder, path, content, options = _args(args, ctx)
-    async with files.lock(path):
-        planned = await asyncio.to_thread(plan, folder, path, content, options)
-        await asyncio.to_thread(files.store, planned, ctx.checkpoint, folder)
+    planned = await files.change(ctx, plan, folder, path, content, options)
     summary = "Created" if planned.meta["created"] else "Replaced"
     return ToolResult(planned.text, summary=summary, meta=planned.meta)
 
 
-async def preview_document(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-    return (await asyncio.to_thread(plan, *_args(args, ctx))).meta
+async def preview_document(args: dict[str, Any], ctx: ToolContext) -> Preview:
+    return await files.preview_change(plan, *_args(args, ctx))
 
 
 TOOL = Tool(
@@ -479,6 +476,9 @@ TOOL = Tool(
         "required": ["path", "content"],
     },
     run=write_document,
+    changes=True,
+    all_or_nothing=True,
+    timeout=None,
     preview=preview_document,
     aliases={
         **files._PATH_ALIASES,

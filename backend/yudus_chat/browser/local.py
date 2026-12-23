@@ -17,6 +17,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
+from ..atomic import real_path
+
 
 class LocalError(Exception):
     """Why it can't be opened, for the model or the user."""
@@ -57,7 +59,7 @@ def path_of(url: str) -> Path:
     path = Path(name)
     if not path.is_absolute():
         raise LocalError(f"{url} isn't a file's full address, like file:///C:/folder/page.html.")
-    return Path(os.path.realpath(path))
+    return real_path(path)
 
 
 def _within(path: Path, folder: Path) -> bool:

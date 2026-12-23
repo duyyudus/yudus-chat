@@ -10,6 +10,7 @@ from typing import Any
 import aiosqlite
 
 from .chat_store import new_id, now
+from .db import reading, writing
 
 # Env and header values often hold tokens: the UI gets this instead, and sending it back
 # keeps the saved value.
@@ -84,63 +85,76 @@ def _row(r: aiosqlite.Row) -> McpServer:
 
 
 async def list_all(db: aiosqlite.Connection) -> list[McpServer]:
-    async with db.execute("SELECT * FROM mcp_servers ORDER BY sort, created_at") as cur:
+    async with (
+        reading(db),
+        db.execute("SELECT * FROM mcp_servers ORDER BY sort, created_at") as cur,
+    ):
         return [_row(r) for r in await cur.fetchall()]
 
 
 async def get(db: aiosqlite.Connection, server_id: str) -> McpServer | None:
-    async with db.execute("SELECT * FROM mcp_servers WHERE id = ?", (server_id,)) as cur:
+    async with (
+        reading(db),
+        db.execute("SELECT * FROM mcp_servers WHERE id = ?", (server_id,)) as cur,
+    ):
         row = await cur.fetchone()
     return _row(row) if row else None
 
 
 async def name_taken(db: aiosqlite.Connection, name: str, except_id: str | None = None) -> bool:
-    async with db.execute(
-        "SELECT 1 FROM mcp_servers WHERE lower(name) = lower(?) AND id != ?",
-        (name, except_id or ""),
-    ) as cur:
+    async with (
+        reading(db),
+        db.execute(
+            "SELECT 1 FROM mcp_servers WHERE lower(name) = lower(?) AND id != ?",
+            (name, except_id or ""),
+        ) as cur,
+    ):
         return await cur.fetchone() is not None
 
 
 async def save(db: aiosqlite.Connection, s: McpServer) -> McpServer:
-    await db.execute(
-        "INSERT INTO mcp_servers (id, name, transport, command, args_json, env_json, url,"
-        " headers_json, enabled, tool_policy_json, sort, created_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-        " ON CONFLICT (id) DO UPDATE SET name = excluded.name, transport = excluded.transport,"
-        " command = excluded.command, args_json = excluded.args_json,"
-        " env_json = excluded.env_json, url = excluded.url, headers_json = excluded.headers_json,"
-        " enabled = excluded.enabled, tool_policy_json = excluded.tool_policy_json,"
-        " sort = excluded.sort",
-        (
-            s.id,
-            s.name,
-            s.transport,
-            s.command,
-            json.dumps(s.args),
-            json.dumps(s.env),
-            s.url,
-            json.dumps(s.headers),
-            int(s.enabled),
-            json.dumps(s.tool_policy),
-            s.sort,
-            s.created_at,
-        ),
-    )
-    await db.commit()
+    async with writing(db):
+        await db.execute(
+            "INSERT INTO mcp_servers (id, name, transport, command, args_json, env_json, url,"
+            " headers_json, enabled, tool_policy_json, sort, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT (id) DO UPDATE SET name = excluded.name, transport = excluded.transport,"
+            " command = excluded.command, args_json = excluded.args_json,"
+            " env_json = excluded.env_json, url = excluded.url,"
+            " headers_json = excluded.headers_json,"
+            " enabled = excluded.enabled, tool_policy_json = excluded.tool_policy_json,"
+            " sort = excluded.sort",
+            (
+                s.id,
+                s.name,
+                s.transport,
+                s.command,
+                json.dumps(s.args),
+                json.dumps(s.env),
+                s.url,
+                json.dumps(s.headers),
+                int(s.enabled),
+                json.dumps(s.tool_policy),
+                s.sort,
+                s.created_at,
+            ),
+        )
     return s
 
 
 async def create(db: aiosqlite.Connection, **fields: Any) -> McpServer:
-    async with db.execute("SELECT COALESCE(MAX(sort), -1) + 1 FROM mcp_servers") as cur:
+    async with (
+        reading(db),
+        db.execute("SELECT COALESCE(MAX(sort), -1) + 1 FROM mcp_servers") as cur,
+    ):
         row = await cur.fetchone()
     s = McpServer(id=new_id(), created_at=now(), sort=row[0] if row else 0, **fields)
     return await save(db, s)
 
 
 async def delete(db: aiosqlite.Connection, server_id: str) -> None:
-    await db.execute("DELETE FROM mcp_servers WHERE id = ?", (server_id,))
-    await db.commit()
+    async with writing(db):
+        await db.execute("DELETE FROM mcp_servers WHERE id = ?", (server_id,))
 
 
 def from_config(name: str, cfg: dict[str, Any]) -> dict[str, Any]:

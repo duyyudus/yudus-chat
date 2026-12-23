@@ -38,12 +38,12 @@ def test_a_reply_is_undone(tmp_path: Path, work: Path) -> None:
     plan = cp.plan_undo(chat, "r1")
     assert plan is not None and plan.replies == ["r1"]
     assert [f.to_json() for f in plan.files] == [
-        {"path": "a.txt", "action": "restore", "changed_since": False},
-        {"path": "new/deep/c.txt", "action": "delete", "changed_since": False},
+        {"path": "a.txt", "action": "restore", "changed_since": False, "keeps": 0},
+        {"path": "new/deep/c.txt", "action": "delete", "changed_since": False, "keeps": 0},
     ]
     for f in plan.files:
         cp.undo_file(f)
-    cp.forget(plan)
+    cp.forget(chat, {"outcome": cp.DONE, "replies": plan.own})
     assert (work / "a.txt").read_text() == "a1\n"
     assert not (work / "new").exists()  # folders made for the new file go too
     assert cp.plan_undo(chat, "r1") is None
@@ -60,7 +60,7 @@ def test_undo_goes_back_to_here(tmp_path: Path, work: Path) -> None:
     assert plan is not None and plan.replies == ["r1", "r3", "r4"]
     for f in plan.files:
         cp.undo_file(f)
-    cp.forget(plan)
+    cp.forget(chat, {"outcome": cp.DONE, "replies": plan.own})
     assert (work / "a.txt").read_text() == "a1\n"
     assert not (work / "c.txt").exists()
     assert (work / "b.txt").read_text() == "b2\n"  # r2 stays, and can still be undone
@@ -79,8 +79,8 @@ def test_changes_from_outside_are_flagged(tmp_path: Path, work: Path) -> None:
     plan = cp.plan_undo(chat, "r1")
     assert plan is not None
     assert [f.to_json() for f in plan.files] == [
-        {"path": "a.txt", "action": "restore", "changed_since": True},
-        {"path": "b.txt", "action": "unchanged", "changed_since": True},
+        {"path": "a.txt", "action": "restore", "changed_since": True, "keeps": 1},
+        {"path": "b.txt", "action": "unchanged", "changed_since": True, "keeps": 0},
     ]
 
 
@@ -130,11 +130,13 @@ def test_undo_through_the_app(app: TestClient, llm, work: Path) -> None:  # noqa
 
     plan = app.get(f"/api/chats/{cid}/messages/{reply}/undo").json()
     assert [r["prompt"] for r in plan["replies"]] == ["change a"]
-    assert plan["files"] == [{"path": "a.txt", "action": "restore", "changed_since": False}]
+    assert plan["files"] == [
+        {"path": "a.txt", "action": "restore", "changed_since": False, "keeps": 0}
+    ]
 
     url = f"/api/chats/{cid}/messages/{reply}/undo"
-    assert app.post(url, json={"replies": ["other"]}).status_code == 409
-    r = app.post(url, json={"replies": [reply]})
+    assert app.post(url, json={"token": "other"}).status_code == 409
+    r = app.post(url, json={"token": plan["token"]})
     assert r.status_code == 200, r.text
     assert r.json()["undone"] == [reply]
     assert (work / "a.txt").read_text() == "a1\n"

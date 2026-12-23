@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
+from weakref import WeakKeyDictionary
 
 import aiosqlite
 
@@ -148,7 +152,66 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE attachments ADD COLUMN document TEXT;
     """,
+    # What replies did and when (lifecycle.py): phases, requests, tool calls, without content.
+    """
+    CREATE TABLE run_events (
+        id INTEGER PRIMARY KEY,
+        chat_id TEXT NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+        message_id TEXT NOT NULL,
+        at TEXT NOT NULL,
+        event TEXT NOT NULL,
+        data_json TEXT NOT NULL
+    );
+    CREATE INDEX run_events_message ON run_events (message_id);
+    CREATE INDEX run_events_chat ON run_events (chat_id);
+    """,
+    # Ids of messages and replies that must not be made any more, however late the request comes:
+    # a client was told so. Kept as long as the chat.
+    """
+    CREATE TABLE withdrawn (
+        chat_id TEXT NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+        id TEXT NOT NULL,
+        PRIMARY KEY (chat_id, id)
+    ) WITHOUT ROWID;
+    """,
 ]
+
+
+_locks: WeakKeyDictionary[aiosqlite.Connection, asyncio.Lock] = WeakKeyDictionary()
+# Who is writing.
+_writers: WeakKeyDictionary[aiosqlite.Connection, asyncio.Task[Any] | None] = WeakKeyDictionary()
+
+
+def lock_of(db: aiosqlite.Connection) -> asyncio.Lock:
+    """Whoever writes holds this until it is committed: the whole app shares the connection, so
+    another's commit or rollback would count for half of what is being written."""
+    return _locks.setdefault(db, asyncio.Lock())
+
+
+@contextlib.asynccontextmanager
+async def writing(db: aiosqlite.Connection) -> AsyncIterator[None]:
+    """All that is written in here, or nothing of it (also if it is cancelled)."""
+    async with lock_of(db):
+        _writers[db] = asyncio.current_task()
+        try:
+            yield
+            await db.commit()
+        except BaseException:
+            await db.rollback()
+            raise
+        finally:
+            del _writers[db]
+
+
+@contextlib.asynccontextmanager
+async def reading(db: aiosqlite.Connection) -> AsyncIterator[None]:
+    """What is read in here is committed, and from one moment. The connection also sees what is
+    still being written, which may be taken back; only the writer itself may read that."""
+    if _writers.get(db) is asyncio.current_task():
+        yield
+        return
+    async with lock_of(db):
+        yield
 
 
 async def connect(data_dir: Path | None) -> aiosqlite.Connection:

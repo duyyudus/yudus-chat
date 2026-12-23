@@ -41,7 +41,7 @@ CHARS_PER_TOKEN = 3  # cautious: most text is nearer 4
 TURN_LIMIT = 6_000  # characters kept from any one message
 
 
-def _attachment_names(content: Any) -> list[str]:
+def attachment_names(content: Any) -> list[str]:
     if not isinstance(content, list):
         return []
     return [
@@ -77,7 +77,7 @@ def transcript_turns(history: list[Message]) -> list[str]:
             # Earlier rounds' text (before tool calls) is part of what the reply said.
             said = [str(r.get("content") or "").strip() for r in m.tool_calls]
             text = "\n\n".join(t for t in [*said, text] if t)
-        names = _attachment_names(m.content)
+        names = attachment_names(m.content)
         if names:
             text = f"[Attached: {', '.join(names)}]\n{text}".strip()
         if not text:
@@ -160,19 +160,37 @@ async def summarize(
     seconds: float = 600.0,
 ) -> str:
     """The summary text. Raises UpstreamError (ContextFullError if nothing fits)."""
-    turns = transcript_turns(history)
+    return await write_summary(
+        http, ep, model, transcript_turns(history), context_len=context_len, seconds=seconds
+    )
+
+
+async def write_summary(
+    http: httpx.AsyncClient,
+    ep: Endpoint,
+    model: str,
+    turns: list[str],
+    *,
+    system: str = SUMMARY_SYSTEM,
+    prompt: str = SUMMARY_PROMPT,
+    context_len: int | None = None,
+    seconds: float = 600.0,
+    tokens: int = MAX_SUMMARY_TOKENS,
+) -> str:
+    """Ask the model to sum up a transcript, shortened to what fits, in at most `tokens`. Raises
+    UpstreamError."""
     if not turns:
         raise UpstreamError("There's nothing to summarise yet.")
-    budget = budget_for(context_len)
-    max_tokens = MAX_SUMMARY_TOKENS
+    budget = budget_for(context_len, tokens)
+    max_tokens = tokens
     for _ in range(5):
         body = {
             "model": model,
             "messages": [
-                {"role": "system", "content": SUMMARY_SYSTEM},
+                {"role": "system", "content": system},
                 {
                     "role": "user",
-                    "content": SUMMARY_PROMPT.format(transcript=fit_transcript(turns, budget)),
+                    "content": prompt.format(transcript=fit_transcript(turns, budget)),
                 },
             ],
             "max_tokens": max_tokens,
@@ -184,9 +202,9 @@ async def summarize(
             budget = smaller_budget(budget, exc)
             log.info("summary didn't fit; trying %s characters", budget)
             continue
-        if not text and max_tokens == MAX_SUMMARY_TOKENS:
+        if not text and max_tokens == tokens:
             max_tokens = max(
-                MAX_SUMMARY_TOKENS + 1, min(THINKING_TOKENS, (context_len or DEFAULT_CONTEXT) // 3)
+                tokens + 1, min(THINKING_TOKENS, (context_len or DEFAULT_CONTEXT) // 3)
             )
             budget = min(budget, budget_for(context_len, max_tokens))
             continue

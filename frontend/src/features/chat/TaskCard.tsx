@@ -27,7 +27,7 @@ export function TaskCard({ call }: { call: ToolCall }) {
   const steps = (call.meta?.steps as Step[] | undefined) ?? [];
   const report = (call.meta?.report as string | undefined) ?? "";
   const prompt = arg(call, "prompt") || arg(call, "task");
-  const running = call.status === "running";
+  const running = call.status === "running" || call.status === "queued";
   const last = steps[steps.length - 1];
   const about =
     running && last

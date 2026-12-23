@@ -48,8 +48,9 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from typing import Any
-from weakref import WeakValueDictionary
 
+from .. import workspace
+from ..settle import Halt, settled
 from . import git_read
 from .files import FileToolError, Folder
 from .registry import Tool, ToolContext, ToolResult
@@ -66,7 +67,6 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 SHELL_CHOICES = ("auto", "git-bash")
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-_folder_locks: WeakValueDictionary[Path, asyncio.Lock] = WeakValueDictionary()
 
 
 def settings_of(settings: dict[str, Any]) -> dict[str, Any]:
@@ -502,10 +502,12 @@ def _run(
     timeout: float,
     cap: int,
     jobs: list[_Job],
+    halt: Halt,
 ) -> CommandOutput:
     """Run `argv` (made with a scratch folder that is deleted afterwards)."""
     scratch = Path(tempfile.mkdtemp(prefix="yudus-cmd-"))
     try:
+        halt.check()
         proc = subprocess.Popen(
             argv(scratch),
             stdin=subprocess.DEVNULL,
@@ -518,6 +520,8 @@ def _run(
         )
         job = _Job(proc)
         jobs.append(job)
+        if halt.is_set():  # stopped while it was starting
+            job.kill()
         capture = _Capture(cap)
 
         def drain() -> None:
@@ -540,6 +544,7 @@ def _run(
             proc.wait(5)
         reader.join(5)
         job.close()
+        halt.check()
 
         head, tail = _text(bytes(capture.head)), _text(bytes(capture.tail))
         cut = 0
@@ -577,13 +582,13 @@ async def _start(
     argv: Callable[[Path], list[str]], env: dict[str, str], cwd: Path, limit: float, cap: int
 ) -> CommandOutput:
     jobs: list[_Job] = []
-    try:
-        return await asyncio.to_thread(_run, argv, env, cwd, limit, cap, jobs)
-    except asyncio.CancelledError:
-        # Stopped by the user: the thread ends once the processes are gone.
+
+    def kill() -> None:
         for j in jobs:
             j.kill()
-        raise
+
+    # Stopped by the user: this ends once the processes are gone.
+    return await settled(lambda halt: _run(argv, env, cwd, limit, cap, jobs, halt), kill)
 
 
 def format_output(o: CommandOutput, timeout: float) -> str:
@@ -670,8 +675,7 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     opts = settings_of(ctx.settings)
     timeout = _timeout_of(args, float(opts.get("timeout") or DEFAULT_TIMEOUT))
     shell = await asyncio.to_thread(find_shell, opts["shell"])
-    lock = _folder_locks.setdefault(folder.root, asyncio.Lock())
-    async with lock:
+    async with workspace.claim(folder.root, alone=True):
         t0 = time.perf_counter()
         o = await run_command(shell, command, cwd, timeout)
     ms = round((time.perf_counter() - t0) * 1000)
@@ -696,7 +700,8 @@ async def unasked(
     timeout = _timeout_of(args, float(opts.get("timeout") or DEFAULT_TIMEOUT))
 
     async def run_plan() -> ToolResult:
-        async with _folder_locks.setdefault(folder.root, asyncio.Lock()):
+        # It only looks, so it needs nothing but that no command runs meanwhile.
+        async with workspace.claim(folder.root, alone=False):
             t0 = time.perf_counter()
             o = await _run_plan(plan, cwd, timeout)
         ms = round((time.perf_counter() - t0) * 1000)
@@ -749,7 +754,8 @@ def _result(
     }
     if unasked:
         meta["unasked"] = True
-    return ToolResult(format_output(o, timeout), summary=summary, meta=meta, ok=ok)
+    text = format_output(o, timeout)
+    return ToolResult(text, summary=summary, meta=meta, ok=ok, uncertain=o.timed_out)
 
 
 TOOL = Tool(
@@ -782,6 +788,7 @@ TOOL = Tool(
         "required": ["command"],
     },
     run=run,
+    changes=True,
     preview=preview,
     unasked=unasked,
     aliases={

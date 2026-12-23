@@ -16,11 +16,12 @@ import pytest
 import pytest_asyncio
 
 from yudus_chat.browser import Browsers, find_browser
+from yudus_chat.browser.cdp import CdpError
 from yudus_chat.browser.session import BrowserError, Viewer, file_name, key_events
 from yudus_chat.checkpoints import Checkpoint, plan_undo, undo_file
 from yudus_chat.routes.browser import _file
 from yudus_chat.tools import browser as tool
-from yudus_chat.tools.registry import CallRunner, ToolContext
+from yudus_chat.tools.registry import CallRunner, PlanChangedError, ToolContext
 
 pytestmark = pytest.mark.skipif(find_browser() is None, reason="no Chrome or Edge here")
 
@@ -74,6 +75,22 @@ async def _serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
     pages = {"/": SHOP, "/late": LATE, "/cover": COVER, "/order": f"<title>Ok</title>Got {body}"}
     port = writer.get_extra_info("sockname")[1]
     pages |= {
+        "/details": "<title>One</title><button onclick=\"this.textContent='Shown'\">Show details"
+        "</button><ul><li>Tea <button onclick=\"this.textContent='Gone'\">Remove</button></ul>"
+        "<a id=a href=/prices>More</a>",
+        "/list": "<title>List</title><button onclick=\"document.querySelector('li').firstChild.data"
+        " = 'Coffee '\">Refresh</button><ul><li>Tea <button onclick=\"this.textContent='Gone'\">"
+        "Remove</button></ul><div><div>Milk</div><div><button>Edit</button><button>Drop</button>"
+        "</div></div>",
+        "/spa": "<title>Items</title><button onclick=\"history.pushState(0,'','/item/2')\">Next"
+        "</button><button onclick=\"this.textContent='Applied '+location.pathname\">Apply</button>",
+        "/plans": "<title>Plans</title><button onclick=\"p.innerHTML='<option>None<option value=x>"
+        "Basic Plus'\">More</button><select id=p aria-label=Plan><option>None<option value=b>Basic"
+        "</select>",
+        "/count": '<title>Count</title><p id=n>0</p><button onclick="n.textContent++">Add'
+        "</button><button onclick=\"this.textContent='Shown'\">Show</button>",
+        "/confirm": "<title>Two</title><button onclick=\"this.textContent='Ordered'\">Confirm "
+        "order</button>",
         "/framed": FRAMED,
         "/notice": NOTICE,
         "/deep": "<button onclick=\"this.textContent='Deep done'\">Deep</button>",
@@ -199,6 +216,397 @@ async def test_what_changed_dialogs_tabs_and_frames(ctx: ToolContext, site: str)
     assert "Page: Shop" in res.text
     res = await act(ctx, {"ref": 9999, "action": "click"})
     assert not res.ok and "nothing numbered 9999" in res.text
+
+
+async def approving(ctx: ToolContext, name: str, args: dict, *meanwhile: Any) -> tuple[Any, list]:
+    """Run a call; each time the user is asked, one of `meanwhile` happens before they agree."""
+    asked: list[dict[str, Any]] = []
+    left = list(meanwhile)
+
+    async def approve(_id: str, _tool: Any, _args: Any, preview: dict[str, Any]) -> bool:
+        asked.append(preview)
+        if left:
+            await left.pop(0)()
+        return True
+
+    return await CallRunner(tool.TOOLS, ctx, approve).run("a", name, args), asked
+
+
+async def test_a_click_is_only_for_what_the_user_was_shown(ctx: ToolContext, site: str) -> None:
+    browser = ctx.browser
+    assert browser is not None
+
+    async def fresh() -> str:
+        return (await tool.browser_open({"url": site + "/details"}, ctx)).text
+
+    async def script(code: str) -> None:
+        assert browser.tab is not None
+        await browser.send(browser.tab, "Runtime.evaluate", expression=code)
+
+    text = await fresh()
+    first = browser.tab
+    show = {"steps": [{"ref": ref(text, "Show details"), "action": "click"}]}
+
+    # Another tab, where the same number is another button.
+    async def other_tab() -> None:
+        await tool.browser_open({"url": site + "/confirm", "new_tab": True}, ctx)
+
+    outcome, asked = await approving(ctx, "browser_act", show, other_tab)
+    assert [a["steps"] for a in asked] == [
+        ["Click button “Show details”"],
+        ["Click button “Confirm order”"],  # asked anew, about what it would click now
+    ]
+    assert asked[1]["asked_again"] and "Ordered" in outcome.result.text
+    assert first is not None
+    await browser.pick(first)
+    assert "Show details" in (await tool.browser_read({}, ctx)).text
+
+    # Another page in the same tab; numbers start again there.
+    async def other_page() -> None:
+        await tool.browser_open({"url": site + "/confirm"}, ctx)
+
+    _, asked = await approving(ctx, "browser_act", show, other_page)
+    assert len(asked) == 2 and asked[1]["steps"] == ["Click button “Confirm order”"]
+
+    # The same button with another label, or in a row that is about something else now.
+    for name, code in (
+        ("Show details", "document.querySelector('button').textContent = 'Pay'"),
+        ("Remove", "document.querySelector('li').firstChild.data = 'Coffee '"),
+    ):
+        text = await fresh()
+        args = {"steps": [{"ref": ref(text, name), "action": "click"}]}
+        _, asked = await approving(ctx, "browser_act", args, lambda code=code: script(code))
+        assert len(asked) == 2, name
+
+    # A question of the page that wasn't there. What came doesn't matter to a call once asked.
+    text = await fresh()
+    await script("setTimeout(() => confirm('Pay now?'), 300)")
+
+    async def question() -> None:
+        assert browser.tab is not None
+        await asyncio.wait_for(browser.tab.asked.wait(), 5)
+
+    accept = {"steps": [{"ref": ref(text, "Show details"), "action": "click"}]}
+    outcome, asked = await approving(ctx, "browser_act", accept, question)
+    assert len(asked) == 2 and asked[1]["question"] == "Pay now?"
+    await act(ctx, {"action": "dismiss"})
+
+    # Nothing changed, or only something else on the page: asked once.
+    text = await fresh()
+    _, asked = await approving(
+        ctx,
+        "browser_act",
+        {"steps": [{"ref": ref(text, "Show details"), "action": "click"}]},
+        lambda: script("document.title = 'x'; document.querySelector('a').textContent = 'y'"),
+    )
+    assert len(asked) == 1
+
+
+async def test_a_later_step_is_only_for_the_item_that_was_shown(
+    ctx: ToolContext, site: str
+) -> None:
+    text = (await tool.browser_open({"url": site + "/list"}, ctx)).text
+    steps = [
+        {"ref": ref(text, "Refresh"), "action": "click"},
+        {"ref": ref(text, "Remove"), "action": "click"},
+    ]
+    outcome, asked = await approving(ctx, "browser_act", {"steps": steps})
+    assert [a["steps"] for a in asked] == [
+        ["Click button “Refresh”", "Click button “Remove” (in “Tea”)"]
+    ]
+    assert "Stopped at step 2 of 2" in outcome.result.text and "in “Coffee”" in outcome.result.text
+    assert outcome.result.meta["steps"] == ["Click button “Refresh”"]
+    assert "Remove" in (await tool.browser_read({}, ctx)).text  # it wasn't clicked
+    # Items that aren't in a list or table have a name too.
+    drop = {"steps": [{"ref": ref(text, "Drop"), "action": "click"}]}
+    assert (await tool.preview(drop, ctx))["steps"] == ["Click button “Drop” (in “Milk”)"]
+
+
+@pytest.mark.parametrize("before", [0, 1])
+async def test_a_click_that_was_not_confirmed_is_not_made_again_unasked(
+    ctx: ToolContext, site: str, monkeypatch: pytest.MonkeyPatch, before: int
+) -> None:
+    browser = ctx.browser
+    assert browser is not None
+    text = (await tool.browser_open({"url": site + "/count"}, ctx)).text
+    add = {"ref": ref(text, "Add"), "action": "click"}
+    show = {"ref": ref(text, "Show"), "action": "click"}
+    steps = [show, add] if before else [add]
+    asked: list[bool] = []
+
+    async def approve(_id: str, _tool: Any, _args: Any, preview: dict[str, Any]) -> bool:
+        if preview.get("always_asks"):  # the chat allows the tool, so nothing else asks
+            asked.append(preview["uncertain"])
+        return True
+
+    runner = CallRunner(tool.TOOLS, ctx, approve)
+    real, clicks = browser.click, []
+
+    async def lossy(*args: Any) -> None:
+        await real(*args)
+        clicks.append(1)
+        if len(clicks) == before + 1:
+            raise CdpError("The browser didn't answer in 30 seconds")
+
+    monkeypatch.setattr(browser, "click", lossy)
+    outcome = await runner.run("a", "browser_act", {"steps": steps})
+    assert outcome.status == "unknown" and len(outcome.result.meta["steps"]) == before
+    assert "didn't confirm it" in outcome.result.text and not asked
+    # Again, in other words: only the step that may not have been done.
+    outcome = await runner.run("b", "browser_act", {"steps": [add]})
+    assert asked == [True] and outcome.status == "done" and outcome.confirmed
+    await runner.run("c", "browser_act", {"steps": [add]})
+    assert asked == [True]
+    assert "\n3\n" in (await tool.browser_read({}, ctx)).text
+
+
+@pytest.mark.parametrize("by", ["retry", "user"])
+async def test_only_the_same_step_or_the_user_settles_an_unknown_one(
+    ctx: ToolContext, site: str, monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    from yudus_chat import generation as gm
+    from yudus_chat.chat_store import Message
+
+    browser = ctx.browser
+    assert browser is not None
+    text = (await tool.browser_open({"url": site + "/count"}, ctx)).text
+    add, show = (
+        {"steps": [{"ref": ref(text, name), "action": "click"}]} for name in ("Add", "Show")
+    )
+    asked: list[list[str]] = []
+    says: Any = True
+
+    async def approve(_id: str, _tool: Any, _args: Any, preview: dict[str, Any]) -> bool | str:
+        if preview.get("always_asks"):
+            asked.append(preview["unsettled"])
+        return says
+
+    calls: list[dict[str, Any]] = []
+
+    async def run(args: dict[str, Any], reload: bool = False) -> int:
+        """Whether it asked. `reload`: in a new reply, which knows the last ones from the chat."""
+        if reload:
+            m = Message(
+                "m", "c", None, "assistant", "", "2026-12-23", tool_calls=[{"calls": calls}]
+            )
+            ctx.uncertain[:] = gm._as_run(gm.uncertain_calls([m]), tool.TOOLS)
+        before = len(asked)
+        o = await CallRunner(tool.TOOLS, ctx, approve).run(str(len(calls)), "browser_act", args)
+        calls.append(
+            {
+                "name": o.name,
+                "arguments": o.arguments,
+                "status": o.status,
+                "ok": o.result.ok,
+                "meta": json.loads(json.dumps(o.result.meta)),
+                "confirmed": o.confirmed,
+                "settled": o.settled,
+            }
+        )
+        return len(asked) - before
+
+    real = browser.click
+
+    async def lossy(*args: Any) -> None:
+        await real(*args)
+        raise CdpError("The browser didn't answer in 30 seconds")
+
+    with monkeypatch.context() as m:
+        m.setattr(browser, "click", lossy)
+        assert await run(add) == 0
+    assert calls[0]["status"] == "unknown"
+    assert await run(show) == 1  # allowed and done, which says nothing about Add
+    assert await run(show) == 1
+    assert await run(show, reload=True) == 1
+    assert asked[-1] == ["Click button “Add”"]
+    if by == "user":
+        says = "settled"
+        assert await run(show) == 1
+    else:
+        assert await run(add, reload=True) == 1
+    says = True
+    assert await run(add) == 0
+    assert await run(add, reload=True) == 0
+
+
+async def test_later_steps_stay_on_the_address_that_was_shown(ctx: ToolContext, site: str) -> None:
+    text = (await tool.browser_open({"url": site + "/spa#first"}, ctx)).text
+    steps = [{"ref": ref(text, name), "action": "click"} for name in ("Next", "Apply")]
+    outcome, asked = await approving(ctx, "browser_act", {"steps": steps})
+    assert len(asked) == 1 and "Stopped at step 2 of 2" in outcome.result.text
+    assert "/item/2" in outcome.result.text and "Applied" not in outcome.result.text
+    outcome, _ = await approving(ctx, "browser_act", {"steps": steps[1:]})
+    assert "Applied /item/2" in outcome.result.text
+
+
+async def test_a_step_on_another_route_does_not_settle_an_unknown_one(
+    ctx: ToolContext, site: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser = ctx.browser
+    assert browser is not None
+    asked: list[Any] = []
+
+    async def approve(_id: str, _tool: Any, _args: Any, preview: dict[str, Any]) -> bool:
+        asked.append(preview.get("unsettled"))
+        return True
+
+    runner = CallRunner(tool.TOOLS, ctx, approve)
+
+    async def add(route: str) -> str:
+        text = (await tool.browser_open({"url": f"{site}/count#{route}"}, ctx)).text
+        steps = [{"ref": ref(text, "Add"), "action": "click"}]
+        return (await runner.run(str(len(asked)), "browser_act", {"steps": steps})).status
+
+    real = browser.click
+
+    async def lossy(*args: Any) -> None:
+        await real(*args)
+        raise CdpError("The browser didn't answer in 30 seconds")
+
+    with monkeypatch.context() as m:
+        m.setattr(browser, "click", lossy)
+        assert await add("first") == "unknown"
+    warning = ["Click button “Add”"]
+    assert [await add(r) for r in ("second", "first", "first")] == ["done"] * 3
+    assert asked == [None, warning, warning, None]
+
+
+async def test_only_the_option_that_was_shown_is_chosen(ctx: ToolContext, site: str) -> None:
+    async def page() -> str:
+        return (await tool.browser_open({"url": site + "/plans"}, ctx)).text
+
+    async def chosen() -> str:
+        assert ctx.browser and ctx.browser.tab
+        return str(await ctx.browser.on(ctx.browser.tab, "valueOf", ref(text, "Plan")))
+
+    async def options(html: str) -> None:
+        assert ctx.browser and ctx.browser.tab
+        await ctx.browser.send(
+            ctx.browser.tab, "Runtime.evaluate", expression=f"p.innerHTML = {json.dumps(html)}"
+        )
+
+    text = await page()
+    step = {"ref": ref(text, "Plan"), "action": "select", "text": "basic"}
+    for html, now in (
+        ("<option>None<option value=x>Basic Plus", "Basic Plus"),  # only a part of the name now
+        ("<option>None<option value=b>Basic Trial", "Basic Trial"),  # the same value
+        ("<option>None<option value=c>Basic", "Basic"),  # the same name
+    ):
+        text = await page()
+
+        async def swap(html: str = html) -> None:
+            await options(html)
+
+        outcome, asked = await approving(ctx, "browser_act", {"steps": [step]}, swap)
+        assert [a["steps"] for a in asked] == [
+            ["Choose “Basic” in select “Plan”"],
+            [f"Choose “{now}” in select “Plan”"],
+        ]
+        assert outcome.result.ok and f"Choose “{now}”" in outcome.result.text
+    # The step before it changes the options.
+    text = await page()
+    more = {"ref": ref(text, "More"), "action": "click"}
+    outcome, asked = await approving(ctx, "browser_act", {"steps": [more, step]})
+    assert len(asked) == 1 and "“Basic Plus” now" in outcome.result.text
+    assert await chosen() in ("None", "")
+    # It brings the option: only one of just that name will do.
+    for wanted, works in (("plus", False), ("basic plus", True)):
+        text = await page()
+        outcome, asked = await approving(
+            ctx, "browser_act", {"steps": [more, {**step, "text": wanted}]}
+        )
+        assert len(asked) == 1 and ("Stopped" not in outcome.result.text) is works
+
+
+async def test_steps_that_were_done_count_even_if_the_page_can_not_be_read(
+    ctx: ToolContext, site: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser = ctx.browser
+    assert browser is not None
+    text = (await tool.browser_open({"url": site + "/count"}, ctx)).text
+
+    async def broken(*_: Any) -> None:
+        raise BrowserError("The page couldn't be read.")
+
+    with monkeypatch.context() as m:
+        m.setattr(browser, "settle", broken)
+        m.setattr(browser, "read", broken)
+        res = await act(ctx, {"ref": ref(text, "Add"), "action": "click"})
+    assert res.ok and "Done: Click button “Add”" in res.text and "couldn't be read" in res.text
+
+
+@pytest.mark.parametrize("slow", ["late", "too late", "broken"])
+async def test_a_new_tab_is_waited_for(
+    ctx: ToolContext, site: str, monkeypatch: pytest.MonkeyPatch, slow: str
+) -> None:
+    from yudus_chat.browser import session
+
+    browser = ctx.browser
+    assert browser is not None
+    text = (await tool.browser_open({"url": site}, ctx)).text
+    real = browser._attach_frames
+
+    async def attach(of: str) -> None:
+        await asyncio.sleep(1.3)
+        if slow == "broken":
+            raise CdpError("No answer")
+        await real(of)
+
+    monkeypatch.setattr(browser, "_attach_frames", attach)
+    if slow == "too late":
+        monkeypatch.setattr(session, "POPUP_SECONDS", 0.3)
+    link = {"ref": ref(text, "In a new tab"), "action": "click"}
+    res = await act(ctx, link)
+    if slow == "late":
+        assert "Page: Prices" in res.text and "2. Prices (this one)" in res.text
+        return
+    assert "Page: Shop" in res.text
+    if slow == "broken":
+        assert "couldn't be used: No answer" in res.text and len(browser.tabs) == 1
+        return
+    assert "isn't ready yet" in res.text
+    monkeypatch.setattr(session, "POPUP_SECONDS", 10)
+    assert "Page: Prices" in (await tool.browser_read({}, ctx)).text
+
+
+async def test_later_steps_and_links_are_checked_too(ctx: ToolContext, site: str) -> None:
+    browser = ctx.browser
+    assert browser is not None
+    text = (await tool.browser_open({"url": site + "/details"}, ctx)).text
+    more, show = ref(text, "More"), ref(text, "Show details")
+    # After the first step the page is another one, with its own numbers.
+    steps = [{"ref": more, "action": "click"}, {"ref": show, "action": "click"}]
+    outcome, asked = await approving(ctx, "browser_act", {"steps": steps})
+    assert len(asked) == 1 and "Stopped at step 2" in outcome.result.text
+    assert "the page is another one now" in outcome.result.text
+
+    # A link is followed without asking, unless it leads elsewhere by then.
+    text = (await tool.browser_open({"url": site + "/details"}, ctx)).text
+    link = {"steps": [{"ref": ref(text, "More"), "action": "click"}]}
+    run = await tool.unasked(link, ctx)
+    assert run is not None and browser.tab is not None
+    code = "document.getElementById('a').href = '/order'"
+    await browser.send(browser.tab, "Runtime.evaluate", expression=code)
+    with pytest.raises(PlanChangedError):
+        await run()
+    outcome, asked = await approving(ctx, "browser_act", link)
+    assert not asked and "/order" in outcome.result.text
+
+
+async def test_saving_is_only_what_the_user_was_shown(
+    ctx: ToolContext, site: str, saving: Path
+) -> None:
+    text = (await tool.browser_open({"url": site + "/files"}, ctx)).text
+
+    async def other_page() -> None:
+        await tool.browser_open({"url": site + "/details"}, ctx)
+
+    args = {"ref": ref(text, "Data")}
+    outcome, asked = await approving(ctx, "browser_save", args, other_page)
+    assert len(asked) == 2 and "Data" in asked[0]["what"] and "Data" not in asked[1]["what"]
+    await tool.browser_open({"url": site + "/files"}, ctx)
+    outcome, asked = await approving(ctx, "browser_save", args)
+    assert len(asked) == 1 and outcome.result.meta["path"] == "data.csv"
 
 
 async def test_waiting_covering_searching_and_files(ctx: ToolContext, site: str) -> None:

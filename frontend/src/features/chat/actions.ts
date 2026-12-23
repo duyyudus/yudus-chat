@@ -47,10 +47,22 @@ export const chatSkillsQuery = (workDir: string | null) => ({
 
 /** Run `action` now, or after confirming that the open temporary chat will be lost. */
 export function guardLeave(action: () => void) {
-  const { chat, messages } = useChat.getState();
+  const { chat, messages, keepState } = useChat.getState();
   const settings = queryClient.getQueryData<Settings>(settingsKey);
   const ask = settings?.confirm_temp_leave ?? true;
-  if (!chat?.temporary || Object.keys(messages).length === 0 || !ask) {
+  if (chat?.temporary && keepState === "unsure") {
+    useUi.getState().askConfirm({
+      title: "Leave this chat?",
+      body:
+        "It isn't known yet whether this chat was saved, as you asked. It isn't deleted when you " +
+        "leave. If it is saved, it is in the sidebar, where you can delete it.",
+      confirmLabel: "Leave",
+      onConfirm: action,
+    });
+    return;
+  }
+  // One that is being kept isn't lost.
+  if (!chat?.temporary || keepState || Object.keys(messages).length === 0 || !ask) {
     action();
     return;
   }

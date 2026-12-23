@@ -40,6 +40,12 @@ export interface ComposerTool {
 interface Props {
   placeholder: string;
   streaming: boolean;
+  /** Stop was pressed; a change under way is still being finished. */
+  stopping?: boolean;
+  /** Stop was pressed, but the backend didn't answer. */
+  stopFailed?: boolean;
+  /** Why nothing can be sent for now. */
+  held?: string | null;
   disabled?: boolean;
   disabledReason?: string;
   /** Temporary chat: dashed accent border. */
@@ -65,6 +71,9 @@ interface Props {
   onSlash?: () => void;
   /** Text the box starts with (it's read once, when the composer mounts). */
   initialText?: string | null;
+  /** A message that was stopped before it was sent: taken back into the box. */
+  unsent?: { text: string; files: PendingFile[] } | null;
+  onTakeUnsent?: () => { text: string; files: PendingFile[] } | null;
 }
 
 const THINK_NEXT: Record<ThinkMode, ThinkMode> = { auto: "on", on: "off", off: "auto" };
@@ -259,6 +268,9 @@ function SkillMenu({
 export function Composer({
   placeholder,
   streaming,
+  stopping,
+  stopFailed,
+  held,
   disabled,
   disabledReason,
   temporary,
@@ -275,6 +287,8 @@ export function Composer({
   skills = [],
   onSlash,
   initialText,
+  unsent,
+  onTakeUnsent,
 }: Props) {
   const [text, setText] = useState(initialText ?? "");
   const [files, setFiles] = useState<PendingFile[]>([]);
@@ -322,6 +336,17 @@ export function Composer({
       if (gone?.previewUrl) URL.revokeObjectURL(gone.previewUrl);
       return cur.filter((f) => f.key !== key);
     });
+
+  useEffect(() => {
+    if (!unsent) return;
+    queueMicrotask(() => {
+      const back = onTakeUnsent?.(); // nothing the second time
+      if (!back) return;
+      // Before what was typed since.
+      setText((cur) => [back.text, cur].filter((t) => t.trim()).join("\n\n"));
+      setFiles((cur) => [...back.files, ...cur]);
+    });
+  }, [unsent, onTakeUnsent]);
 
   // Grow with the text, up to MAX_HEIGHT, then scroll.
   useEffect(() => {
@@ -569,17 +594,35 @@ export function Composer({
             </span>
           </button>
         )}
+        {held && !streaming && (
+          <span role="status" className="text-xs text-text-faint">
+            {held}
+          </span>
+        )}
         {disabledReason && <span className="text-xs text-text-faint">{disabledReason}</span>}
         {streaming ? (
-          <button
-            type="button"
-            onClick={onStop}
-            aria-label="Stop generating"
-            data-tip="Stop"
-            className="ml-auto flex size-9 items-center justify-center rounded-[10px] bg-text text-bg hover:opacity-90"
-          >
-            <StopIcon />
-          </button>
+          <>
+            {stopping && (
+              <span role="status" className="ml-auto text-xs text-text-faint">
+                Stopping…
+              </span>
+            )}
+            {stopFailed && !stopping && (
+              <span role="alert" className="ml-auto text-xs text-danger">
+                Couldn't confirm the stop. Try again
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={onStop}
+              disabled={stopping}
+              aria-label="Stop generating"
+              data-tip={stopping ? "Finishing what it was doing" : "Stop"}
+              className={`${stopping || stopFailed ? "" : "ml-auto"} flex size-9 items-center justify-center rounded-[10px] bg-text text-bg hover:opacity-90 disabled:opacity-40`}
+            >
+              <StopIcon />
+            </button>
+          </>
         ) : (
           <button
             type="submit"

@@ -32,7 +32,11 @@ export type ChatEvent =
   | {
       type: "tool_status";
       call_id: string;
-      status: "running" | "needs_approval";
+      status: "queued" | "running" | "needs_approval";
+      /** With needs_approval: which question this is; the answer names it. */
+      approval_id?: string;
+      /** With needs_approval, after the tool was set to ask again: "Always allow" names it. */
+      always_id?: string;
       /** With needs_approval: the arguments as the tool will get them. */
       arguments?: unknown;
       /** With needs_approval: what the tool would do (a file change's diff). */
@@ -55,6 +59,12 @@ export type ChatEvent =
   | { type: "done"; finish_reason: string; think_ms?: number | null }
   | { type: "error"; message: string }
   | { type: "context_trimmed"; count: number }
+  /** The conversation is full: the model sums up its older part. Then `compacted`, with null if
+   * that didn't work. */
+  | { type: "compacting" }
+  | { type: "compacted"; summary: string | null }
+  /** Stop was asked for; `done` follows once nothing of the reply runs any more. */
+  | { type: "stopping" }
   /** llama.cpp: prompt tokens read so far, of those not already cached. */
   | { type: "prompt_progress"; processed: number; total: number }
   | { type: "title"; chat_id: string; title: string };
@@ -72,6 +82,9 @@ const KNOWN = new Set([
   "done",
   "error",
   "context_trimmed",
+  "compacting",
+  "compacted",
+  "stopping",
   "prompt_progress",
   "title",
 ]);
@@ -87,6 +100,8 @@ export type StreamRequest =
       parentId?: string | null;
       endpointId: string;
       model: string;
+      /** The id the new message gets: tells later whether it was taken. */
+      newId: string;
     }
   | {
       kind: "regenerate";
@@ -96,8 +111,11 @@ export type StreamRequest =
       model: string;
       /** Use this model for this reply only; the chat keeps its own. */
       once?: boolean;
+      /** The id the new reply gets. */
+      newId: string;
     }
-  | { kind: "attach"; chatId: string };
+  /** `messageId`: follow only this reply; `sentAs`: the `newId` it was asked for with. */
+  | { kind: "attach"; chatId: string; messageId: string | null; sentAs: string | null };
 
 function toFetch(req: StreamRequest): [string, RequestInit] {
   const headers = { "Content-Type": "application/json", Accept: "text/event-stream" };
@@ -114,6 +132,7 @@ function toFetch(req: StreamRequest): [string, RequestInit] {
             ...(req.parentId !== undefined ? { parent_id: req.parentId } : {}),
             endpoint_id: req.endpointId,
             model: req.model,
+            new_id: req.newId,
           }),
         },
       ];
@@ -128,11 +147,15 @@ function toFetch(req: StreamRequest): [string, RequestInit] {
             endpoint_id: req.endpointId,
             model: req.model,
             ...(req.once ? { once: true } : {}),
+            new_id: req.newId,
           }),
         },
       ];
     case "attach":
-      return [`/api/chats/${req.chatId}/stream`, { headers: { Accept: "text/event-stream" } }];
+      return [
+        `/api/chats/${req.chatId}/stream${req.messageId ? `?message_id=${req.messageId}` : ""}`,
+        { headers: { Accept: "text/event-stream" } },
+      ];
   }
 }
 

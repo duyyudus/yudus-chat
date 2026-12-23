@@ -12,6 +12,7 @@ from typing import Any
 
 import aiosqlite
 
+from .db import reading, writing
 from .llm.discovery import ModelInfo
 
 CAPS = ("tools", "vision", "reasoning")
@@ -54,15 +55,18 @@ def _row(r: aiosqlite.Row) -> Override:
 
 
 async def list_all(db: aiosqlite.Connection) -> dict[tuple[str, str], Override]:
-    async with db.execute("SELECT * FROM model_overrides") as cur:
+    async with reading(db), db.execute("SELECT * FROM model_overrides") as cur:
         return {(o.endpoint_id, o.model_id): o for o in map(_row, await cur.fetchall())}
 
 
 async def get(db: aiosqlite.Connection, endpoint_id: str, model_id: str) -> Override | None:
-    async with db.execute(
-        "SELECT * FROM model_overrides WHERE endpoint_id = ? AND model_id = ?",
-        (endpoint_id, model_id),
-    ) as cur:
+    async with (
+        reading(db),
+        db.execute(
+            "SELECT * FROM model_overrides WHERE endpoint_id = ? AND model_id = ?",
+            (endpoint_id, model_id),
+        ) as cur,
+    ):
         row = await cur.fetchone()
     return _row(row) if row else None
 
@@ -72,28 +76,28 @@ async def put(db: aiosqlite.Connection, o: Override) -> Override | None:
     o.caps = {k: v for k, v in o.caps.items() if k in CAPS and isinstance(v, bool)}
     o.params = {k: v for k, v in o.params.items() if v is not None}
     if o.empty():
-        await db.execute(
-            "DELETE FROM model_overrides WHERE endpoint_id = ? AND model_id = ?",
-            (o.endpoint_id, o.model_id),
-        )
-        await db.commit()
+        async with writing(db):
+            await db.execute(
+                "DELETE FROM model_overrides WHERE endpoint_id = ? AND model_id = ?",
+                (o.endpoint_id, o.model_id),
+            )
         return None
-    await db.execute(
-        "INSERT INTO model_overrides (endpoint_id, model_id, hidden, context_len, caps_json,"
-        " params_json) VALUES (?, ?, ?, ?, ?, ?)"
-        " ON CONFLICT (endpoint_id, model_id) DO UPDATE SET hidden = excluded.hidden,"
-        " context_len = excluded.context_len, caps_json = excluded.caps_json,"
-        " params_json = excluded.params_json",
-        (
-            o.endpoint_id,
-            o.model_id,
-            None if o.hidden is None else int(o.hidden),
-            o.context_len,
-            json.dumps(o.caps) if o.caps else None,
-            json.dumps(o.params, ensure_ascii=False) if o.params else None,
-        ),
-    )
-    await db.commit()
+    async with writing(db):
+        await db.execute(
+            "INSERT INTO model_overrides (endpoint_id, model_id, hidden, context_len, caps_json,"
+            " params_json) VALUES (?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT (endpoint_id, model_id) DO UPDATE SET hidden = excluded.hidden,"
+            " context_len = excluded.context_len, caps_json = excluded.caps_json,"
+            " params_json = excluded.params_json",
+            (
+                o.endpoint_id,
+                o.model_id,
+                None if o.hidden is None else int(o.hidden),
+                o.context_len,
+                json.dumps(o.caps) if o.caps else None,
+                json.dumps(o.params, ensure_ascii=False) if o.params else None,
+            ),
+        )
     return o
 
 

@@ -106,6 +106,8 @@ export function pageMade(m: Msg): string | null {
 /** Whether a reply changed files in the chat's folder (so it may have something to undo). */
 export function changesFiles(m: Msg): boolean {
   return m.rounds.some((r) =>
-    r.calls.some((c) => FILE_WRITERS.includes(c.name) && c.status === "done"),
+    r.calls.some(
+      (c) => FILE_WRITERS.includes(c.name) && (c.status === "done" || c.status === "unknown"),
+    ),
   );
 }

@@ -5,10 +5,12 @@
 Build the frontend first. Uses the installed Edge; set E2E_BROWSER=chrome for Chrome.
 """
 
+import asyncio
 import io
 import json
 import os
 import re
+import sqlite3
 import threading
 import time
 from collections.abc import Iterator
@@ -23,7 +25,12 @@ from openpyxl import Workbook
 
 from test_tools import make_pdf
 from yudus_chat import desktop, main
+from yudus_chat.chat_files import ChatFiles
+from yudus_chat.chat_store import Chats
+from yudus_chat.routes import chats as chat_routes
+from yudus_chat.tools import browser as browser_tools
 from yudus_chat.tools import web_search as ws
+from yudus_chat.tools.registry import Preview, ToolResult
 
 pytestmark = pytest.mark.e2e
 
@@ -71,6 +78,17 @@ class FakeModel(BaseHTTPRequestHandler):
         elif "chart" in str(req["messages"][-1]["content"]):
             fn = {"name": "run_python", "arguments": json.dumps({"code": CHART})}
             delta = {"tool_calls": [{"index": 0, "id": "c3", "type": "function", "function": fn}]}
+            reason = "tool_calls"
+        elif "note" in str(req["messages"][-1]["content"]):
+            text = f"note {len(req['messages'])}\n"
+            args = json.dumps({"path": "notes.txt", "content": text})
+            fn = {"name": "write_file", "arguments": args}
+            delta = {"tool_calls": [{"index": 0, "id": "c5", "type": "function", "function": fn}]}
+            reason = "tool_calls"
+        elif "press" in str(req["messages"][-1]["content"]):
+            args = '{"steps": [{"action": "press", "text": "Enter"}]}'
+            fn = {"name": "browser_act", "arguments": args}
+            delta = {"tool_calls": [{"index": 0, "id": "c6", "type": "function", "function": fn}]}
             reason = "tool_calls"
         elif "timer" in str(req["messages"][-1]["content"]):
             code = "import time; time.sleep(8)"
@@ -493,6 +511,880 @@ def test_running_tool_shows_its_time(base_url: str) -> None:
         page.reload()  # goes on counting, not from 0
         expect(page.get_by_text(re.compile(r"Running… [4-7]s"))).to_be_visible(timeout=3000)
         expect(page.get_by_text(re.compile(r"^Done · [89]\.\ds$"))).to_be_visible(timeout=15000)
+
+
+def test_files_changed_while_asking(base_url: str, tmp_path: Path) -> None:
+    from playwright.sync_api import expect
+
+    httpx.put(
+        f"{base_url}/api/settings", json={"tools_enabled": {"run_python": True}}
+    ).raise_for_status()
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        box = page.get_by_role("textbox", name="Message")
+        run = page.get_by_role("button", name="Run", exact=True)
+        undo = page.get_by_role("button", name="Undo file changes")
+        box.fill("Write a note")
+        box.press("Enter")
+        expect(run).to_be_visible()
+
+        # A file of that name appears before Run is pressed: it asks again, and overwrites nothing.
+        [chat] = httpx.get(f"{base_url}/api/chats").json()
+        note = ChatFiles(tmp_path).workspace(chat["id"]) / "notes.txt"
+        note.write_text("my own words\n")
+        run.click()
+        expect(page.get_by_text("This changed after you were asked")).to_be_visible()
+        assert note.read_text() == "my own words\n"
+        shots = os.environ.get("E2E_RELIABILITY_SCREENSHOTS")
+        if shots:
+            page.screenshot(path=f"{shots}/asked-again.png")
+        run.click()
+        expect(undo).to_have_count(1)
+        assert note.read_text().startswith("note ")
+
+        # Changed while the undo question is open: nothing is undone until it is asked again.
+        undo.click()
+        dialog = page.get_by_role("dialog")
+        confirm = dialog.get_by_role("button", name="Undo")
+        expect(confirm).to_be_enabled()
+        note.write_text("later words\n")
+        confirm.click()
+        expect(dialog.get_by_text("A file changed while this was open")).to_be_visible()
+        assert note.read_text() == "later words\n"
+        expect(dialog.get_by_text("Also changed outside this chat")).to_be_visible()
+        expect(dialog.get_by_role("checkbox", name="Keep a copy")).to_be_checked()
+        if shots:
+            page.screenshot(path=f"{shots}/undo-changed.png")
+        confirm.click()
+        expect(dialog).to_have_count(0)
+        assert note.with_name("notes (before undo).txt").read_text() == "later words\n"
+        assert note.read_text() == "my own words\n"
+
+        # Stop while it waits for an answer.
+        box.fill("Start the timer")
+        box.press("Enter")
+        expect(run).to_be_visible()
+        stop = page.get_by_role("button", name="Stop generating")
+        page.route("**/stop", lambda route: route.abort())
+        stop.click()
+        expect(page.get_by_text("Couldn't confirm the stop")).to_be_visible()
+        expect(run).to_be_visible()  # the reply goes on, and is still shown
+        if shots:
+            page.screenshot(path=f"{shots}/stop-failed.png")
+        page.unroute("**/stop")
+        stop.click()
+        expect(page.get_by_role("button", name="Send")).to_be_visible()
+        expect(run).to_have_count(0)
+        if shots:
+            page.screenshot(path=f"{shots}/stopped.png")
+        assert note.read_text() == "my own words\n"
+
+
+@pytest.fixture
+def lost_steps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """browser_act without a browser. Nobody knows whether its first call worked."""
+    ran = []
+
+    async def act(args: dict, ctx: Any) -> ToolResult:
+        ran.append(1)
+        deed = [f"Press key {len(ran)}", "http://shop.test/", ""]
+        meta = {"url": deed[1], "steps": [deed[0]], "deeds": [deed]}
+        if len(ran) > 1:
+            return ToolResult("Done", meta=meta)
+        return ToolResult("Lost", meta={**meta, "unsure": deed}, ok=False, uncertain=True)
+
+    async def preview(args: dict, ctx: Any) -> Preview:
+        return Preview({"url": "http://shop.test/", "steps": ["Press Enter"]})
+
+    [tool] = [t for t in browser_tools.TOOLS if t.name == "browser_act"]
+    for name, value in (("run", act), ("preview", preview), ("unasked", None)):
+        monkeypatch.setattr(tool, name, value)
+
+
+def test_steps_with_an_unknown_outcome(lost_steps: None, base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        box = page.get_by_role("textbox", name="Message")
+        run = page.get_by_role("button", name="Run", exact=True)
+        warning = page.get_by_text("known whether this was done before")
+        checked = page.get_by_role("checkbox", name="I've checked")
+        for warns, ticks in ((False, False), (True, False), (True, True), (False, False)):
+            box.fill("press it")
+            box.press("Enter")
+            expect(run).to_be_visible()
+            expect(warning).to_have_count(int(warns))
+            if warns:
+                expect(warning.get_by_text("Press key 1")).to_be_visible()
+                expect(checked).not_to_be_checked()
+            if ticks:
+                checked.check()
+                if shots := os.environ.get("E2E_RELIABILITY_SCREENSHOTS"):
+                    page.screenshot(path=f"{shots}/unsettled.png")
+            run.click()
+            expect(run).to_have_count(0)
+            expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+
+
+def test_a_message_whose_answer_was_lost(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        box = page.get_by_role("textbox", name="Message")
+        posts: list[Any] = []
+
+        def lose(route: Any) -> None:
+            if route.request.method == "POST":
+                posts.append(route.request.post_data_json)
+                route.fetch()  # it gets there, but the answer doesn't come back
+            route.abort()
+
+        page.route("**/api/chats/*/messages", lose)
+        page.route(re.compile(r"/api/chats/[0-9a-f]+$"), lose)
+        box.fill("Where does tea come from?")
+        box.press("Enter")
+        again = page.get_by_role("button", name="Check again")
+        expect(again).to_be_visible(timeout=20_000)
+        page.unroute("**/api/chats/*/messages")
+        page.unroute(re.compile(r"/api/chats/[0-9a-f]+$"))
+        again.click()
+        expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+        expect(again).to_have_count(0)
+        expect(page.get_by_role("article")).to_have_count(1)
+        assert len(posts) == 1
+
+
+def test_a_follow_up_waits_for_the_message_before_it(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        box = page.get_by_role("textbox", name="Message")
+        box.fill("Where does tea come from?")
+        box.press("Enter")
+        expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+        expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+        [chat] = httpx.get(f"{base_url}/api/chats").json()
+        url = f"{base_url}/api/chats/{chat['id']}"
+
+        posts: list[Any] = []
+        checks: list[Any] = []
+        down = True
+
+        def post(route: Any) -> None:
+            posts.append(route.request.post_data_json)
+            route.abort()
+
+        page.route("**/api/chats/*/messages", post)
+        page.route("**/api/chats/*/withdraw", lambda r: r.abort() if down else checks.append(r))
+        box.fill("And coffee?")
+        box.press("Enter")
+        expect(page.get_by_role("button", name="Check again")).to_be_visible(timeout=20_000)
+        down = False
+        nav = page.get_by_role("navigation")
+        nav.get_by_role("button", name="New chat").click()
+        expect(page.get_by_role("article")).to_have_count(0)
+        page.go_back()
+        expect(page.get_by_role("article")).to_have_count(1)
+
+        # The request gets there after all, while the page is still asking about it.
+        assert httpx.post(f"{url}/messages", json=posts[0], timeout=30).status_code == 200
+        box.fill("And milk?")
+        box.press("Enter")
+        expect(page.get_by_text("Not sent yet")).to_be_visible()
+        expect(box).to_have_value("And milk?")
+        assert len(posts) == 1 and checks
+        for r in checks:
+            r.continue_()
+        expect(page.get_by_role("article")).to_have_count(2)
+        expect(page.get_by_text("Not sent yet")).to_have_count(0)
+        page.unroute("**/api/chats/*/messages")
+        page.unroute("**/api/chats/*/withdraw")
+        box.press("Enter")
+        expect(page.get_by_role("article")).to_have_count(3)
+        expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+        messages = httpx.get(url).json()["messages"]
+        assert [m["parent_id"] for m in messages] == [None, *(m["id"] for m in messages[:-1])]
+
+
+def test_a_permission_that_could_not_be_taken_back_is_shown(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        box = page.get_by_role("textbox", name="Message")
+        box.fill("Where does tea come from?")
+        box.press("Enter")
+        expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+        [chat] = httpx.get(f"{base_url}/api/chats").json()
+        url = f"{base_url}/api/chats/{chat['id']}"
+        httpx.patch(url, json={"allow_tools": ["run_command", "write_file"]})
+        page.reload()
+        page.get_by_role("button", name="Chat settings").click()
+        command = page.get_by_role("button", name="Ask before running run_command")
+        file = page.get_by_role("button", name="Ask before running write_file")
+        held: list[Any] = []
+
+        def patch(route: Any) -> None:
+            if route.request.method != "PATCH" or held:
+                route.continue_()
+            else:
+                held.append(route)
+
+        page.route(re.compile(r"/api/chats/[0-9a-f]+$"), patch)
+        command.click()
+        file.click()
+        expect(file).to_have_count(0)
+        held[0].fulfill(status=500, json={"detail": "No room on the disk"})
+        expect(page.get_by_text("No room on the disk")).to_be_visible()
+        expect(command).to_be_visible()
+        command.click()
+        expect(command).to_have_count(0)
+        assert httpx.get(url).json()["allow_tools"] == []
+
+
+def ask_about_tea(page: Any, base_url: str) -> tuple[Any, str]:
+    """A chat with one reply: its message box and its URL."""
+    from playwright.sync_api import expect
+
+    expect(page.get_by_text("2 models detected")).to_be_visible()
+    box = page.get_by_role("textbox", name="Message")
+    box.fill("Where does tea come from?")
+    box.press("Enter")
+    expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+    expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+    [chat] = httpx.get(f"{base_url}/api/chats").json()
+    return box, f"{base_url}/api/chats/{chat['id']}"
+
+
+def new_chat(page: Any) -> None:
+    from playwright.sync_api import expect
+
+    page.get_by_role("navigation").get_by_role("button", name="New chat").click()
+    expect(page.get_by_role("article")).to_have_count(0)
+
+
+def test_a_follow_up_waits_for_a_reply_that_is_prepared(
+    base_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        box, url = ask_about_tea(page, base_url)
+        posts: list[Any] = []
+
+        def post(route: Any) -> None:
+            posts.append(route.request.post_data_json)
+            route.abort()
+
+        page.route("**/api/chats/*/messages", post)
+        page.route("**/api/chats/*/withdraw", lambda r: r.abort())
+        box.fill("And coffee?")
+        box.press("Enter")
+        expect(page.get_by_role("button", name="Check again")).to_be_visible(timeout=20_000)
+        new_chat(page)
+
+        # The request gets there late, and stops between the message and its reply.
+        there, go = threading.Event(), threading.Event()
+        real = chat_routes.history_for
+
+        async def slow(*args: Any) -> Any:
+            there.set()
+            await asyncio.to_thread(go.wait, 20)
+            return await real(*args)
+
+        monkeypatch.setattr(chat_routes, "history_for", slow)
+        late = threading.Thread(
+            target=lambda: httpx.post(f"{url}/messages", json=posts[0], timeout=30)
+        )
+        late.start()
+        try:
+            assert there.wait(10)
+            page.unroute("**/api/chats/*/withdraw")
+            page.go_back()
+            expect(page.get_by_text("And coffee?")).to_be_visible()
+            box.fill("And milk?")
+            box.press("Enter")
+            expect(page.get_by_text("Not sent yet")).to_be_visible()
+            expect(box).to_have_value("And milk?")
+            assert len(posts) == 1
+        finally:
+            go.set()
+            late.join(20)
+        expect(page.get_by_role("article")).to_have_count(2)
+        expect(page.get_by_text("Not sent yet")).to_have_count(0)
+        expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+        expect(box).to_have_value("And milk?")
+        page.unroute("**/api/chats/*/messages")
+        box.press("Enter")
+        expect(page.get_by_role("article")).to_have_count(3)
+        expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+        messages = httpx.get(url).json()["messages"]
+        assert len(messages) == 6
+        assert [m["parent_id"] for m in messages] == [None, *(m["id"] for m in messages[:-1])]
+
+
+def test_a_new_permission_stays_listed(
+    base_url: str, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    from playwright.sync_api import expect
+
+    work = tmp_path_factory.mktemp("work")
+    with open_app(base_url) as page:
+        box, url = ask_about_tea(page, base_url)
+        patch = {"allow_tools": ["run_command"], "work_dir": str(work)}
+        httpx.patch(url, json=patch).raise_for_status()
+        page.reload()
+        box.fill("Write a note")
+        box.press("Enter")
+        always = page.get_by_role("button", name="Always allow in this chat")
+        expect(always).to_be_visible()
+
+        reads: list[tuple[Any, Any]] = []
+
+        def hold(route: Any) -> None:
+            if route.request.method == "PATCH":
+                route.fulfill(status=500, json={"detail": "No room on the disk"})
+            else:
+                reads.append((route, route.fetch()))  # as it is now; delivered later
+
+        chat = re.compile(r"/api/chats/[0-9a-f]+$")
+        page.route(chat, hold)
+        page.get_by_role("button", name="Chat settings").click()
+        command = page.get_by_role("button", name="Ask before running run_command")
+        file = page.get_by_role("button", name="Ask before running write_file")
+        command.click()
+        expect(page.get_by_text("No room on the disk")).to_be_visible()
+        page.get_by_role("button", name="Close chat settings").click()
+        until(page, lambda: len(reads) == 1)
+        always.click()
+        expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+        page.get_by_role("button", name="Chat settings").click()
+        expect(file).to_be_visible()
+        [(route, answer)] = reads
+        assert answer.json()["allow_tools"] == ["run_command"]  # from before it was allowed
+        route.fulfill(response=answer)
+        page.wait_for_timeout(200)
+        expect(file).to_be_visible()
+        expect(command).to_be_visible()
+        page.unroute(chat)
+        file.click()
+        expect(file).to_have_count(0)
+        assert httpx.get(url).json()["allow_tools"] == ["run_command"]
+
+
+def until(page: Any, done: Any) -> None:
+    for _ in range(100):
+        if done():
+            return
+        page.wait_for_timeout(50)
+    raise AssertionError("It never came")
+
+
+@pytest.mark.parametrize("known", ["before", "after"])
+def test_a_refused_message_comes_back_once(base_url: str, known: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        box, _ = ask_about_tea(page, base_url)
+        posts: list[Any] = []
+        checks: list[Any] = []
+        page.route("**/api/chats/*/messages", posts.append)
+        page.route("**/api/chats/*/withdraw", checks.append)
+        box.fill("One draft")
+        box.press("Enter")
+        until(page, lambda: posts)
+        new_chat(page)
+        busy = "A reply is already being written in this chat"
+        posts[0].fulfill(status=409, json={"detail": busy})
+        until(page, lambda: checks)
+        if known == "before":
+            checks[0].continue_()
+            page.wait_for_timeout(300)
+        page.go_back()
+        expect(page.get_by_role("article")).to_have_count(1)
+        if known == "after":
+            expect(box).to_have_value("")
+            checks[0].continue_()
+        expect(box).to_have_value("One draft")
+        page.wait_for_timeout(300)
+        expect(box).to_have_value("One draft")
+        assert len(posts) == 1
+
+
+@pytest.mark.parametrize("then", ["saved", "refused"])
+def test_a_chat_whose_keeping_is_unknown_is_not_called_temporary(base_url: str, then: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        page.get_by_role("button", name="Temporary chat").click()
+        box = page.get_by_role("textbox", name="Message")
+        box.fill("Where does tea come from?")
+        box.press("Enter")
+        expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+        expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+        kept: list[Any] = []
+
+        def lose(route: Any) -> None:
+            if then == "saved":
+                kept.append(route.fetch().json())
+            route.abort()
+
+        page.route("**/keep", lose)
+        page.get_by_role("button", name="Keep this chat").click()
+        expect(page.get_by_text("This chat may have been saved")).to_be_visible()
+        if shots := os.environ.get("E2E_RELIABILITY_SCREENSHOTS"):
+            page.screenshot(path=f"{shots}/keep-unsure.png")
+        box.fill("Something private")
+        box.press("Enter")
+        expect(box).to_have_value("Something private")
+        expect(page.get_by_role("article")).to_have_count(1)
+        page.get_by_role("navigation").get_by_role("button", name="New chat").click()
+        expect(page.get_by_text("Leave this chat?")).to_be_visible()
+        expect(page.get_by_role("button", name="Delete and leave")).to_have_count(0)
+        page.get_by_role("button", name="Cancel").click()
+        page.unroute("**/keep")
+        if then == "refused":
+            no = {"detail": "No room on the disk"}
+            page.route("**/keep", lambda r: r.fulfill(status=507, json=no))
+            expect(page.get_by_text("Not saved")).to_be_visible(timeout=10_000)
+            expect(page.get_by_role("button", name="Keep this chat")).to_be_enabled()
+            expect(page.get_by_text("This chat may have been saved")).to_have_count(0)
+            assert httpx.get(f"{base_url}/api/chats").json() == []
+            return
+        expect(page.get_by_role("button", name="Chat options", exact=True)).to_be_visible(
+            timeout=10_000
+        )
+        assert page.url.endswith(kept[0]["id"])
+        expect(page.get_by_text("This chat may have been saved")).to_have_count(0)
+        [chat] = httpx.get(f"{base_url}/api/chats").json()
+        assert len(httpx.get(f"{base_url}/api/chats/{chat['id']}").json()["messages"]) == 2
+
+
+@pytest.mark.parametrize("then", ["saved", "not saved"])
+def test_a_permission_whose_answer_was_lost_stays_listed(
+    base_url: str, tmp_path_factory: pytest.TempPathFactory, then: str
+) -> None:
+    from playwright.sync_api import expect
+
+    work = tmp_path_factory.mktemp("work")
+    with open_app(base_url) as page:
+        box, url = ask_about_tea(page, base_url)
+        httpx.patch(url, json={"work_dir": str(work)}).raise_for_status()
+        page.reload()
+        box.fill("Write a note")
+        box.press("Enter")
+        always = page.get_by_role("button", name="Always allow in this chat")
+        expect(always).to_be_visible()
+        asked: list[Any] = []
+
+        def lose(route: Any) -> None:
+            asked.append(route.request.post_data_json)
+            route.abort()
+
+        page.route("**/tool-approval", lose)
+        always.click()
+        until(page, lambda: asked)
+        page.get_by_role("button", name="Chat settings").click()
+        file = page.get_by_role("button", name="Ask before running write_file")
+        maybe = page.get_by_text("maybe", exact=True)
+        page.wait_for_timeout(500)  # the settings were looked up, too early
+        assert httpx.get(url).json()["allow_tools"] == []
+        expect(file).to_be_visible()
+        expect(maybe).to_be_visible()
+        if shots := os.environ.get("E2E_RELIABILITY_SCREENSHOTS"):
+            page.screenshot(path=f"{shots}/maybe-allowed.png")
+        if then == "saved":  # it gets there after all
+            httpx.post(f"{url}/tool-approval", json=asked[0]).raise_for_status()
+        else:
+            page.unroute("**/tool-approval")
+            page.get_by_role("button", name="Skip", exact=True).click()
+        expect(maybe).to_have_count(0)
+        expect(file).to_have_count(1 if then == "saved" else 0)
+        if then == "saved":
+            file.click()
+            expect(file).to_have_count(0)
+            assert httpx.get(url).json()["allow_tools"] == []
+
+
+def test_a_chat_that_was_kept_is_not_called_unsaved(
+    base_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The backend saves the chat, and fails after that."""
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        page.get_by_role("button", name="Temporary chat").click()
+        box = page.get_by_role("textbox", name="Message")
+        box.fill("Where does tea come from?")
+        box.press("Enter")
+        expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+        expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+        real, tries = Chats.keep, []
+
+        async def keep(self: Chats, chat_id: str) -> Any:
+            tries.append(await real(self, chat_id))
+            raise sqlite3.OperationalError("disk I/O error")
+
+        monkeypatch.setattr(Chats, "keep", keep)
+        page.get_by_role("button", name="Keep this chat").click()
+        expect(page.get_by_text("This chat may have been saved")).to_be_visible()
+        expect(page.get_by_text("Not saved")).to_have_count(0)
+        expect(page.get_by_role("button", name="Chat options", exact=True)).to_be_visible(
+            timeout=10_000
+        )
+        assert len(tries) == 1 and page.url.endswith(tries[0].id)
+
+
+@pytest.mark.parametrize("button", ["Ask before running write_file", "Ask again for all"])
+def test_a_late_always_does_not_undo_asking_again(
+    base_url: str, tmp_path_factory: pytest.TempPathFactory, button: str
+) -> None:
+    from playwright.sync_api import expect
+
+    work = tmp_path_factory.mktemp("work")
+    with open_app(base_url) as page:
+        box, url = ask_about_tea(page, base_url)
+        httpx.patch(url, json={"work_dir": str(work)}).raise_for_status()
+        page.reload()
+        box.fill("Write a note")
+        box.press("Enter")
+        always = page.get_by_role("button", name="Always allow in this chat")
+        expect(always).to_be_visible()
+        asked: list[Any] = []
+
+        def lose(route: Any) -> None:
+            asked.append(route.request.post_data_json)
+            route.abort()
+
+        page.route("**/tool-approval", lose)
+        always.click()
+        until(page, lambda: asked)
+        page.get_by_role("button", name="Chat settings").click()
+        maybe = page.get_by_text("maybe", exact=True)
+        expect(maybe).to_be_visible()
+        page.get_by_role("button", name=button).click()
+        expect(maybe).to_have_count(0)
+        assert httpx.post(f"{url}/tool-approval", json=asked[0]).status_code == 409
+        assert httpx.get(url).json()["allow_tools"] == []
+        assert not (work / "notes.txt").exists()
+        page.unroute("**/tool-approval")
+        page.get_by_role("button", name="Close chat settings").click()
+        page.get_by_role("button", name="Run", exact=True).click()
+        expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+        first = (work / "notes.txt").read_text()
+        box.fill("Write another note")
+        box.press("Enter")
+        expect(always).to_be_visible()
+        assert (work / "notes.txt").read_text() == first
+        always.click()  # which counts again
+        expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+        assert httpx.get(url).json()["allow_tools"] == ["write_file"]
+
+
+@pytest.mark.parametrize("then", ["saved", "not saved"])
+def test_a_permission_that_fails_after_its_chat_was_left(
+    base_url: str, tmp_path_factory: pytest.TempPathFactory, then: str
+) -> None:
+    from playwright.sync_api import expect
+
+    work = tmp_path_factory.mktemp("work")
+    with open_app(base_url) as page:
+        box, url = ask_about_tea(page, base_url)
+        httpx.patch(url, json={"work_dir": str(work)}).raise_for_status()
+        page.reload()
+        box.fill("Write a note")
+        box.press("Enter")
+        always = page.get_by_role("button", name="Always allow in this chat")
+        expect(always).to_be_visible()
+        asked: list[Any] = []
+        page.route("**/tool-approval", asked.append)
+        always.click()
+        until(page, lambda: asked)
+        new_chat(page)
+        body = asked[0].request.post_data_json
+        asked[0].abort()
+        page.wait_for_timeout(300)
+        page.go_back()
+        expect(always).to_be_visible()
+        page.get_by_role("button", name="Chat settings").click()
+        file = page.get_by_role("button", name="Ask before running write_file")
+        maybe = page.get_by_text("maybe", exact=True)
+        expect(maybe).to_be_visible()
+        if then == "saved":
+            httpx.post(f"{url}/tool-approval", json=body).raise_for_status()
+        else:
+            page.unroute("**/tool-approval")
+            page.get_by_role("button", name="Skip", exact=True).click()
+        expect(maybe).to_have_count(0)
+        expect(file).to_have_count(1 if then == "saved" else 0)
+        if then == "saved":
+            file.click()
+            expect(file).to_have_count(0)
+            assert httpx.get(url).json()["allow_tools"] == []
+
+
+def test_what_was_not_sent_comes_back(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        box, url = ask_about_tea(page, base_url)
+        # Refused, and then the user goes elsewhere.
+        no = {"detail": "Endpoint not found"}
+        page.route("**/messages", lambda r: r.fulfill(status=404, json=no))
+        box.fill("And coffee?")
+        box.press("Enter")
+        expect(page.get_by_text("Endpoint not found")).to_be_visible()
+        new_chat(page)
+        expect(box).to_have_value("")
+        # Making a new chat hangs: Stop gives the message back.
+        chats = re.compile(r"/api/chats$")
+        held: list[Any] = []
+
+        def hang(route: Any) -> None:
+            if route.request.method == "POST":
+                held.append(route)
+            else:
+                route.continue_()
+
+        page.route(chats, hang)
+        box.fill("And cocoa?")
+        box.press("Enter")
+        until(page, lambda: held)
+        page.get_by_role("button", name="Stop generating").click()
+        expect(box).to_have_value("And cocoa?")
+        expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+        page.unroute(chats)
+        page.unroute("**/messages")
+        nav = page.get_by_role("navigation")
+        nav.get_by_role("button", name=re.compile("^Tea origins")).click()
+        expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+        expect(box).to_have_value("And coffee?")
+        box.press("Enter")
+        expect(page.get_by_role("article")).to_have_count(2)
+        messages = httpx.get(url).json()["messages"]
+        assert [m["content"] for m in messages if m["role"] == "user"][1:] == ["And coffee?"]
+
+
+def ask_to_write(page: Any, base_url: str, work: Path) -> tuple[Any, str]:
+    """A chat that works in `work`, whose reply waits to write notes.txt: like `ask_about_tea`."""
+    from playwright.sync_api import expect
+
+    box, url = ask_about_tea(page, base_url)
+    httpx.patch(url, json={"work_dir": str(work)}).raise_for_status()
+    page.reload()
+    box.fill("Write a note")
+    box.press("Enter")
+    expect(page.get_by_role("button", name="Run", exact=True)).to_be_enabled()
+    return box, url
+
+
+def test_a_late_permission_for_a_question_asked_again_stays_listed(
+    base_url: str, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    from playwright.sync_api import expect
+
+    work = tmp_path_factory.mktemp("work")
+    note = work / "notes.txt"
+    with open_app(base_url) as page:
+        box, url = ask_to_write(page, base_url, work)
+        note.write_text("my own words")
+        page.get_by_role("button", name="Run", exact=True).click()
+        expect(page.get_by_text("This changed after you were asked")).to_be_visible()
+        always = page.get_by_role("button", name="Always allow in this chat")
+        expect(always).to_be_enabled()
+        asked: list[Any] = []
+
+        def lose(route: Any) -> None:
+            asked.append(route.request.post_data_json)
+            route.abort()
+
+        page.route("**/tool-approval", lose)
+        always.click()
+        until(page, lambda: asked)
+        settings = page.get_by_role("button", name="Chat settings", exact=True)
+        settings.click()
+        maybe = page.get_by_text("maybe", exact=True)
+        file = page.get_by_role("button", name="Ask before running write_file")
+        expect(maybe).to_be_visible()
+        new_chat(page)
+        page.go_back()
+        expect(always).to_be_enabled()  # what the first answer led to was replayed
+        page.wait_for_timeout(500)
+        if not file.count():
+            settings.click()
+        expect(maybe).to_be_visible()
+        assert note.read_text() == "my own words"
+        httpx.post(f"{url}/tool-approval", json=asked[0]).raise_for_status()
+        expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+        expect(maybe).to_have_count(0)
+        expect(file).to_be_visible()
+        file.click()
+        expect(file).to_have_count(0)
+        assert httpx.get(url).json()["allow_tools"] == []
+        first = note.read_text()
+        page.get_by_role("button", name="Close chat settings").click()
+        box.fill("Write another note")
+        box.press("Enter")
+        expect(always).to_be_visible()
+        assert note.read_text() == first
+
+
+@pytest.mark.parametrize("button", ["Run", "Skip"])
+@pytest.mark.parametrize("got_there", [False, True])
+def test_an_answer_that_hangs_does_not_leave_the_card_stuck(
+    base_url: str, tmp_path_factory: pytest.TempPathFactory, button: str, got_there: bool
+) -> None:
+    from playwright.sync_api import expect
+
+    work = tmp_path_factory.mktemp("work")
+    note = work / "notes.txt"
+    with open_app(base_url) as page:
+        ask_to_write(page, base_url, work)
+        sent: list[Any] = []
+
+        def hang(route: Any) -> None:
+            sent.append(route.fetch() if got_there else route)
+
+        page.route("**/tool-approval", hang)
+        run = page.get_by_role("button", name="Run", exact=True)
+        page.get_by_role("button", name=button, exact=True).click()
+        stop = page.get_by_role("button", name="Stop generating")
+        if got_there:
+            expect(stop).to_have_count(0)
+            before = note.read_text() if button == "Run" else ""
+            page.wait_for_timeout(16_000)
+            expect(run).to_have_count(0)
+            assert note.exists() == (button == "Run") and len(sent) == 1
+            assert not before or note.read_text() == before
+            return
+        expect(page.get_by_text("Sending your answer")).to_be_visible()
+        expect(run).to_have_count(0)
+        if shots := os.environ.get("E2E_RELIABILITY_SCREENSHOTS"):
+            page.screenshot(path=f"{shots}/sending-answer.png")
+        expect(run).to_be_enabled(timeout=20_000)
+        expect(page.get_by_text("Your answer didn't get through")).to_be_visible()
+        if shots:
+            page.screenshot(path=f"{shots}/answer-lost.png")
+        assert len(sent) == 1 and not note.exists()  # nothing was sent again by itself
+        page.unroute("**/tool-approval")
+        run.click()
+        expect(stop).to_have_count(0)
+        assert note.exists()
+
+
+def test_a_late_answer_to_asking_again_does_not_hide_a_newer_permission(
+    base_url: str, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    from playwright.sync_api import expect
+
+    work = tmp_path_factory.mktemp("work")
+    with open_app(base_url) as page:
+        _, url = ask_to_write(page, base_url, work)
+        page.route("**/tool-approval", lambda route: route.abort())
+        always = page.get_by_role("button", name="Always allow in this chat")
+        always.click()
+        page.get_by_role("button", name="Chat settings", exact=True).click()
+        file = page.get_by_role("button", name="Ask before running write_file")
+        expect(page.get_by_text("maybe", exact=True)).to_be_visible()
+        expect(always).to_be_enabled()
+        page.unroute("**/tool-approval")
+        late: list[Any] = []
+
+        def hold(route: Any) -> None:
+            if route.request.method == "PATCH":
+                late.append((route, route.fetch()))
+            elif late:
+                route.abort()  # it can't be looked up either
+            else:
+                route.continue_()
+
+        page.route(f"**/{url.rsplit('/', 1)[1]}", hold)
+        file.click()
+        until(page, lambda: late)
+        page.wait_for_timeout(300)  # the question's new `always_id` came with the reply
+        page.get_by_role("button", name="Close chat settings").click()
+        always.click()
+        expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+        page.get_by_role("button", name="Chat settings", exact=True).click()
+        assert httpx.get(url).json()["allow_tools"] == ["write_file"]
+        expect(file).to_be_visible()
+        [(route, response)] = late
+        route.fulfill(response=response)
+        for _ in range(10):
+            page.wait_for_timeout(50)
+            assert file.is_visible()
+        expect(page.get_by_text("maybe", exact=True)).to_have_count(0)
+
+
+def test_a_follow_up_waits_for_a_reply_that_others_sent_for(
+    base_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        box, url = ask_about_tea(page, base_url)
+        there, go = threading.Event(), threading.Event()
+        real = chat_routes.history_for
+
+        async def slow(*args: Any) -> Any:
+            there.set()
+            await asyncio.to_thread(go.wait, 20)
+            return await real(*args)
+
+        monkeypatch.setattr(chat_routes, "history_for", slow)
+        body = {"content": "And coffee?"}  # without an id
+        other = threading.Thread(target=lambda: httpx.post(f"{url}/messages", json=body))
+        other.start()
+        try:
+            assert there.wait(10)
+            page.reload()
+            expect(page.get_by_text("And coffee?")).to_be_visible()
+            box.fill("And milk?")
+            box.press("Enter")
+            expect(page.get_by_text("Not sent yet")).to_be_visible()
+        finally:
+            go.set()
+            other.join(20)
+        expect(page.get_by_role("article")).to_have_count(2)
+        expect(page.get_by_text("Not sent yet")).to_have_count(0)
+        expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+        box.press("Enter")
+        expect(page.get_by_role("article")).to_have_count(3)
+        expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+        messages = httpx.get(url).json()["messages"]
+        assert len(messages) == 6
+        assert [m["parent_id"] for m in messages] == [None, *(m["id"] for m in messages[:-1])]
+
+
+@pytest.mark.parametrize("body", ["busy", "none"])
+def test_a_message_sent_twice_does_not_come_back(base_url: str, body: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        box, url = ask_about_tea(page, base_url)
+
+        def twice(route: Any) -> None:
+            assert route.fetch().status == 200
+            again = route.fetch()
+            assert again.status == 409
+            if body == "busy":
+                route.fulfill(response=again, json={"detail": chat_routes.BUSY})
+            else:
+                route.fulfill(status=409, body="")
+
+        page.route("**/api/chats/*/messages", twice)
+        box.fill("And coffee?")
+        box.press("Enter")
+        expect(page.get_by_role("article")).to_have_count(2)
+        expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+        page.wait_for_timeout(300)
+        expect(box).to_have_value("")
+        assert len(httpx.get(url).json()["messages"]) == 4
 
 
 def inside(outer: Any, inner: Any) -> None:

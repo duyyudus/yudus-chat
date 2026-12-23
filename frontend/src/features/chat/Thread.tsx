@@ -31,8 +31,9 @@ export function Thread({
 }) {
   const messages = useThisChat((s) => s.messages);
   const streaming = useThisChat((s) => s.streaming);
+  const aside = useThisChat((s) => s.aside);
   const chat = useThisChat((s) => s.chat);
-  const { edit, regenerate, switchBranch } = useChatStore().getState();
+  const { edit, regenerate, switchBranch, reconnect } = useChatStore().getState();
   // The reply whose file changes the user is about to undo.
   const [undoing, setUndoing] = useState<string | null>(null);
   const { data } = useModels();
@@ -51,7 +52,7 @@ export function Thread({
       count: list.length,
       onPrev: () => switchBranch(id, -1),
       onNext: () => switchBranch(id, 1),
-      disabled: streaming,
+      disabled: streaming && !aside,
     };
   };
 
@@ -74,19 +75,22 @@ export function Thread({
           sources={sources}
           contextSize={model?.context_len ?? null}
           branch={branchFor(m.id, m.parentId)}
-          canRegenerate={!!selection && !streaming && !m.id.startsWith("tmp-")}
+          canRegenerate={
+            !!selection && !streaming && !!m.parentId && !m.parentId.startsWith("tmp-")
+          }
           onRegenerate={() => {
             if (!selection) return;
             onAct();
             void regenerate(m.id, selection);
           }}
-          canRegenerateWith={!streaming && !m.id.startsWith("tmp-")}
+          canRegenerateWith={!streaming && !!m.parentId && !m.parentId.startsWith("tmp-")}
           onRegenerateWith={(other) => {
             onAct();
             void regenerate(m.id, other, true);
           }}
           canUndo={!!chat && !chat.temporary && !streaming && !m.undone && changesFiles(m)}
           onUndo={() => setUndoing(m.id)}
+          onReconnect={m.unsure && !streaming ? reconnect : undefined}
         />
       )}
     </div>
@@ -124,8 +128,18 @@ export function ChatComposer({
   const chat = useThisChat((s) => s.chat);
   const draft = useThisChat((s) => s.draft);
   const streaming = useThisChat((s) => s.streaming);
+  const stopping = useThisChat((s) => s.stopping);
+  const stopFailed = useThisChat((s) => s.stopFailed);
+  const held = useThisChat((s) => {
+    if (s.keepState === "unsure") return "This chat may have been saved: still checking";
+    if (!s.held) return null;
+    return s.keepState
+      ? "Not sent yet: still saving this chat"
+      : "Not sent yet: still checking on your last message here";
+  });
   const used = useThisChat((s) => contextUsed(pathTo(s.messages, s.leafId)));
-  const { send, stop, update } = useChatStore().getState();
+  const { send, stop, update, takeUnsent } = useChatStore().getState();
+  const unsent = useThisChat((s) => s.unsent);
   const { data: toolList } = useTools();
   const { data } = useModels();
   const model = findModel(data, selection?.endpointId, selection?.modelId)?.model;
@@ -172,6 +186,9 @@ export function ChatComposer({
     <Composer
       {...rest}
       streaming={streaming}
+      stopping={stopping}
+      stopFailed={stopFailed}
+      held={held}
       disabled={!model}
       disabledReason={!loadingModels && !model ? "Choose a model first" : undefined}
       onSend={(text, files) => {
@@ -180,6 +197,8 @@ export function ChatComposer({
         void send(text, selection, files);
       }}
       onStop={stop}
+      unsent={unsent}
+      onTakeUnsent={takeUnsent}
       tools={tools}
       onToggleTools={(changes) =>
         void update({ tools: { ...switches, ...changes } }).catch(() => {})

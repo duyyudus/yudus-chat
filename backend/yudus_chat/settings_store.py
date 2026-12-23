@@ -7,6 +7,8 @@ from typing import Any
 
 import aiosqlite
 
+from .db import reading, writing
+
 DEFAULTS: dict[str, Any] = {
     # Used by chats whose own system prompt is unset. `{date}` becomes today's date.
     "system_prompt": "",
@@ -49,7 +51,7 @@ DEFAULTS: dict[str, Any] = {
 
 async def get_all(db: aiosqlite.Connection) -> dict[str, Any]:
     values = dict(DEFAULTS)
-    async with db.execute("SELECT key, value_json FROM settings") as cur:
+    async with reading(db), db.execute("SELECT key, value_json FROM settings") as cur:
         for row in await cur.fetchall():
             if row["key"] in DEFAULTS:
                 values[row["key"]] = json.loads(row["value_json"])
@@ -62,30 +64,41 @@ SEARCH_KEYS = "search_keys"
 
 
 async def search_keys(db: aiosqlite.Connection) -> dict[str, str]:
-    async with db.execute("SELECT value_json FROM settings WHERE key = ?", (SEARCH_KEYS,)) as cur:
+    async with (
+        reading(db),
+        db.execute("SELECT value_json FROM settings WHERE key = ?", (SEARCH_KEYS,)) as cur,
+    ):
         row = await cur.fetchone()
     return json.loads(row["value_json"]) if row else {}
 
 
+async def for_reply(db: aiosqlite.Connection) -> dict[str, Any]:
+    """All a reply goes by, as it was at one moment."""
+    async with reading(db), db.execute("SELECT key, value_json FROM settings") as cur:
+        saved = {r["key"]: json.loads(r["value_json"]) for r in await cur.fetchall()}
+    known = {k: v for k, v in saved.items() if k in DEFAULTS}
+    return {**DEFAULTS, **known, SEARCH_KEYS: saved.get(SEARCH_KEYS, {})}
+
+
 async def put_search_keys(db: aiosqlite.Connection, changes: dict[str, str]) -> dict[str, str]:
     """Set keys; an empty one is removed."""
-    keys = {k: v for k, v in {**await search_keys(db), **changes}.items() if v}
-    await db.execute(
-        "INSERT INTO settings (key, value_json) VALUES (?, ?)"
-        " ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json",
-        (SEARCH_KEYS, json.dumps(keys)),
-    )
-    await db.commit()
+    async with writing(db):
+        keys = {k: v for k, v in {**await search_keys(db), **changes}.items() if v}
+        await db.execute(
+            "INSERT INTO settings (key, value_json) VALUES (?, ?)"
+            " ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json",
+            (SEARCH_KEYS, json.dumps(keys)),
+        )
     return keys
 
 
 async def put(db: aiosqlite.Connection, changes: dict[str, Any]) -> dict[str, Any]:
-    for key, value in changes.items():
-        if key in DEFAULTS:
-            await db.execute(
-                "INSERT INTO settings (key, value_json) VALUES (?, ?)"
-                " ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json",
-                (key, json.dumps(value, ensure_ascii=False)),
-            )
-    await db.commit()
+    async with writing(db):
+        for key, value in changes.items():
+            if key in DEFAULTS:
+                await db.execute(
+                    "INSERT INTO settings (key, value_json) VALUES (?, ?)"
+                    " ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json",
+                    (key, json.dumps(value, ensure_ascii=False)),
+                )
     return await get_all(db)

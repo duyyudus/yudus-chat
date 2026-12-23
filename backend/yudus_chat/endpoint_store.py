@@ -8,6 +8,8 @@ from datetime import UTC, datetime
 
 import aiosqlite
 
+from .db import reading, writing
+
 KINDS = ("auto", "llamacpp", "lmstudio", "ollama", "vllm", "tabbyapi", "generic")
 
 
@@ -51,12 +53,15 @@ def _row(row: aiosqlite.Row) -> Endpoint:
 
 
 async def list_all(db: aiosqlite.Connection) -> list[Endpoint]:
-    async with db.execute("SELECT * FROM endpoints ORDER BY sort, created_at") as cur:
+    async with reading(db), db.execute("SELECT * FROM endpoints ORDER BY sort, created_at") as cur:
         return [_row(r) for r in await cur.fetchall()]
 
 
 async def get(db: aiosqlite.Connection, endpoint_id: str) -> Endpoint | None:
-    async with db.execute("SELECT * FROM endpoints WHERE id = ?", (endpoint_id,)) as cur:
+    async with (
+        reading(db),
+        db.execute("SELECT * FROM endpoints WHERE id = ?", (endpoint_id,)) as cur,
+    ):
         row = await cur.fetchone()
     return _row(row) if row else None
 
@@ -70,24 +75,36 @@ async def create(
     enabled: bool = True,
     kind: str = "auto",
 ) -> Endpoint:
-    async with db.execute("SELECT COALESCE(MAX(sort), -1) + 1 FROM endpoints") as cur:
-        row = await cur.fetchone()
-    ep = Endpoint(
-        id=uuid.uuid4().hex,
-        name=name,
-        base_url=base_url,
-        api_key=api_key or None,
-        enabled=enabled,
-        kind=kind,
-        sort=row[0] if row else 0,
-        created_at=datetime.now(UTC).isoformat(),
-    )
-    await db.execute(
-        "INSERT INTO endpoints (id, name, base_url, api_key, enabled, kind, sort, created_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (ep.id, ep.name, ep.base_url, ep.api_key, int(ep.enabled), ep.kind, ep.sort, ep.created_at),
-    )
-    await db.commit()
+    async with writing(db):
+        async with (
+            reading(db),
+            db.execute("SELECT COALESCE(MAX(sort), -1) + 1 FROM endpoints") as cur,
+        ):
+            row = await cur.fetchone()
+        ep = Endpoint(
+            id=uuid.uuid4().hex,
+            name=name,
+            base_url=base_url,
+            api_key=api_key or None,
+            enabled=enabled,
+            kind=kind,
+            sort=row[0] if row else 0,
+            created_at=datetime.now(UTC).isoformat(),
+        )
+        await db.execute(
+            "INSERT INTO endpoints (id, name, base_url, api_key, enabled, kind, sort, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                ep.id,
+                ep.name,
+                ep.base_url,
+                ep.api_key,
+                int(ep.enabled),
+                ep.kind,
+                ep.sort,
+                ep.created_at,
+            ),
+        )
     return ep
 
 
@@ -102,14 +119,14 @@ async def update(db: aiosqlite.Connection, endpoint_id: str, **fields: object) -
         changes["enabled"] = int(bool(changes["enabled"]))
     if changes:
         sets = ", ".join(f"{k} = ?" for k in changes)
-        await db.execute(
-            f"UPDATE endpoints SET {sets} WHERE id = ?", (*changes.values(), endpoint_id)
-        )
-        await db.commit()
+        async with writing(db):
+            await db.execute(
+                f"UPDATE endpoints SET {sets} WHERE id = ?", (*changes.values(), endpoint_id)
+            )
     return await get(db, endpoint_id)
 
 
 async def delete(db: aiosqlite.Connection, endpoint_id: str) -> bool:
-    cur = await db.execute("DELETE FROM endpoints WHERE id = ?", (endpoint_id,))
-    await db.commit()
+    async with writing(db):
+        cur = await db.execute("DELETE FROM endpoints WHERE id = ?", (endpoint_id,))
     return cur.rowcount > 0

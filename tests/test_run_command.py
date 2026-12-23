@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import shlex
+import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -229,3 +231,33 @@ async def test_the_card_that_asks_knows_the_shell(tmp_path: Path, real: Path) ->
     # One that can't run fails without asking.
     out = await runner.run("d", "run_command", {"command": "echo hi", "workdir": "../.."})
     assert len(asked) == 1 and not out.result.ok and out.result.text.startswith("Error: ")
+
+
+async def test_stop_while_the_program_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stop comes after the shell was started but before anything could note that to kill it."""
+    started, go_on = threading.Event(), threading.Event()
+    procs: list[Any] = []
+    real = subprocess.Popen
+
+    def slow(*a: Any, **k: Any) -> Any:
+        procs.append(real(*a, **k))
+        started.set()
+        go_on.wait(5)
+        return procs[-1]
+
+    monkeypatch.setattr(rc.subprocess, "Popen", slow)
+    code = "import time; time.sleep(3); open('late.txt', 'w').close()"
+    task = asyncio.create_task(rc.run_command(SHELL, py(code), tmp_path, 30))
+    await asyncio.to_thread(started.wait, 5)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    go_on.set()
+    began = time.monotonic()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert time.monotonic() - began < 2.5  # killed, not waited for
+    assert procs[0].poll() is not None
+    await asyncio.sleep(3)
+    assert not (tmp_path / "late.txt").exists()

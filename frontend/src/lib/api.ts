@@ -10,6 +10,15 @@ export class ApiError extends Error {
   }
 }
 
+/** Whether the backend said no to what was sent. A 409 doesn't tell: it may have it already. */
+export const isRefusal = (e: unknown): boolean =>
+  e instanceof ApiError && e.status < 500 && e.status !== 409;
+
+/** Whether the backend said for certain that nothing was saved: another error from 500 on may have
+ *  come after that. */
+export const isNotSaved = (e: unknown): e is ApiError =>
+  e instanceof ApiError && (e.status < 500 || e.status === 507);
+
 /** Turns a non-2xx response into an ApiError carrying the backend's message. */
 export async function errorFrom(res: Response): Promise<ApiError> {
   let message = res.statusText || `HTTP ${res.status}`;
@@ -50,8 +59,10 @@ async function request<T>(
 
 export const apiGet = <T>(path: string, init?: RequestInit) =>
   request<T>("GET", path, undefined, init);
-export const apiPost = <T>(path: string, body?: unknown) => request<T>("POST", path, body ?? {});
-export const apiPatch = <T>(path: string, body: unknown) => request<T>("PATCH", path, body);
+export const apiPost = <T>(path: string, body?: unknown, init?: RequestInit) =>
+  request<T>("POST", path, body ?? {}, init);
+export const apiPatch = <T>(path: string, body: unknown, init?: RequestInit) =>
+  request<T>("PATCH", path, body, init);
 export const apiDelete = (path: string) => request<void>("DELETE", path);
 
 // --- types ---------------------------------------------------------------------------
@@ -235,12 +246,24 @@ export interface MessageStats {
   duration_ms?: number;
   /** Older tool results left out of the request because the conversation didn't fit. */
   context_trimmed?: number;
+  /** The older part of the conversation (and the reply's first `rounds`) as the model sees it from
+   * this reply on: a summary, because all of it didn't fit. */
+  compaction?: { summary: string; rounds: number };
   /** The user undid this reply's file changes: when, and which files it had changed. */
   undone?: { at: string; files: string[] };
 }
 
 export type ToolCallStatus =
-  "running" | "needs_approval" | "done" | "error" | "skipped" | "cancelled";
+  /** Asked for, but not started: other calls go first. */
+  | "queued"
+  | "running"
+  | "needs_approval"
+  | "done"
+  | "error"
+  | "skipped"
+  | "cancelled"
+  /** Cut off while it ran: it may have done part of its work, or all of it. */
+  | "unknown";
 
 /** One finished (or cancelled) tool call, as saved with the reply. */
 export interface ServerToolCall {
@@ -296,11 +319,22 @@ export interface ChatMeta {
   temporary: boolean;
   created_at: string;
   updated_at: string;
+  /** Which of two answers about the chat is newer: the one with the higher `n`. After a restart
+   *  (another `run`) that begins anew. */
+  as_of?: { run: string; n: number };
+  /** The questions about tool calls that were open then. */
+  asking?: { id: string; always_id: string }[];
 }
 
 export interface ChatFull extends ChatMeta {
   messages: ServerMessage[];
   generating: boolean;
+  /** The reply being written. */
+  generating_id?: string | null;
+  /** What that reply was sent for: the `new_id` of the request. */
+  generating_for?: string | null;
+  /** A reply is about to be written: `messages` may lack it, or what it is to. */
+  preparing?: boolean;
 }
 
 export interface ChatPatch {
@@ -314,8 +348,12 @@ export interface ChatPatch {
   /** null makes every skill follow Settings. */
   skills?: ToolSwitches | null;
   /** null clears the list. */
-  allow_tools?: string[] | null;
+  allow_tools?: null;
+  /** Tools to take out of it, however it is by then. */
+  ask_tools?: string[];
   active_leaf_id?: string;
+  /** With active_leaf_id, which counts only if the chat has no message newer than this. */
+  newest_id?: string;
   pinned?: boolean;
   /** null goes back to the chat's own folder. */
   work_dir?: string | null;
@@ -444,44 +482,98 @@ export const listChats = (q = "") =>
   apiGet<ChatSummary[]>(`/chats${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ""}`);
 export const createChat = (
   input: {
+    /** The id the chat gets. */
+    new_id: string;
     temporary?: boolean;
     /** Makes a side chat about a passage of another chat. */
     side?: { chat_id: string; message_id: string; quote: string };
     endpoint_id?: string;
     model_id?: string;
   } & Pick<ChatPatch, "system_prompt" | "params" | "tools" | "skills" | "work_dir">,
-) => apiPost<ChatFull>("/chats", input);
+  signal?: AbortSignal,
+) => apiPost<ChatFull>("/chats", input, { signal });
 /** The folder as a chat would store it (full, resolved path); fails saying why it can't be one. */
 export const checkFolder = (path: string) => apiPost<{ path: string }>("/folders/check", { path });
 export const getChat = (id: string) => apiGet<ChatFull>(`/chats/${id}`);
-export const updateChat = (id: string, patch: ChatPatch) =>
-  apiPatch<ChatMeta>(`/chats/${id}`, patch);
-export const deleteChat = (id: string) => apiDelete(`/chats/${id}`);
+export const updateChat = (id: string, patch: ChatPatch, signal?: AbortSignal) =>
+  apiPatch<ChatMeta>(`/chats/${id}`, patch, { signal });
+/** Delete a chat unless it is a saved one (by now). */
+export const discardChat = (id: string, keepalive = false) =>
+  request<void>("DELETE", `/chats/${id}/temporary`, undefined, { keepalive });
 export const deleteChats = (ids: string[]) =>
   apiPost<{ deleted: string[] }>("/chats/delete", { ids });
 export const deleteAllChats = () =>
   request<{ deleted: number }>("DELETE", "/chats", { confirm: "delete all" });
-export const keepChat = (id: string) => apiPost<ChatMeta>(`/chats/${id}/keep`);
+/** `attempt`: a higher number each time. The backend leaves out one that comes after a later one. */
+export const keepChat = (id: string, attempt: number) =>
+  apiPost<ChatMeta>(`/chats/${id}/keep`, { attempt }, { keepalive: true });
 /** A summary of the chat's active branch, to start a new chat from. Can take a while. */
 export const summarizeChat = (id: string) =>
   apiPost<{ summary: string; title: string }>(`/chats/${id}/summary`);
-export const stopChat = (id: string) => apiPost<{ stopped: boolean }>(`/chats/${id}/stop`);
+/** Stops this reply, and no other. `stopping`: a file change or program is still being finished;
+ *  the stream ends after it. Neither: the reply was over already. */
+/** Gives up without an answer in time; the backend answers within about 5 seconds. */
+export async function stopChat(id: string, messageId: string) {
+  const ctrl = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error("No answer"));
+      ctrl.abort();
+    }, 15_000);
+  });
+  const asked = apiPost<{ stopped: boolean; stopping: boolean }>(
+    `/chats/${id}/stop`,
+    { message_id: messageId },
+    { signal: ctrl.signal },
+  );
+  try {
+    return await Promise.race([asked, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** What became of something sent as `messageId`, whose answer was lost. `withdrawn`: it wasn't
+ *  taken, and won't be any more. */
+export const withdraw = (id: string, messageId: string) =>
+  apiPost<{ state: "here" | "preparing" | "withdrawn" }>(`/chats/${id}/withdraw`, {
+    message_id: messageId,
+  });
 
 export const listTools = () => apiGet<ToolInfo[]>("/tools");
 
 export const answerToolCall = (
   chatId: string,
+  messageId: string | null,
   callId: string,
+  /** The question that was shown: a call is asked about again if what it would do changes. */
+  approvalId: string | undefined,
   approve: boolean,
-  always = false,
-  answer?: string,
+  more: {
+    always?: boolean;
+    /** With `always`: which offer of that it answers, if the question named one. */
+    always_id?: string;
+    /** The user checked what earlier calls did that the card warned of. */
+    settled?: boolean;
+    /** To a question. */
+    answer?: string;
+  } = {},
+  signal?: AbortSignal,
 ) =>
-  apiPost<{ ok: boolean; tool: string }>(`/chats/${chatId}/tool-approval`, {
-    call_id: callId,
-    approve,
-    always,
-    ...(answer !== undefined ? { answer } : {}),
-  });
+  /** `chat`: with `always`, the settings as they are then. */
+  apiPost<{ ok: boolean; tool: string; chat?: ChatMeta }>(
+    `/chats/${chatId}/tool-approval`,
+    {
+      call_id: callId,
+      message_id: messageId,
+      approval_id: approvalId,
+      approve,
+      always: false,
+      ...more,
+    },
+    { signal },
+  );
 
 /** What undoing a reply's file changes does: the replies it takes back (oldest first; the
  * first is the one asked for) and what happens to each file. */
@@ -490,16 +582,23 @@ export interface UndoPlan {
   files: {
     path: string;
     action: "restore" | "delete" | "unchanged";
-    /** Changed after these replies, outside this chat: undo loses that change. */
+    /** Changed after these replies or between them, outside this chat: undo loses that change. */
     changed_since: boolean;
+    /** How many versions with such changes would be lost, and can be kept as copies. */
+    keeps: number;
   }[];
+  /** Stands for this plan and the files as they are now: undoing sends it back. */
+  token: string;
 }
 
 export const getUndoPlan = (chatId: string, messageId: string) =>
   apiGet<UndoPlan>(`/chats/${chatId}/messages/${messageId}/undo`);
-export const undoReply = (chatId: string, messageId: string, replies: string[]) =>
+/** Does what the plan said; ApiError 409 if a file changed since the plan was made. `keep`: first
+ *  saves files with changes from outside the chat beside themselves. */
+export const undoReply = (chatId: string, messageId: string, token: string, keep: boolean) =>
   apiPost<UndoPlan & { undone: string[] }>(`/chats/${chatId}/messages/${messageId}/undo`, {
-    replies,
+    token,
+    keep,
   });
 
 /** A skill (SKILL.md in its folder): the model sees its name and description. */
@@ -628,7 +727,8 @@ export const documentText = (name: string, data: string) =>
 export const uploadAttachment = (
   chatId: string,
   file: { name: string; mime: string; data: string },
-) => apiPost<AttachmentMeta>(`/chats/${chatId}/attachments`, file);
+  signal?: AbortSignal,
+) => apiPost<AttachmentMeta>(`/chats/${chatId}/attachments`, file, { signal });
 
 export interface ImportReport {
   chats: number;

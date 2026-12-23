@@ -44,6 +44,7 @@ MIN_TEXT = 2 * len(LEFT_OUT_TEXT)
 
 START = 0.8  # share of the context at which results are left out…
 TARGET = 0.6  # …until it is down to this
+FULL = 0.9  # if it is still above this, the older part is summarised (compact.py)
 WORTH = 0.05  # not for less than this: the server would read the prompt again for nothing
 
 CHARS_PER_TOKEN = 3.5  # until the server has said how many tokens a request had
@@ -189,6 +190,20 @@ class ContextFit:
         if size > START * room:
             self._leave_out(messages, size - TARGET * room, WORTH * room)
 
+    def is_full(self, messages: list[dict[str, Any]], extra: int = 0) -> bool:
+        """Whether a request still fills the context after `make_room`."""
+        if not self.context_len:
+            return False
+        return self._size(messages, extra) > FULL * self.context_len * self.chars_per_token
+
+    def dropped(self, results: int) -> None:
+        """The conversation's first `results` tool results are no longer among the messages (a
+        summary stands for them), so the others count from there."""
+        self.left_out = max(self.left_out - results, 0)
+        self._before = max(self._before - results, 0)
+        if self.on_change:
+            self.on_change(self.left_out)
+
     def refused(
         self, messages: list[dict[str, Any]], exc: ContextFullError, extra: int = 0
     ) -> bool:
@@ -234,6 +249,8 @@ def from_stats(history_stats: list[dict[str, Any]]) -> tuple[int, float | None]:
     """`left_out` and `chars_per_token` from the stats of a branch's replies, in order."""
     left_out, ratio = 0, None
     for s in history_stats:
+        if s.get("compaction"):
+            left_out = 0  # results count from the summary on
         n, r = s.get("left_out"), s.get("chars_per_token")
         if isinstance(n, int) and not isinstance(n, bool):
             left_out = max(left_out, n)

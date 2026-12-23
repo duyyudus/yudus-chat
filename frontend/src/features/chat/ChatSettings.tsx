@@ -119,10 +119,13 @@ export function ChatSettingsPanel({ onClose }: { onClose: () => void }) {
   const chat = useThisChat((s) => s.chat);
   const draft = useThisChat((s) => s.draft);
   const update = useThisChat((s) => s.update);
+  const maybeAllowed = useThisChat((s) => s.maybeAllowed);
   const { data: settings } = useSettings();
   const system = chat ? chat.system_prompt : draft.system_prompt;
   const params = chat ? chat.params : draft.params;
   const [err, setErr] = useState<string | null>(null);
+  const allowed = chat?.allow_tools ?? [];
+  const unsure = maybeAllowed.filter((t) => !allowed.includes(t));
 
   const save = async (patch: Parameters<typeof update>[0]) => {
     setErr(null);
@@ -200,7 +203,7 @@ export function ChatSettingsPanel({ onClose }: { onClose: () => void }) {
         placeholders={settings?.params}
         onChange={(p) => void save({ params: p })}
       />
-      {chat && chat.allow_tools.length > 0 && (
+      {allowed.length + unsure.length > 0 && (
         <>
           <h3 className="mt-4 mb-1 flex items-center justify-between text-[12.5px] text-text-muted">
             Runs without asking in this chat
@@ -213,19 +216,25 @@ export function ChatSettingsPanel({ onClose }: { onClose: () => void }) {
             </button>
           </h3>
           <ul className="flex flex-wrap gap-1.5">
-            {chat.allow_tools.map((name) => (
+            {[...allowed, ...unsure].map((name) => (
               <li
                 key={name}
                 className="flex items-center gap-1 rounded-md border border-border py-0.5 pr-1 pl-2 font-mono text-[12px] text-text-soft"
               >
                 {name}
+                {unsure.includes(name) && (
+                  <span
+                    className="font-sans text-text-faint"
+                    data-tip="The answer to “Always allow” was lost. Known once the call is over."
+                  >
+                    maybe
+                  </span>
+                )}
                 <button
                   type="button"
                   aria-label={`Ask before running ${name}`}
                   data-tip="Ask before each run again"
-                  onClick={() =>
-                    void save({ allow_tools: chat.allow_tools.filter((n) => n !== name) })
-                  }
+                  onClick={() => void save({ ask_tools: [name] })}
                   className="flex size-5 items-center justify-center rounded text-text-faint hover:bg-surface-2 hover:text-text"
                 >
                   <XIcon size={11} />

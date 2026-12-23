@@ -10,20 +10,28 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
+import sqlite3
 import time
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import aiosqlite
 
 from .chat_files import ChatFiles, map_images, store_images, write_upload
+from .db import lock_of, writing
 from .db_backups import Backups
 
+log = logging.getLogger(__name__)
+
 TEMP_IDLE_SECONDS = 2 * 60 * 60
+EVENT_DAYS = 90  # the log of what replies did is kept this long
+
+RunEvent = tuple[str, str, dict[str, Any]]  # (time, event, data)
 
 
 def now() -> str:
@@ -277,6 +285,14 @@ def _like(q: str) -> str:
     return "%" + re.sub(r"([\\%_])", r"\\\1", q) + "%"
 
 
+class MessageExistsError(Exception):
+    """There is a message with this id already."""
+
+
+class WithdrawnError(Exception):
+    """The message must not be made any more (`withdraw`)."""
+
+
 class SqliteChats:
     def __init__(
         self,
@@ -287,8 +303,7 @@ class SqliteChats:
         self.db = db
         self.backups = backups  # copies of the database: deleted chats go from them too
         self.files = files  # the chats' folders; None keeps files in the database (tests)
-        # One connection is shared by every request: keep each write's statements together.
-        self.lock = asyncio.Lock()
+        self.lock = lock_of(db)
 
     async def list(self, q: str | None = None) -> list[Chat]:
         q = (q or "").strip()
@@ -302,18 +317,21 @@ class SqliteChats:
                 sql += " OR id IN (SELECT chat_id FROM messages_fts WHERE messages_fts MATCH ?)"
                 args = (*args, match)
             sql += " ORDER BY pinned DESC, updated_at DESC"
-        async with self.db.execute(sql, args) as cur:
+        async with self.lock, self.db.execute(sql, args) as cur:
             return [_chat_row(r) for r in await cur.fetchall()]
 
     async def get(self, chat_id: str) -> Chat | None:
+        async with self.lock:
+            return await self._get(chat_id)
+
+    async def _get(self, chat_id: str) -> Chat | None:
         async with self.db.execute("SELECT * FROM chats WHERE id = ?", (chat_id,)) as cur:
             row = await cur.fetchone()
         return _chat_row(row) if row else None
 
     async def create(self, chat: Chat) -> Chat:
-        async with self.lock:
+        async with writing(self.db):
             await self._insert_chat(chat)
-            await self.db.commit()
         return chat
 
     async def _insert_chat(self, chat: Chat) -> None:
@@ -339,45 +357,91 @@ class SqliteChats:
             ),
         )
 
-    async def update(self, chat_id: str, *, touch: bool = False, **fields: Any) -> Chat | None:
+    async def update(
+        self, chat_id: str, *, touch: bool = False, newest: str | None = None, **fields: Any
+    ) -> Chat | None:
+        """`newest`: `active_leaf_id` counts only if no message is newer than this one. If this
+        fails, also in reading the chat again, nothing is changed."""
         changes = {k: v for k, v in fields.items() if k in CHAT_FIELDS}
+        leaf = changes.pop("active_leaf_id", None) if newest else None
         cols = {
             JSON_COLUMNS.get(k, k): (_dumps(v) if k in JSON_COLUMNS else v)
             for k, v in changes.items()
         }
         if touch:
             cols["updated_at"] = now()
-        if cols:
-            sets = ", ".join(f"{k} = ?" for k in cols)
-            async with self.lock:
+        if not cols and leaf is None:
+            return await self.get(chat_id)
+        async with writing(self.db):
+            if cols:
+                sets = ", ".join(f"{k} = ?" for k in cols)
                 await self.db.execute(
                     f"UPDATE chats SET {sets} WHERE id = ?", (*cols.values(), chat_id)
                 )
-                await self.db.commit()
-        return await self.get(chat_id)
+            if leaf is not None:
+                await self.db.execute(
+                    "UPDATE chats SET active_leaf_id = ? WHERE id = ? AND NOT EXISTS (SELECT 1"
+                    " FROM messages WHERE chat_id = ? AND created_at >"
+                    " (SELECT created_at FROM messages WHERE chat_id = ? AND id = ?))",
+                    (leaf, chat_id, chat_id, chat_id, newest),
+                )
+            return await self._get(chat_id)
 
+    # Chats and messages are read under the lock: the connection also sees what isn't committed
+    # yet, and may never be.
     async def messages(self, chat_id: str) -> list[Message]:
-        async with self.db.execute(
-            "SELECT * FROM messages WHERE chat_id = ? ORDER BY created_at, rowid", (chat_id,)
-        ) as cur:
+        sql = "SELECT * FROM messages WHERE chat_id = ? ORDER BY created_at, rowid"
+        async with self.lock, self.db.execute(sql, (chat_id,)) as cur:
             return [_message_row(r) for r in await cur.fetchall()]
 
     async def message(self, chat_id: str, message_id: str) -> Message | None:
-        async with self.db.execute(
-            "SELECT * FROM messages WHERE chat_id = ? AND id = ?", (chat_id, message_id)
-        ) as cur:
+        sql = "SELECT * FROM messages WHERE chat_id = ? AND id = ?"
+        async with self.lock, self.db.execute(sql, (chat_id, message_id)) as cur:
             row = await cur.fetchone()
         return _message_row(row) if row else None
 
     async def add_message(self, msg: Message, *, make_active: bool = True) -> None:
-        async with self.lock:
-            await self._insert_message(msg)
+        """Raises MessageExistsError if its id is taken, in whichever chat, and WithdrawnError if
+        it was withdrawn."""
+        async with writing(self.db):
+            if await self._is_withdrawn(msg.chat_id, msg.id):
+                raise WithdrawnError
+            try:
+                await self._insert_message(msg)
+            except sqlite3.IntegrityError as exc:
+                if "messages.id" in str(exc):
+                    raise MessageExistsError from None
+                raise
             if make_active:
                 await self.db.execute(
                     "UPDATE chats SET active_leaf_id = ?, updated_at = ? WHERE id = ?",
                     (msg.id, now(), msg.chat_id),
                 )
-            await self.db.commit()
+
+    async def withdraw(self, chat_id: str, message_id: str) -> bool:
+        """See to it that no message is ever added with this id. False if there is one."""
+        async with writing(self.db):
+            sql = "SELECT 1 FROM messages WHERE chat_id = ? AND id = ?"
+            async with self.db.execute(sql, (chat_id, message_id)) as cur:
+                if await cur.fetchone():
+                    return False
+            await self._withdraw(chat_id, message_id)
+        return True
+
+    async def _withdraw(self, chat_id: str, message_id: str) -> None:
+        await self.db.execute(
+            "INSERT OR IGNORE INTO withdrawn (chat_id, id) SELECT id, ? FROM chats WHERE id = ?",
+            (message_id, chat_id),
+        )
+
+    async def is_withdrawn(self, chat_id: str, message_id: str) -> bool:
+        async with self.lock:
+            return await self._is_withdrawn(chat_id, message_id)
+
+    async def _is_withdrawn(self, chat_id: str, message_id: str) -> bool:
+        sql = "SELECT 1 FROM withdrawn WHERE chat_id = ? AND id = ?"
+        async with self.db.execute(sql, (chat_id, message_id)) as cur:
+            return await cur.fetchone() is not None
 
     async def _insert_message(self, msg: Message) -> None:
         await self.db.execute(
@@ -410,9 +474,29 @@ class SqliteChats:
                 (text, msg.chat_id, msg.id),
             )
 
+    async def save_messages(self, messages: list[Message]) -> None:
+        """Write the stats of several messages of a chat back, all of them or none. In one
+        statement: others who use this connection could commit between two."""
+        if not messages:
+            return
+        async with writing(self.db):
+            await self._save_stats(messages)
+            await self.db.execute(
+                "UPDATE chats SET updated_at = ? WHERE id = ?", (now(), messages[0].chat_id)
+            )
+
+    async def _save_stats(self, messages: list[Message]) -> None:
+        stats = json.dumps({m.id: _dumps(m.stats) for m in messages})
+        await self.db.execute(
+            "UPDATE messages SET stats_json ="
+            " (SELECT value FROM json_each(?) WHERE key = messages.id)"
+            " WHERE chat_id = ? AND id IN (SELECT key FROM json_each(?))",
+            (stats, messages[0].chat_id, stats),
+        )
+
     async def save_message(self, msg: Message) -> None:
         """Write a message's content, reasoning and stats back (after a reply finishes)."""
-        async with self.lock:
+        async with writing(self.db):
             cur = await self.db.execute(
                 "UPDATE messages SET content_json = ?, reasoning = ?, tool_calls_json = ?,"
                 " model_id = ?, stats_json = ? WHERE id = ? AND chat_id = ?",
@@ -432,12 +516,37 @@ class SqliteChats:
             await self.db.execute(
                 "UPDATE chats SET updated_at = ? WHERE id = ?", (now(), msg.chat_id)
             )
-            await self.db.commit()
+
+    async def add_events(self, msg: Message, events: list[RunEvent]) -> None:
+        """Add to the log of what a reply did (lifecycle.py)."""
+        async with writing(self.db):
+            # Nothing for a chat that was deleted meanwhile.
+            await self.db.executemany(
+                "INSERT INTO run_events (chat_id, message_id, at, event, data_json)"
+                " SELECT id, ?, ?, ?, ? FROM chats WHERE id = ?",
+                [(msg.id, at, event, _dumps(data), msg.chat_id) for at, event, data in events],
+            )
+
+    async def events(self, chat_id: str, message_id: str) -> list[RunEvent]:
+        async with self.db.execute(
+            "SELECT at, event, data_json FROM run_events WHERE chat_id = ? AND message_id = ?"
+            " ORDER BY id",
+            (chat_id, message_id),
+        ) as cur:
+            return [(r["at"], r["event"], _loads(r["data_json"])) for r in await cur.fetchall()]
+
+    async def forget_events(self, days: int = EVENT_DAYS) -> None:
+        """Delete log entries older than `days`."""
+        before = (datetime.now(UTC) - timedelta(days=days)).isoformat(timespec="milliseconds")
+        try:
+            async with writing(self.db):
+                await self.db.execute("DELETE FROM run_events WHERE at < ?", (before,))
+        except aiosqlite.Error as exc:  # no reason for the app not to start
+            log.warning("Couldn't tidy the log of replies: %s", exc)
 
     async def add_attachment(self, a: Attachment) -> None:
-        async with self.lock:
+        async with writing(self.db):
             await self._insert_attachment(a)
-            await self.db.commit()
 
     async def _insert_attachment(self, a: Attachment) -> None:
         path, document, data = None, None, a.data
@@ -464,7 +573,7 @@ class SqliteChats:
                 return []
             sql += f" AND id IN ({','.join('?' * len(ids))})"
             args += ids
-        async with self.db.execute(sql + " ORDER BY created_at, rowid", args) as cur:
+        async with self.lock, self.db.execute(sql + " ORDER BY created_at, rowid", args) as cur:
             rows = await cur.fetchall()
         out = []
         for r in rows:
@@ -498,12 +607,16 @@ class SqliteChats:
         return out
 
     async def import_chat(
-        self, chat: Chat, messages: list[Message], attachments: list[Attachment] | None = None
+        self,
+        chat: Chat,
+        messages: list[Message],
+        attachments: list[Attachment] | None = None,
+        withdrawn: Iterable[str] = (),
     ) -> None:
         """Write a whole chat at once (keeping a temporary chat, importing a backup)."""
-        async with self.lock:
-            inserted = False
-            try:
+        inserted = False
+        try:
+            async with writing(self.db):
                 await self._insert_chat(replace(chat, temporary=False))
                 inserted = True
                 for m in messages:
@@ -516,37 +629,32 @@ class SqliteChats:
                     await self._insert_message(m)
                 for a in attachments or []:
                     await self._insert_attachment(a)
-                await self.db.commit()
-            except BaseException:
-                await self.db.rollback()
-                if self.files and inserted:  # else the folder is another chat's
-                    self.files.delete([chat.id])
-                raise
+                for message_id in withdrawn:
+                    await self._withdraw(chat.id, message_id)
+        except BaseException:
+            if self.files and inserted:  # else the folder is another chat's
+                self.files.delete([chat.id])
+            raise
 
     async def delete(self, ids: list[str]) -> list[str]:
         """Delete chats with their messages, in one transaction. Returns the ids that existed."""
         if not ids:
             return []
         marks = ",".join("?" * len(ids))
-        async with self.lock:
-            try:
-                async with self.db.execute(
-                    f"SELECT id FROM chats WHERE id IN ({marks})", ids
-                ) as cur:
-                    found = [r[0] for r in await cur.fetchall()]
-                if found:
-                    fm = ",".join("?" * len(found))
-                    for table, col in (
-                        ("messages_fts", "chat_id"),
-                        ("messages", "chat_id"),
-                        ("attachments", "chat_id"),
-                    ):
-                        await self.db.execute(f"DELETE FROM {table} WHERE {col} IN ({fm})", found)
-                    await self.db.execute(f"DELETE FROM chats WHERE id IN ({fm})", found)
-                await self.db.commit()
-            except BaseException:
-                await self.db.rollback()
-                raise
+        async with writing(self.db):
+            async with self.db.execute(f"SELECT id FROM chats WHERE id IN ({marks})", ids) as cur:
+                found = [r[0] for r in await cur.fetchall()]
+            if found:
+                fm = ",".join("?" * len(found))
+                for table, col in (
+                    ("run_events", "chat_id"),
+                    ("withdrawn", "chat_id"),
+                    ("messages_fts", "chat_id"),
+                    ("messages", "chat_id"),
+                    ("attachments", "chat_id"),
+                ):
+                    await self.db.execute(f"DELETE FROM {table} WHERE {col} IN ({fm})", found)
+                await self.db.execute(f"DELETE FROM chats WHERE id IN ({fm})", found)
         if found and self.files:
             await asyncio.to_thread(self.files.delete, found)
         if found and self.backups:
@@ -554,18 +662,15 @@ class SqliteChats:
         return found
 
     async def delete_all(self) -> int:
-        async with self.lock:
-            try:
-                async with self.db.execute("SELECT id FROM chats") as cur:
-                    ids = [r[0] for r in await cur.fetchall()]
-                await self.db.execute("DELETE FROM messages_fts")
-                await self.db.execute("DELETE FROM attachments")
-                await self.db.execute("DELETE FROM messages")
-                await self.db.execute("DELETE FROM chats")
-                await self.db.commit()
-            except BaseException:
-                await self.db.rollback()
-                raise
+        async with writing(self.db):
+            async with self.db.execute("SELECT id FROM chats") as cur:
+                ids = [r[0] for r in await cur.fetchall()]
+            await self.db.execute("DELETE FROM run_events")
+            await self.db.execute("DELETE FROM withdrawn")
+            await self.db.execute("DELETE FROM messages_fts")
+            await self.db.execute("DELETE FROM attachments")
+            await self.db.execute("DELETE FROM messages")
+            await self.db.execute("DELETE FROM chats")
         if self.files:
             await asyncio.to_thread(self.files.delete, ids)
         if self.backups:
@@ -581,6 +686,7 @@ class _TempChat:
     chat: Chat
     messages: dict[str, Message] = field(default_factory=dict)
     attachments: dict[str, Attachment] = field(default_factory=dict)
+    withdrawn: set[str] = field(default_factory=set)
     last_used: float = field(default_factory=time.monotonic)
 
 
@@ -612,6 +718,10 @@ class MemoryChats:
             entry.last_used = time.monotonic()
         return entry
 
+    def withdrawn(self, chat_id: str) -> set[str]:
+        entry = self._entry(chat_id)
+        return set(entry.withdrawn) if entry else set()
+
     def __contains__(self, chat_id: str) -> bool:
         return self._entry(chat_id) is not None
 
@@ -625,10 +735,15 @@ class MemoryChats:
         self._chats[chat.id] = _TempChat(chat=chat)
         return replace(chat)
 
-    async def update(self, chat_id: str, *, touch: bool = False, **fields: Any) -> Chat | None:
+    async def update(
+        self, chat_id: str, *, touch: bool = False, newest: str | None = None, **fields: Any
+    ) -> Chat | None:
         entry = self._entry(chat_id)
         if not entry:
             return None
+        known = entry.messages.get(newest) if newest else None
+        if known and any(m.created_at > known.created_at for m in entry.messages.values()):
+            fields.pop("active_leaf_id", None)
         for k, v in fields.items():
             if k in CHAT_FIELDS:
                 setattr(entry.chat, k, v)
@@ -649,16 +764,42 @@ class MemoryChats:
         entry = self._entry(msg.chat_id)
         if not entry:
             return
+        if msg.id in entry.withdrawn:
+            raise WithdrawnError
+        if msg.id in entry.messages:
+            raise MessageExistsError
         entry.messages[msg.id] = replace(msg)
         if make_active:
             entry.chat.active_leaf_id = msg.id
             entry.chat.updated_at = now()
+
+    async def withdraw(self, chat_id: str, message_id: str) -> bool:
+        entry = self._entry(chat_id)
+        if entry and message_id in entry.messages:
+            return False
+        if entry:
+            entry.withdrawn.add(message_id)
+        return True
+
+    async def is_withdrawn(self, chat_id: str, message_id: str) -> bool:
+        entry = self._entry(chat_id)
+        return entry is not None and message_id in entry.withdrawn
+
+    async def save_messages(self, messages: list[Message]) -> None:
+        for m in messages:
+            await self.save_message(m)
 
     async def save_message(self, msg: Message) -> None:
         entry = self._entry(msg.chat_id)
         if entry and msg.id in entry.messages:
             entry.messages[msg.id] = replace(msg)
             entry.chat.updated_at = now()
+
+    async def add_events(self, msg: Message, events: list[RunEvent]) -> None:
+        pass  # nothing is kept of a temporary chat
+
+    async def events(self, chat_id: str, message_id: str) -> list[RunEvent]:
+        return []
 
     async def add_attachment(self, a: Attachment) -> None:
         entry = self._entry(a.chat_id)
@@ -684,6 +825,12 @@ class MemoryChats:
             return None
         return entry.chat, list(entry.messages.values()), list(entry.attachments.values())
 
+    def entry(self, chat_id: str) -> _TempChat:
+        return self._chats[chat_id]
+
+    def put_back(self, entry: _TempChat) -> None:
+        self._chats[entry.chat.id] = entry
+
 
 class Chats:
     """Both stores behind one lookup: temporary chats first, then saved ones."""
@@ -698,8 +845,18 @@ class Chats:
         self.files = files
         self.saved = SqliteChats(db, backups, files)
         self.temp = MemoryChats(idle_seconds)
+        # Temporary chats on their way to being saved, which are in neither place.
+        self._keeping: dict[str, asyncio.Future[None]] = {}
+        # The latest try to keep each chat that failed (routes/chats.py).
+        self.attempts: dict[str, int] = {}
+
+    async def moved(self, chat_id: str) -> None:
+        """Wait until the chat isn't on its way from one place to the other."""
+        while moving := self._keeping.get(chat_id):
+            await asyncio.wait({moving})
 
     async def find(self, chat_id: str) -> tuple[SqliteChats | MemoryChats, Chat] | None:
+        await self.moved(chat_id)
         if chat_id in self.temp:
             chat = await self.temp.get(chat_id)
             if chat:
@@ -708,10 +865,15 @@ class Chats:
         return (self.saved, chat) if chat else None
 
     async def create(
-        self, *, temporary: bool = False, side: SideOf | None = None, **fields: Any
+        self,
+        *,
+        chat_id: str | None = None,
+        temporary: bool = False,
+        side: SideOf | None = None,
+        **fields: Any,
     ) -> Chat:
-        ts = now()
-        chat = Chat(id=new_id(), title=fields.pop("title", "") or "", created_at=ts, updated_at=ts)
+        ts, title = now(), fields.pop("title", "") or ""
+        chat = Chat(id=chat_id or new_id(), title=title, created_at=ts, updated_at=ts)
         if side:
             chat.side, temporary = side, True
         for k, v in fields.items():
@@ -720,16 +882,29 @@ class Chats:
         return await (self.temp if temporary else self.saved).create(chat)
 
     async def keep(self, chat_id: str) -> Chat | None:
-        """Move a temporary chat into SQLite."""
+        """Move a temporary chat into SQLite. To be finished once begun, with the chat claimed.
+        If it fails, the chat is in `temp` again."""
         if chat_id not in self.temp:
             return None
+        entry = self.temp.entry(chat_id)
+        withdrawn = self.temp.withdrawn(chat_id)
         popped = self.temp.pop(chat_id)
         if popped is None:
             return None
         chat, messages, attachments = popped
         chat.updated_at = now()
-        await self.saved.import_chat(chat, messages, attachments)
-        return await self.saved.get(chat_id)
+        done = self._keeping[chat_id] = asyncio.get_running_loop().create_future()
+        try:
+            await self.saved.import_chat(chat, messages, attachments, withdrawn)
+        except BaseException:
+            self.temp.put_back(entry)  # it is nowhere else
+            raise
+        finally:
+            del self._keeping[chat_id]
+            done.set_result(None)
+        self.attempts.pop(chat_id, None)
+        # Not read again: that could fail, though the chat is saved.
+        return replace(chat, temporary=False)
 
     async def delete(self, ids: list[str]) -> list[str]:
         """Delete chats, and the side chats about them. Returns those of `ids` that existed."""

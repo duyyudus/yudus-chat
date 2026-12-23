@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useUi } from "@/app/ui";
 import type { ChatFull, ServerMessage } from "@/lib/api";
+import { guardLeave } from "./actions";
 import { changesFiles } from "./derive";
+import { permissions } from "./permissions";
 import { useChat, siblingsOf } from "./store";
 import { pathTo } from "./tree";
 
@@ -77,10 +80,15 @@ async function settled() {
 }
 
 beforeEach(() => {
+  permissions.reset();
   useChat.setState({ chat: null }); // so newChat() has no temporary chat to delete
   state().newChat();
+  state().takeUnsent(); // what an earlier test left on screen as not sent
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 describe("chat store", () => {
   it("splits a reply into tool rounds and fills in the calls", async () => {
@@ -187,6 +195,7 @@ describe("chat store", () => {
                 ev("tool_status", {
                   call_id: "t1",
                   status: "needs_approval",
+                  approval_id: "q1",
                   arguments: args,
                   meta: { diff: "+x" },
                 }),
@@ -204,7 +213,8 @@ describe("chat store", () => {
         ),
       "POST /api/chats/c1/tool-approval": () => {
         release();
-        return Response.json({ ok: true, tool: "run_python" });
+        const chat = meta({ allow_tools: ["run_python"], as_of: { run: "r", n: 1 } });
+        return Response.json({ ok: true, tool: "run_python", chat });
       },
       "GET /api/chats": () => Response.json([]),
     });
@@ -220,8 +230,11 @@ describe("chat store", () => {
     await state().answerTool("t1", true, true);
     expect(calls.find((c) => c.url.endsWith("/tool-approval"))!.body).toEqual({
       call_id: "t1",
+      message_id: "a1",
+      approval_id: "q1",
       approve: true,
       always: true,
+      always_id: "q1",
     });
     expect(state().chat!.allow_tools).toEqual(["run_python"]);
     await sending;
@@ -317,8 +330,8 @@ describe("chat store", () => {
     await state().open("c1");
     expect(changesFiles(path()[1]!)).toBe(true);
     expect(changesFiles(path()[0]!)).toBe(false);
-    await state().undo("a1", ["a1", "a2"]);
-    expect(calls.at(-1)!.body).toEqual({ replies: ["a1", "a2"] });
+    await state().undo("a1", "t0ken", true);
+    expect(calls.at(-1)!.body).toEqual({ token: "t0ken", keep: true });
     expect([path()[1]!.undone, path()[3]!.undone]).toEqual([true, true]);
   });
 
@@ -377,9 +390,9 @@ describe("chat store", () => {
     });
     expect(calls[1]!.body).toEqual({
       content: "hi",
-      parent_id: null,
       endpoint_id: "ep1",
       model: "m1",
+      new_id: expect.stringMatching(/^[0-9a-f]{32}$/),
     });
   });
 
@@ -436,7 +449,12 @@ describe("chat store", () => {
     });
     await state().regenerate("a1", sel);
     await settled();
-    expect(calls[0]!.body).toEqual({ message_id: "a1", endpoint_id: "ep1", model: "m1" });
+    expect(calls[0]!.body).toEqual({
+      message_id: "a1",
+      endpoint_id: "ep1",
+      model: "m1",
+      new_id: expect.any(String),
+    });
     expect(path().map((m) => m.content)).toEqual(["q", "second"]);
     expect(siblingsOf(state().messages, "a2")).toMatchObject({ index: 1 });
 
@@ -502,8 +520,14 @@ describe("chat store", () => {
       "GET /api/chats": () => Response.json([]),
     });
     await state().regenerate("a1", sel);
-    await settled();
-    expect(path().at(-1)).toMatchObject({ id: "a2", status: "error", content: "par" });
+    // It tries to find out more first.
+    await vi.waitFor(() => expect(state().streaming).toBe(false), 4000);
+    expect(path().at(-1)).toMatchObject({
+      id: "a2",
+      status: "error",
+      content: "par",
+      unsure: true,
+    });
   });
 
   it("reports a failure to create the chat", async () => {
@@ -513,6 +537,2264 @@ describe("chat store", () => {
     await state().send("x", sel);
     expect(state().streaming).toBe(false);
     expect(path().at(-1)).toMatchObject({ status: "error", error: "Endpoint not found" });
+  });
+
+  it.each(["chat", "a.txt", "b.txt"])("stop() while sending (%s) sends nothing", async (at) => {
+    let release: (() => void) | undefined;
+    const hold = <T>(name: string, value: () => T) =>
+      name === at ? new Promise<T>((r) => (release = () => r(value()))) : value();
+    const calls = mockFetch({
+      "POST /api/chats": () => hold("chat", () => Response.json(meta(), { status: 201 })),
+      "POST /api/chats/c1/attachments": (body) => {
+        const { name } = body as { name: string };
+        return hold(name, () => Response.json({ type: "attachment", id: name, name }));
+      },
+      "POST /api/chats/c1/messages": () => sse([["done", { finish_reason: "stop" }]]),
+      "GET /api/chats": () => Response.json([]),
+    });
+    const file = (name: string) => ({ key: name, name, mime: "text/plain", size: 1, data: "eA==" });
+    const files = [file("a.txt"), file("b.txt")] as Parameters<ReturnType<typeof state>["send"]>[2];
+    const sent = state().send("x", sel, files);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    state().stop();
+    expect(state()).toMatchObject({ streaming: true, stopping: true });
+    release!();
+    await sent;
+    await settled();
+    expect(calls.some((c) => /\/(messages|stop)$/.test(c.url))).toBe(false);
+    expect(state()).toMatchObject({
+      streaming: false,
+      stopping: false,
+      messages: {},
+      leafId: null,
+    });
+    // The message goes back to the box, once.
+    expect(state().takeUnsent()).toEqual({ text: "x", files });
+    expect(state().takeUnsent()).toBeNull();
+    await state().send("again", sel);
+    expect(calls.filter((c) => c.url.endsWith("/messages"))).toHaveLength(1);
+  });
+
+  describe("a message whose chat is left while it's sent", () => {
+    const file = { key: "k", name: "a.txt", mime: "text/plain", size: 1, data: "eA==" };
+    const files = [file] as Parameters<ReturnType<typeof state>["send"]>[2];
+
+    /** Chat c1 whose creation and upload wait for `release`; chat b, with a reply that goes on. */
+    function setUp(upload: () => Response) {
+      const held: Record<string, () => void> = {};
+      const hold = (name: string, value: () => Response) =>
+        new Promise<Response>((r) => (held[name] = () => r(value())));
+      let signal: AbortSignal | undefined;
+      const calls = mockFetch({
+        "POST /api/chats": () => hold("chat", () => Response.json(meta(), { status: 201 })),
+        "POST /api/chats/c1/attachments": () => hold("upload", upload),
+        "POST /api/chats/c1/messages": () =>
+          sse([
+            ["message_start", { message_id: "a1", parent_id: "u1", model: "m1" }],
+            ["done", { finish_reason: "stop" }],
+          ]),
+        "GET /api/chats/c1": () => Response.json(meta()),
+        "GET /api/chats/b": () => Response.json(meta({ id: "b" })),
+        "POST /api/chats/b/messages": () =>
+          new Response(
+            new ReadableStream({
+              start(c) {
+                c.enqueue(
+                  new TextEncoder().encode(
+                    'event: message_start\ndata: {"message_id":"b1","parent_id":"u","model":"m1"}\n\n',
+                  ),
+                );
+              },
+            }),
+          ),
+        "GET /api/chats": () => Response.json([]),
+      });
+      const plain = globalThis.fetch;
+      vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+        if (url === "/api/chats/b/messages") signal = init?.signal ?? undefined;
+        return plain(url, init);
+      });
+      return { calls, held, signalOfB: () => signal };
+    }
+
+    it("is sent without touching the chat that is open now", async () => {
+      const { calls, held, signalOfB } = setUp(() =>
+        Response.json({ type: "attachment", id: "f1", name: "a.txt" }),
+      );
+      const sent = state().send("x", sel, files);
+      await vi.waitFor(() => expect(held.chat).toBeDefined());
+      held.chat!();
+      await vi.waitFor(() => expect(held.upload).toBeDefined());
+      await state().open("b");
+      void state().send("in b", sel);
+      await vi.waitFor(() => expect(state().messages["b1"]).toBeDefined());
+      const before = state();
+      held.upload!();
+      await sent;
+      expect(calls.filter((c) => c.url === "/api/chats/c1/messages")).toHaveLength(1);
+      expect(signalOfB()!.aborted).toBe(false);
+      expect(state()).toMatchObject({ streaming: true, leafId: "b1", unsent: null });
+      expect(state().messages).toBe(before.messages);
+      expect(state().chat!.id).toBe("b");
+    });
+
+    it("doesn't bring its new chat back", async () => {
+      const { calls, held } = setUp(() => Response.json({}));
+      const sent = state().send("x", sel);
+      await vi.waitFor(() => expect(held.chat).toBeDefined());
+      state().stop();
+      await state().open("b");
+      held.chat!();
+      await sent;
+      await settled();
+      expect(state().chat!.id).toBe("b");
+      expect(state()).toMatchObject({ streaming: false, messages: {}, unsent: null });
+      expect(calls.some((c) => c.url === "/api/chats/c1/messages")).toBe(false);
+      // The stopped text waits where it was written.
+      state().newChat();
+      expect(state().takeUnsent()).toMatchObject({ text: "x" });
+    });
+
+    it("comes back to its message box if it fails", async () => {
+      const { held } = setUp(() => Response.json({ detail: "Too big" }, { status: 413 }));
+      const sent = state().send("x", sel, files);
+      await vi.waitFor(() => expect(held.chat).toBeDefined());
+      held.chat!();
+      await vi.waitFor(() => expect(held.upload).toBeDefined());
+      await state().open("b");
+      held.upload!();
+      await sent;
+      expect(state()).toMatchObject({ messages: {}, unsent: null, streaming: false });
+      await state().open("c1");
+      expect(state().takeUnsent()).toEqual({ text: "x", files });
+    });
+
+    it.each([
+      [0, 1],
+      [1, 0],
+    ])("comes back whole if two fail, whichever is first (%i, %i)", async (...order) => {
+      const fail: (() => void)[] = [];
+      mockFetch({
+        "GET /api/chats/b": () => Response.json(meta({ id: "b" })),
+        "GET /api/chats": () => Response.json([]),
+        "POST /api/chats": () =>
+          new Promise<Response>((r) =>
+            fail.push(() => r(Response.json({ detail: "No" }, { status: 500 }))),
+          ),
+      });
+      const second = [{ ...files![0]!, key: "k2" }];
+      // Each in a new chat, which can't be made.
+      const sent = [state().send("one", sel, files)];
+      await state().open("b");
+      state().newChat();
+      sent.push(state().send("two", sel, second));
+      await vi.waitFor(() => expect(fail).toHaveLength(2));
+      await state().open("b");
+      for (const n of order) {
+        fail[n]!();
+        await sent[n]!;
+      }
+      expect(state().unsent).toBeNull();
+      state().newChat();
+      // They stay until the message box takes them.
+      await state().open("b");
+      state().newChat();
+      expect(state().takeUnsent()).toEqual({ text: "one\n\ntwo", files: [...files!, ...second] });
+      expect(state().takeUnsent()).toBeNull();
+      await state().open("b");
+      state().newChat();
+      expect(state().unsent).toBeNull();
+    });
+
+    it.each(["fails", "is sent"])("holds the next one back while it is sent (%s)", async (how) => {
+      const saved: ServerMessage[] = [];
+      let upload!: () => void;
+      const posts: { content: string; parent_id: string | null }[] = [];
+      mockFetch({
+        "GET /api/chats/c1": () =>
+          Response.json(meta({ messages: saved, active_leaf_id: saved.at(-1)?.id ?? null })),
+        "GET /api/chats/b": () => Response.json(meta({ id: "b" })),
+        "GET /api/chats": () => Response.json([]),
+        "POST /api/chats/c1/attachments": () =>
+          new Promise<Response>(
+            (r) =>
+              (upload = () =>
+                r(
+                  how === "fails"
+                    ? Response.json({ detail: "No" }, { status: 500 })
+                    : Response.json({ type: "attachment", id: "f1", name: "a.txt" }),
+                )),
+          ),
+        "POST /api/chats/c1/messages": (body) => {
+          const { content, parent_id, new_id } = body as Record<string, string>;
+          posts.push({ content: content!, parent_id: parent_id ?? null });
+          const user = msg(new_id!, parent_id ?? null, "user", content!, posts.length * 2);
+          const id = `r${posts.length}`;
+          saved.push(user, msg(id, user.id, "assistant", "ok", posts.length * 2 + 1));
+          return sse([
+            ["user_message", user],
+            ["message_start", { message_id: id, parent_id: user.id, model: "m1" }],
+            ["done", { finish_reason: "stop" }],
+          ]);
+        },
+      });
+      await state().open("c1");
+      const one = state().send("one", sel, files);
+      await vi.waitFor(() => expect(upload).toBeDefined());
+      await state().open("b");
+      await state().open("c1");
+      await state().send("two", sel);
+      expect(state()).toMatchObject({ held: true, streaming: false, messages: {} });
+      expect(state().takeUnsent()).toEqual({ text: "two", files: [] });
+      expect(posts).toEqual([]);
+      upload();
+      await one;
+      if (how === "fails") {
+        expect(state().takeUnsent()).toEqual({ text: "one", files });
+      } else {
+        await vi.waitFor(() => expect(state().leafId).toBe("r1"));
+      }
+      expect(state().held).toBe(false);
+      await state().send("two", sel);
+      await settled();
+      expect(posts.at(-1)).toEqual({ content: "two", parent_id: how === "fails" ? null : "r1" });
+      expect(posts).toHaveLength(how === "fails" ? 1 : 2);
+    });
+
+    it("shows the chat that was opened last, whichever is there first", async () => {
+      let late!: () => void;
+      mockFetch({
+        "GET /api/chats/a": () =>
+          new Promise<Response>((r) => (late = () => r(Response.json(meta({ id: "a" }))))),
+        "GET /api/chats/b": () => Response.json(meta({ id: "b" })),
+        "GET /api/chats": () => Response.json([]),
+      });
+      const first = state().open("a");
+      await state().open("b");
+      late();
+      await first;
+      expect(state().chat!.id).toBe("b");
+    });
+  });
+
+  it.each(["another chat", "a newer reply"])("a late failure to stop spares %s", async (next) => {
+    let fail!: () => void;
+    const open: { signal: AbortSignal; end: () => void }[] = [];
+    mockFetch({
+      "GET /api/chats/c1": () => Response.json(meta()),
+      "GET /api/chats/b": () => Response.json(meta({ id: "b" })),
+      "GET /api/chats": () => Response.json([]),
+      "POST /api/chats/c1/stop": () =>
+        new Promise<Response>((r) => (fail = () => r(Response.json({}, { status: 500 })))),
+    });
+    const plain = globalThis.fetch;
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      if (!url.endsWith("/messages")) return plain(url, init);
+      const id = `r${open.length}`;
+      const body = new ReadableStream({
+        start(c) {
+          const say = (event: string, data: object) =>
+            c.enqueue(
+              new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
+            );
+          say("message_start", { message_id: id, parent_id: "u", model: "m1" });
+          open.push({
+            signal: init!.signal!,
+            end: () => {
+              say("done", { finish_reason: "cancelled" });
+              c.close();
+            },
+          });
+        },
+      });
+      return Promise.resolve(new Response(body));
+    });
+    await state().open("c1");
+    void state().send("a", sel);
+    await vi.waitFor(() => expect(state().messages["r0"]).toBeDefined());
+    state().stop();
+    if (next === "another chat") await state().open("b");
+    else {
+      open[0]!.end();
+      await settled();
+    }
+    void state().send("b", sel);
+    await vi.waitFor(() => expect(state().messages["r1"]).toBeDefined());
+    fail();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(open[1]!.signal.aborted).toBe(false);
+    expect(state().streaming).toBe(true);
+  });
+
+  /** Chat c1, whose replies r0, r1… end when told to. `stop` answers requests to stop. */
+  function followed(stop: (body: unknown) => Response | Promise<Response>, first = true) {
+    const replies: { say: (event: string, data: object) => void; end: () => void }[] = [];
+    const calls = mockFetch({
+      "GET /api/chats/c1": () => Response.json(meta()),
+      "GET /api/chats": () => Response.json([]),
+      "POST /api/chats/c1/stop": stop,
+      "POST /api/chats/c1/messages": () => {
+        const id = `r${replies.length}`;
+        return new Response(
+          new ReadableStream({
+            start(c) {
+              const say = (event: string, data: object) =>
+                c.enqueue(
+                  new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
+                );
+              if (first) say("message_start", { message_id: id, parent_id: "u", model: "m1" });
+              replies.push({ say, end: () => c.close() });
+            },
+          }),
+        );
+      },
+    });
+    const stops = () => calls.filter((c) => c.url.endsWith("/stop")).map((c) => c.body);
+    return { replies, stops };
+  }
+
+  it("goes on following a reply that it couldn't stop", async () => {
+    let answers = 0;
+    const { replies, stops } = followed(() => Response.json({}, { status: answers++ ? 200 : 503 }));
+    await state().open("c1");
+    void state().send("a", sel);
+    await vi.waitFor(() => expect(state().messages["r0"]).toBeDefined());
+    state().stop();
+    await vi.waitFor(() => expect(state().stopFailed).toBe(true));
+    expect(state()).toMatchObject({ streaming: true, stopping: false });
+    replies[0]!.say("content_delta", { text: "still here" });
+    await vi.waitFor(() => expect(state().messages["r0"]!.content).toBe("still here"));
+    expect(state().messages["r0"]!.status).toBe("streaming");
+    state().stop(); // again
+    expect(state()).toMatchObject({ stopping: true, stopFailed: false });
+    await vi.waitFor(() => expect(stops()).toEqual([{ message_id: "r0" }, { message_id: "r0" }]));
+    replies[0]!.say("done", { finish_reason: "cancelled" });
+    replies[0]!.end();
+    await settled();
+    expect(state().messages["r0"]!.status).toBe("stopped");
+  });
+
+  it("believes the stream if only the answer to stop() was lost", async () => {
+    const { replies } = followed(() => {
+      replies[0]!.say("stopping", {});
+      return Promise.reject(new TypeError("Failed to fetch"));
+    });
+    await state().open("c1");
+    void state().send("a", sel);
+    await vi.waitFor(() => expect(state().messages["r0"]).toBeDefined());
+    state().stop();
+    await vi.waitFor(() => expect(replies).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 20));
+    replies[0]!.say("done", { finish_reason: "cancelled" });
+    replies[0]!.end();
+    await settled();
+    expect(state()).toMatchObject({ stopping: false, stopFailed: false });
+    expect(state().messages["r0"]!.status).toBe("stopped");
+  });
+
+  it("stops a reply before anything is heard of it", async () => {
+    const { replies, stops } = followed(
+      () => Response.json({ stopped: false, stopping: true }),
+      false,
+    );
+    await state().open("c1");
+    void state().send("a", sel);
+    await vi.waitFor(() => expect(replies).toHaveLength(1));
+    const id = path()[0]!.id.slice(4).replaceAll("-", "");
+    state().stop();
+    expect(state().stopping).toBe(true);
+    await vi.waitFor(() => expect(stops()).toEqual([{ message_id: id }]));
+    replies[0]!.say("message_start", { message_id: "r0", parent_id: "u", model: "m1" });
+    await vi.waitFor(() => expect(state().messages["r0"]).toBeDefined());
+    expect(state().stopping).toBe(true);
+    replies[0]!.say("done", { finish_reason: "cancelled" });
+    replies[0]!.end();
+    await settled();
+    expect(stops()).toHaveLength(1); // once is enough
+    expect(state().messages["r0"]!.status).toBe("stopped");
+  });
+
+  it.each(["refused", "stopped", "stopping"] as const)(
+    "ends a stop whose request or stream is held up (%s)",
+    async (how) => {
+      const saved: ServerMessage[] = [];
+      let refuse!: () => void;
+      let asked = 0;
+      const calls = mockFetch({
+        "GET /api/chats/c1": () =>
+          Response.json(meta({ messages: saved, active_leaf_id: saved.at(-1)?.id ?? null })),
+        "GET /api/chats": () => Response.json([]),
+        "POST /api/chats/c1/withdraw": () =>
+          Response.json({ state: how === "refused" ? "withdrawn" : "here" }),
+        "POST /api/chats/c1/stop": () => {
+          asked += 1;
+          const stopping = how === "stopping" && asked === 1;
+          return Response.json({ stopped: how !== "refused" && !stopping, stopping });
+        },
+      });
+      const plain = globalThis.fetch;
+      vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+        if (!url.endsWith("/messages")) return plain(url, init);
+        const { new_id } = JSON.parse(init!.body as string) as { new_id: string };
+        if (how !== "refused") {
+          saved.push(msg(new_id, null, "user", "a", 1));
+          saved.push(msg("r0", new_id, "assistant", "par", 2, "stopped"));
+        }
+        return new Promise<Response>((yes, no) => {
+          refuse = () => yes(Response.json({ detail: "Stopped" }, { status: 409 }));
+          init!.signal!.addEventListener("abort", () => no(new DOMException("", "AbortError")));
+        });
+      });
+      await state().open("c1");
+      void state().send("a", sel);
+      await vi.waitFor(() => expect(refuse).toBeDefined());
+      state().stop();
+      await vi.waitFor(() => expect(calls.some((c) => c.url.endsWith("/stop"))).toBe(true));
+      if (how === "refused") {
+        await new Promise((r) => setTimeout(r, 20));
+        expect(state()).toMatchObject({ streaming: true, stopping: true });
+        refuse();
+        await vi.waitFor(() => expect(state().takeUnsent()?.text).toBe("a"));
+        expect(state().messages).toEqual({});
+      } else {
+        await vi.waitFor(() => expect(state().streaming).toBe(false), 10_000);
+        expect(state().messages["r0"]).toMatchObject({ status: "stopped", content: "par" });
+        expect(asked).toBe(how === "stopping" ? 2 : 1);
+      }
+      expect(state().stopping).toBe(false);
+    },
+    12_000,
+  );
+
+  it.each(["never answers", "then fails"])(
+    "says so if a stop can't be confirmed, and can try again (%s)",
+    async (how) => {
+      let asked = 0;
+      let works = false;
+      const { replies, stops } = followed(() => {
+        asked += 1;
+        if (works) return Response.json({ stopped: true, stopping: false });
+        if (how === "never answers") return new Promise<Response>(() => {});
+        if (asked > 1) throw new TypeError("Failed to fetch");
+        return Response.json({ stopped: false, stopping: true });
+      });
+      await state().open("c1");
+      void state().send("a", sel);
+      await vi.waitFor(() => expect(state().messages["r0"]).toBeDefined());
+      vi.useFakeTimers();
+      try {
+        state().stop();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(state()).toMatchObject({ stopping: true, stopFailed: false });
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(state()).toMatchObject({ streaming: true, stopping: false, stopFailed: true });
+        const n = asked;
+        expect(n).toBe(how === "never answers" ? 1 : 4);
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(asked).toBe(n);
+        works = true;
+        state().stop();
+        await vi.advanceTimersByTimeAsync(100);
+        expect(state()).toMatchObject({ stopping: true, stopFailed: false });
+        expect(stops().at(-1)).toEqual({ message_id: "r0" });
+      } finally {
+        vi.useRealTimers();
+      }
+      // It was followed all along.
+      replies[0]!.say("done", { finish_reason: "cancelled" });
+      replies[0]!.end();
+      await settled();
+      expect(state().messages["r0"]!.status).toBe("stopped");
+    },
+  );
+
+  it("keeps waiting while the backend says that it is still stopping", async () => {
+    const { replies, stops } = followed(() => Response.json({ stopped: false, stopping: true }));
+    await state().open("c1");
+    void state().send("a", sel);
+    await vi.waitFor(() => expect(state().messages["r0"]).toBeDefined());
+    vi.useFakeTimers();
+    try {
+      state().stop();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(state()).toMatchObject({ streaming: true, stopping: true, stopFailed: false });
+      expect(stops().length).toBeGreaterThan(5);
+    } finally {
+      vi.useRealTimers();
+    }
+    replies[0]!.say("done", { finish_reason: "cancelled" });
+    replies[0]!.end();
+    await settled();
+  });
+
+  it.each([true, false])(
+    "gives the draft back if a held-up message was stopped (withdrawn: %s)",
+    async (withdrawn) => {
+      const file = { key: "k", name: "a.txt", mime: "text/plain", size: 1, data: "eA==" };
+      const files = [file] as Parameters<ReturnType<typeof state>["send"]>[2];
+      let saved: ServerMessage[] = [];
+      mockFetch({
+        "GET /api/chats/c1": () =>
+          Response.json(meta({ messages: saved, active_leaf_id: saved.at(-1)?.id ?? null })),
+        "GET /api/chats": () => Response.json([]),
+        "POST /api/chats/c1/attachments": () =>
+          Response.json({ type: "attachment", id: "f1", name: "a.txt" }),
+        "POST /api/chats/c1/withdraw": () =>
+          Response.json({ state: withdrawn ? "withdrawn" : "here" }),
+        "POST /api/chats/c1/stop": () => Response.json({ stopped: false, stopping: false }),
+      });
+      const plain = globalThis.fetch;
+      let posted = false;
+      vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+        if (!url.endsWith("/messages")) return plain(url, init);
+        posted = true;
+        const { new_id } = JSON.parse(init!.body as string) as { new_id: string };
+        if (!withdrawn) {
+          saved = [
+            msg(new_id, null, "user", "a", 1),
+            msg("r0", new_id, "assistant", "", 2, "stopped"),
+          ];
+        }
+        return new Promise<Response>((_, no) =>
+          init!.signal!.addEventListener("abort", () => no(new DOMException("", "AbortError"))),
+        );
+      });
+      await state().open("c1");
+      void state().send("a", sel, files);
+      await vi.waitFor(() => expect(posted).toBe(true));
+      state().stop();
+      await vi.waitFor(() => expect(state().streaming).toBe(false), 6000);
+      expect(state().stopping).toBe(false);
+      if (withdrawn) {
+        expect(state().takeUnsent()).toEqual({ text: "a", files });
+        expect(state().takeUnsent()).toBeNull();
+        expect(state()).toMatchObject({ messages: {}, leafId: null });
+      } else {
+        expect(state().unsent).toBeNull();
+        expect(path().map((m) => m.status)).toEqual(["done", "stopped"]);
+      }
+    },
+    8000,
+  );
+
+  it.each([true, false])(
+    "gives a stopped draft back once it is known (withdrawn: %s)",
+    async (withdrawn) => {
+      const file = { key: "k", name: "a.txt", mime: "text/plain", size: 1, data: "eA==" };
+      const files = [file] as Parameters<ReturnType<typeof state>["send"]>[2];
+      let saved: ServerMessage[] = [];
+      let down = true;
+      mockFetch({
+        "GET /api/chats/c1": () =>
+          Response.json(meta({ messages: saved, active_leaf_id: saved.at(-1)?.id ?? null })),
+        "GET /api/chats": () => Response.json([]),
+        "POST /api/chats/c1/attachments": () =>
+          Response.json({ type: "attachment", id: "f1", name: "a.txt" }),
+        "POST /api/chats/c1/withdraw": () => {
+          if (down) throw new TypeError("Failed to fetch");
+          return Response.json({ state: withdrawn ? "withdrawn" : "here" });
+        },
+        "POST /api/chats/c1/stop": () => Response.json({ stopped: false, stopping: false }),
+      });
+      const plain = globalThis.fetch;
+      let posted = false;
+      vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+        if (!url.endsWith("/messages")) return plain(url, init);
+        posted = true;
+        const { new_id } = JSON.parse(init!.body as string) as { new_id: string };
+        if (!withdrawn) {
+          saved = [
+            msg(new_id, null, "user", "a", 1),
+            msg("r0", new_id, "assistant", "", 2, "stopped"),
+          ];
+        }
+        return new Promise<Response>((_, no) =>
+          init!.signal!.addEventListener("abort", () => no(new DOMException("", "AbortError"))),
+        );
+      });
+      await state().open("c1");
+      void state().send("a", sel, files);
+      await vi.waitFor(() => expect(posted).toBe(true));
+      state().stop();
+      await vi.waitFor(() => expect(state().streaming).toBe(false), 7000);
+      expect(path().at(-1)).toMatchObject({ status: "error", unsure: true });
+      expect(state().unsent).toBeNull();
+      down = false;
+      // What is written before that is known comes after it.
+      if (withdrawn) void state().send("b", sel);
+      else state().reconnect();
+      await vi.waitFor(() => expect(state().streaming).toBe(false));
+      if (withdrawn) {
+        expect(state().takeUnsent()).toEqual({ text: "a\n\nb", files });
+        expect(state().takeUnsent()).toBeNull();
+        expect(state()).toMatchObject({ messages: {}, leafId: null, stopping: false });
+      } else {
+        expect(state().unsent).toBeNull();
+        expect(path().map((m) => m.status)).toEqual(["done", "stopped"]);
+      }
+    },
+    10_000,
+  );
+
+  /** Chats a and b, whose settings are saved in `saved`, with changes that wait for an answer. */
+  const settingsOf = (allow: string[]) => {
+    const saved: Record<string, string[]> = { a: [...allow], b: [...allow] };
+    const asking: { id: string; always_id: string }[] = [];
+    let moments = 0;
+    const held: { take: () => void; end: (how?: "lost" | "refused") => void }[] = [];
+    const chat = (id: string) => {
+      const as_of = { run: "r", n: ++moments };
+      return meta({ id, allow_tools: [...saved[id]!], as_of, asking: [...asking] });
+    };
+    const patch = (id: string) => (body: unknown) => {
+      const { ask_tools = [] } = body as { ask_tools?: string[] };
+      let answer: ChatFull;
+      return new Promise<Response>((yes, no) => {
+        const take = () => {
+          saved[id] = saved[id]!.filter((t) => !ask_tools.includes(t));
+          answer = chat(id);
+        };
+        const end = (how?: string) => {
+          if (how === "lost") return no(new TypeError("Failed to fetch"));
+          yes(how ? Response.json({ detail: "No" }, { status: 500 }) : Response.json(answer));
+        };
+        held.push({ take, end });
+      });
+    };
+    let down = false;
+    const get = (id: string) => () => {
+      if (down) throw new TypeError("Failed to fetch");
+      return Response.json(chat(id));
+    };
+    const calls = mockFetch({
+      "GET /api/chats/a": get("a"),
+      "GET /api/chats/b": get("b"),
+      "GET /api/chats": () => Response.json([]),
+      "PATCH /api/chats/a": patch("a"),
+      "PATCH /api/chats/b": patch("b"),
+      "POST /api/chats/b/messages": () => sse([]),
+      "POST /api/chats/b/withdraw": () => Response.json({ state: "here" }),
+      "POST /api/chats/b/tool-approval": () => {
+        saved.b!.push("y");
+        return Response.json({ ok: true, tool: "y", chat: chat("b") });
+      },
+    });
+    return { saved, asking, held, calls, setDown: (v: boolean) => (down = v) };
+  };
+  const shown = () => state().chat!.allow_tools;
+  /** The open chat has a call of tool y that asks. */
+  const asks = () => {
+    const call = { id: "t1", name: "y", arguments: {}, status: "needs_approval" as const };
+    const m = { id: "a1", parentId: null, role: "assistant" as const, content: "", reasoning: "" };
+    const round = { content: "", reasoning: "", calls: [{ ...call, approvalId: "q1" }] };
+    const more = { model: "m1", status: "done" as const, createdAt: "", attachments: [] };
+    useChat.setState({ messages: { a1: { ...m, ...more, rounds: [round] } }, leafId: "a1" });
+  };
+  const quietly = (p: Promise<void>) => p.catch(() => {});
+
+  it("a late answer doesn't show a permission that was taken back", async () => {
+    const { held, calls } = settingsOf(["x", "y", "z"]);
+    await state().open("a");
+    const both = [state().update({ ask_tools: ["x"] }), state().update({ ask_tools: ["y"] })];
+    held[0]!.take();
+    held[1]!.take();
+    held[1]!.end();
+    await both[1];
+    expect(shown()).toEqual(["z"]);
+    held[0]!.end();
+    await both[0];
+    expect(shown()).toEqual(["z"]);
+    await new Promise((r) => setTimeout(r, 10)); // looked up
+    expect(shown()).toEqual(["z"]);
+    const sent = calls.filter((c) => c.method === "PATCH").map((c) => c.body);
+    expect(sent).toEqual([{ ask_tools: ["x"] }, { ask_tools: ["y"] }]);
+  });
+
+  it.each([
+    ["refused", "first", false],
+    ["refused", "last", false],
+    ["refused", "last", true],
+    ["lost", "first", false],
+    ["lost", "last", false],
+    ["lost", "last", true],
+  ] as const)(
+    "shows a permission that couldn't be taken back (%s, answered %s, then offline: %s)",
+    async (how, when, offline) => {
+      const { saved, held, setDown } = settingsOf(["x", "y"]);
+      await state().open("a");
+      const both = [
+        quietly(state().update({ ask_tools: ["x"] })),
+        quietly(state().update({ ask_tools: ["y"] })),
+      ];
+      if (how === "lost") held[0]!.take(); // it was saved, but nobody hears of it
+      const fail = async () => {
+        held[0]!.end(how);
+        await both[0];
+      };
+      if (offline) setDown(true);
+      if (when === "first") await fail();
+      held[1]!.take();
+      held[1]!.end();
+      await both[1];
+      if (when === "last") {
+        expect(shown()).toEqual(saved.a);
+        await fail();
+      }
+      await new Promise((r) => setTimeout(r, 10));
+      expect(shown()).toEqual(saved.a);
+      expect(shown()).toEqual(how === "lost" ? [] : ["x"]);
+    },
+  );
+
+  it("taking a permission back in one chat leaves the other's alone", async () => {
+    const { held } = settingsOf(["x"]);
+    await state().open("a");
+    const inA = state().update({ ask_tools: ["x"] });
+    await state().open("b");
+    const inB = state().update({ system_prompt: "p" });
+    held[1]!.take();
+    held[1]!.end();
+    await inB;
+    expect(shown()).toEqual(["x"]);
+    asks();
+    await state().answerTool("t1", true, true);
+    expect(shown()).toEqual(["x", "y"]);
+    held[0]!.take();
+    held[0]!.end();
+    await inA;
+    expect(shown()).toEqual(["x", "y"]);
+    await state().open("a");
+    expect(shown()).toEqual([]);
+  });
+
+  /** Loads of chat b wait: `reads` answers each with what was saved when it was asked for. */
+  const holdReads = () => {
+    const reads: (() => void)[] = [];
+    const plain = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const answer = await plain(url, init);
+      if (url === "/api/chats/b" && !(init?.method && init.method !== "GET")) {
+        await new Promise<void>((r) => reads.push(r));
+      }
+      return answer;
+    });
+    return reads;
+  };
+  const later = () => new Promise((r) => setTimeout(r, 10));
+
+  it.each(["before", "after"])("an old look (%s) doesn't hide what always runs", async (when) => {
+    const { held } = settingsOf(["x"]);
+    await state().open("b");
+    const reads = holdReads();
+    const revoke = quietly(state().update({ ask_tools: ["x"] }));
+    held[0]!.end("refused");
+    await revoke;
+    await vi.waitFor(() => expect(reads).toHaveLength(1));
+    asks();
+    if (when === "before") reads[0]!();
+    await state().answerTool("t1", true, true);
+    expect(shown()).toEqual(["x", "y"]);
+    reads[0]!();
+    await later();
+    expect(shown()).toEqual(["x", "y"]);
+    // It can still be taken back.
+    const again = state().update({ ask_tools: ["y"] });
+    held[1]!.take();
+    held[1]!.end();
+    await again;
+    expect(shown()).toEqual(["x"]);
+  });
+
+  it.each([
+    ["is saved after all", "runs"],
+    ["is saved after all", "ends"],
+    ["isn't saved", "runs"],
+  ])("a lost answer to Always leaves it open until the call is over (%s, %s)", async (how, end) => {
+    const { saved, asking } = settingsOf([]);
+    asking.push({ id: "q1", always_id: "q1" });
+    const plain = globalThis.fetch;
+    let follow!: ReadableStreamDefaultController;
+    const say = (e: string, d: object) =>
+      follow.enqueue(new TextEncoder().encode(`event: ${e}\ndata: ${JSON.stringify(d)}\n\n`));
+    let reads = 0;
+    let down = false;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/messages")) {
+        return new Response(new ReadableStream({ start: (c) => void (follow = c) }));
+      }
+      if (url.endsWith("/tool-approval") || (down && url === "/api/chats/b")) {
+        throw new TypeError("Failed to fetch");
+      }
+      if (url === "/api/chats/b") reads += 1;
+      return plain(url, init);
+    });
+    await state().open("b");
+    void state().send("go", sel);
+    await vi.waitFor(() => expect(follow).toBeDefined());
+    say("message_start", { message_id: "a1", parent_id: "u1", model: "m1" });
+    say("tool_call", { round: 0, call_id: "t1", name: "y", arguments: {} });
+    say("tool_status", { call_id: "t1", status: "needs_approval", approval_id: "q1" });
+    const call = () => state().messages["a1"]?.rounds[0]?.calls[0];
+    await vi.waitFor(() => expect(call()?.status).toBe("needs_approval"));
+    const before = reads;
+    await state().answerTool("t1", true, true);
+    await vi.waitFor(() => expect(reads).toBe(before + 1)); // too early
+    await later();
+    expect(state().maybeAllowed).toEqual(["y"]);
+    expect(shown()).toEqual([]);
+    vi.useFakeTimers();
+    try {
+      if (how === "is saved after all") saved.b!.push("y");
+      asking.length = 0;
+      down = true;
+      if (end === "runs") say("tool_status", { call_id: "t1", status: "running" });
+      else say("done", { finish_reason: "cancelled" });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(state().maybeAllowed).toEqual(["y"]); // it couldn't be looked up
+      down = false;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(state().maybeAllowed).toEqual([]);
+      expect(shown()).toEqual(saved.b);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["is saved after all", "gone", "running"],
+    ["is saved after all", "back", "running"],
+    ["never gets there", "gone", "running"],
+    ["is saved after all", "gone", "over"],
+    ["is saved after all", "back", "over"],
+    ["is taken back", "back", "running"],
+  ])(
+    "an Always that fails after its chat was left (%s; %s then; reply %s)",
+    async (how, where, at) => {
+      const { saved, asking, held, calls } = settingsOf([]);
+      asking.push({ id: "q1", always_id: "q1" });
+      const plain = globalThis.fetch;
+      const streams: ReadableStreamDefaultController[] = [];
+      const say = (e: string, d: object) =>
+        streams
+          .at(-1)!
+          .enqueue(new TextEncoder().encode(`event: ${e}\ndata: ${JSON.stringify(d)}\n\n`));
+      let fail!: () => void;
+      let generating = true;
+      const reply = (status: "needs_approval" | "done"): ServerMessage => ({
+        ...msg("a1", "u1", "assistant", "", 2, generating ? "streaming" : "done"),
+        tool_calls: [
+          { content: "", calls: [{ id: "t1", name: "y", arguments: {}, status }] },
+        ] as unknown as ServerMessage["tool_calls"],
+      });
+      const messages = () => [
+        msg("u1", null, "user", "go", 1),
+        reply(generating ? "needs_approval" : "done"),
+      ];
+      vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+        if (url.includes("/stream")) {
+          return new Response(new ReadableStream({ start: (c) => void streams.push(c) }));
+        }
+        if (url.endsWith("/tool-approval")) {
+          return new Promise<Response>(
+            (_, no) => (fail = () => no(new TypeError("Failed to fetch"))),
+          );
+        }
+        const answer = await plain(url, init);
+        if (url !== "/api/chats/b" || (init?.method ?? "GET") !== "GET") return answer;
+        const full = (await answer.json()) as ChatFull;
+        const now = { messages: messages(), active_leaf_id: "a1", generating, generating_id: "a1" };
+        return Response.json({ ...full, ...now });
+      });
+      const begin = async (n: number) => {
+        await vi.waitFor(() => expect(streams).toHaveLength(n));
+        say("message_start", { message_id: "a1", parent_id: "u1", model: "m1" });
+        say("tool_call", { round: 0, call_id: "t1", name: "y", arguments: {} });
+        say("tool_status", { call_id: "t1", status: "needs_approval", approval_id: "q1" });
+        await vi.waitFor(() =>
+          expect(state().messages["a1"]?.rounds[0]?.calls[0]?.approvalId).toBe("q1"),
+        );
+      };
+      await state().open("b");
+      await begin(1);
+      const answered = state().answerTool("t1", true, true);
+      await vi.waitFor(() => expect(fail).toBeDefined());
+      await state().open("a");
+      const finish = () => {
+        if (how === "is saved after all") saved.b!.push("y");
+        asking.length = 0;
+        if (at === "over") generating = false;
+      };
+      const comeBack = async () => {
+        await state().open("b");
+        if (generating) await begin(2);
+      };
+      if (where === "back") {
+        if (at === "over") finish();
+        await comeBack();
+      }
+      fail();
+      await answered;
+      await later();
+      if (where === "gone") {
+        expect(state().maybeAllowed).toEqual([]); // of the chat that is open
+        if (at === "over") finish();
+        await comeBack();
+        await later();
+      }
+      if (at === "running") {
+        expect(state().maybeAllowed).toEqual(["y"]);
+        expect(shown()).toEqual([]);
+        if (how === "is taken back") {
+          const back = state().update({ ask_tools: ["y"] });
+          asking[0]!.always_id = "w2";
+          held[0]!.take();
+          held[0]!.end();
+          await back;
+          await later();
+          expect(state().maybeAllowed).toEqual([]);
+          // What it says now is what the next "Always allow" answers.
+          const status = { call_id: "t1", status: "needs_approval", approval_id: "q1" };
+          say("tool_status", { ...status, always_id: "w2" });
+          await vi.waitFor(() =>
+            expect(state().messages["a1"]?.rounds[0]?.calls[0]?.alwaysId).toBe("w2"),
+          );
+          vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => plain(url, init));
+          await state().answerTool("t1", true, true);
+          const { body } = calls.find((c) => c.url.endsWith("/tool-approval"))!;
+          expect(body).toMatchObject({ approval_id: "q1", always_id: "w2", always: true });
+          return;
+        }
+        finish();
+        say("tool_status", { call_id: "t1", status: "running" });
+      }
+      await vi.waitFor(() => expect(state().maybeAllowed).toEqual([]));
+      await later();
+      expect(shown()).toEqual(saved.b);
+    },
+  );
+
+  it("a chat loaded with old settings doesn't hide what always runs", async () => {
+    const { saved } = settingsOf(["x"]);
+    const reads = holdReads();
+    void state().open("b");
+    await vi.waitFor(() => expect(reads).toHaveLength(1));
+    reads[0]!();
+    await vi.waitFor(() => expect(state().chat?.id).toBe("b"));
+    // Its connection breaks: it is loaded again, and a tool is allowed meanwhile.
+    void state().send("one", sel);
+    await vi.waitFor(() => expect(reads).toHaveLength(2), 5000);
+    asks();
+    await state().answerTool("t1", true, true);
+    expect(saved.b).toEqual(["x", "y"]);
+    reads[1]!();
+    await later();
+    expect(shown()).toEqual(["x", "y"]);
+  });
+
+  it("an answer from before it doesn't hide what always runs", async () => {
+    const { held } = settingsOf(["x"]);
+    await state().open("b");
+    const prompt = state().update({ system_prompt: "p" });
+    held[0]!.take();
+    asks();
+    await state().answerTool("t1", true, true);
+    held[0]!.end();
+    await prompt;
+    expect(shown()).toEqual(["x", "y"]);
+  });
+
+  it.each([
+    ["stopped", "withdrawn"],
+    ["stopped", "here"],
+    ["not stopped", "withdrawn"],
+  ])("finds out about an unsure message after leaving its chat (%s, %s)", async (how, fate) => {
+    const file = { key: "k", name: "a.txt", mime: "text/plain", size: 1, data: "eA==" };
+    const files = [file] as Parameters<ReturnType<typeof state>["send"]>[2];
+    let saved: ServerMessage[] = [];
+    let down = true;
+    let checks = 0;
+    mockFetch({
+      "GET /api/chats/c1": () =>
+        Response.json(meta({ messages: saved, active_leaf_id: saved.at(-1)?.id ?? null })),
+      "GET /api/chats/c2": () => Response.json(meta({ id: "c2" })),
+      "GET /api/chats": () => Response.json([]),
+      "POST /api/chats/c1/attachments": () =>
+        Response.json({ type: "attachment", id: "f1", name: "a.txt" }),
+      "POST /api/chats/c1/withdraw": () => {
+        checks += 1;
+        if (down) throw new TypeError("Failed to fetch");
+        return Response.json({ state: fate });
+      },
+      "POST /api/chats/c1/stop": () => Response.json({ stopped: false, stopping: false }),
+    });
+    const plain = globalThis.fetch;
+    let id = "";
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      if (!url.endsWith("/messages")) return plain(url, init);
+      id = (JSON.parse(init!.body as string) as { new_id: string }).new_id;
+      if (how !== "stopped") return Promise.reject(new TypeError("Failed to fetch"));
+      return new Promise<Response>((_, no) =>
+        init!.signal!.addEventListener("abort", () => no(new DOMException("", "AbortError"))),
+      );
+    });
+    vi.useFakeTimers();
+    try {
+      await state().open("c1");
+      void state().send("a", sel, files);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(id).not.toBe("");
+      if (how === "stopped") state().stop();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(path().at(-1)).toMatchObject({ status: "error", unsure: true });
+      expect(checks).toBe(3);
+      await state().open("c2");
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(state().unsent).toBeNull();
+      if (fate === "here") {
+        saved = [msg(id, null, "user", "a", 1), msg("r0", id, "assistant", "", 2, "stopped")];
+      }
+      await state().open("c1"); // still nobody knows
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(state().unsent).toBeNull();
+      down = false;
+      await vi.advanceTimersByTimeAsync(20_000);
+      const back = fate === "withdrawn" ? { text: "a", files } : null;
+      expect(state().takeUnsent()).toEqual(back);
+      expect(path().map((m) => m.status)).toEqual(back ? [] : ["done", "stopped"]);
+      for (let n = 0; n < 2; n++) {
+        await state().open("c2");
+        await state().open("c1");
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(state().unsent).toBeNull();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["the same reply", "a regeneration"])(
+    "a stop before the reply had a name is for that reply only (now writes %s)",
+    async (now) => {
+      const same = now === "the same reply";
+      let id = "";
+      let close!: () => void;
+      let end!: (r: Response) => void;
+      const following = () => new Promise<Response>((r) => (end = r));
+      const calls = mockFetch({
+        "GET /api/chats/c1": () => {
+          if (!id) return Response.json(meta());
+          const first = msg("a1", id, "assistant", "par", 2, same ? "streaming" : "stopped");
+          const second = msg("b1", id, "assistant", "", 3, "streaming");
+          const leaf = same ? "a1" : "b1";
+          return Response.json(
+            meta({
+              messages: [msg(id, null, "user", "a", 1), first, ...(same ? [] : [second])],
+              active_leaf_id: leaf,
+              generating: true,
+              generating_id: leaf,
+              generating_for: same ? id : "b1",
+            }),
+          );
+        },
+        "GET /api/chats": () => Response.json([]),
+        "GET /api/chats/c1/stream?message_id=a1": following,
+        "GET /api/chats/c1/stream?message_id=b1": following,
+        "POST /api/chats/c1/withdraw": () => Response.json({ state: "here" }),
+        "POST /api/chats/c1/stop": () => Response.json({ stopped: true, stopping: false }),
+        "POST /api/chats/c1/messages": (body) => {
+          id = (body as { new_id: string }).new_id;
+          return new Response(new ReadableStream({ start: (c) => void (close = () => c.close()) }));
+        },
+      });
+      const stops = () =>
+        calls
+          .filter((c) => c.url.endsWith("/stop"))
+          .map((c) => (c.body as { message_id: string }).message_id);
+      await state().open("c1");
+      void state().send("a", sel);
+      await vi.waitFor(() => expect(close).toBeDefined());
+      state().stop();
+      await vi.waitFor(() => expect(stops()).toEqual([id]));
+      close();
+      await vi.waitFor(() => expect(end).toBeDefined());
+      await new Promise((r) => setTimeout(r, 50));
+      expect(stops()).toEqual(same ? [id, "a1"] : [id]);
+      expect(state()).toMatchObject({ streaming: true, stopping: same, stopFailed: false });
+      const start = { message_id: same ? "a1" : "b1", parent_id: id, model: "m1" };
+      const done = { finish_reason: same ? "cancelled" : "stop" };
+      end(
+        sse([
+          ["message_start", start],
+          ["content_delta", { text: "partial" }],
+          ["done", done],
+        ]),
+      );
+      await settled();
+      expect(path().at(-1)).toMatchObject(
+        same ? { id: "a1", status: "stopped" } : { id: "b1", status: "done" },
+      );
+    },
+  );
+
+  it("Stop gives a message back while its chat is being made", async () => {
+    const calls = mockFetch({
+      "POST /api/chats": () => new Promise<Response>(() => {}),
+      "GET /api/chats": () => Response.json([]),
+    });
+    const sending = state().send("a", sel);
+    await vi.waitFor(() => expect(calls.some((c) => c.method === "POST")).toBe(true));
+    state().stop();
+    await sending;
+    expect(state()).toMatchObject({ streaming: false, stopping: false, messages: {} });
+    expect(state().takeUnsent()).toEqual({ text: "a", files: [] });
+  });
+
+  it("gives back what wasn't sent when the user leaves the chat and returns", async () => {
+    let refuse = true;
+    mockFetch({
+      "GET /api/chats/c1": () => Response.json(meta()),
+      "GET /api/chats/c2": () => Response.json(meta({ id: "c2" })),
+      "GET /api/chats": () => Response.json([]),
+      "POST /api/chats/c1/messages": () =>
+        refuse ? Response.json({ detail: "Too long" }, { status: 422 }) : sse([]),
+    });
+    await state().open("c1");
+    await state().send("a", sel);
+    const [user, reply] = path();
+    expect([user!.content, reply!.error]).toEqual(["a", "Too long"]);
+    // What it is changed to counts instead of it.
+    await state().edit(user!.id, "b", sel);
+    await state().open("c2");
+    expect(state().unsent).toBeNull();
+    refuse = false;
+    await state().open("c1");
+    expect(state().takeUnsent()).toEqual({ text: "b", files: [] });
+  });
+
+  it("holds a message back when what came during the load isn't shown yet", async () => {
+    const answers: ((messages: ServerMessage[]) => void)[] = [];
+    let lose!: () => void;
+    const calls = mockFetch({
+      "GET /api/chats/c1": () =>
+        new Promise<Response>((r) =>
+          answers.push((messages) => r(Response.json({ ...meta(), messages }))),
+        ),
+      "GET /api/chats": () => Response.json([]),
+      "POST /api/chats/c1/messages": () =>
+        new Promise<Response>((_, no) => (lose = () => no(new TypeError("Failed to fetch")))),
+      "POST /api/chats/c1/attachments": () => Response.json({ type: "attachment", id: "f" }),
+      "POST /api/chats/c1/withdraw": () => Response.json({ state: "here" }),
+    });
+    useChat.setState({ chat: meta() });
+    const file = { key: "k", name: "a.txt", mime: "text/plain", size: 1, data: "eA==" };
+    const sent = state().send("one", sel, [file] as never);
+    state().newChat(); // while the file is uploaded
+    await vi.waitFor(() => expect(lose).toBeDefined());
+    const opening = state().open("c1");
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    lose();
+    await sent; // it is there, and came after what the load will say
+    answers[0]!([]);
+    await opening;
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    await state().send("two", sel);
+    expect(calls.filter((c) => c.url.endsWith("/messages"))).toHaveLength(1);
+    expect(state()).toMatchObject({ held: true });
+    expect(state().takeUnsent()).toMatchObject({ text: "two" });
+  });
+
+  it("a chat that was left while it was kept isn't in doubt once it is opened again", async () => {
+    vi.useFakeTimers();
+    try {
+      const temporary = meta({ id: "t1", temporary: true, as_of: { run: "r", n: 1 } });
+      const saved = meta({ id: "t1", as_of: { run: "r", n: 2 } });
+      const calls = mockFetch({
+        "GET /api/chats/t1": () => Response.json(saved),
+        "GET /api/chats": () => Response.json([]),
+        "POST /api/chats/t1/keep": () => Promise.reject(new TypeError("Failed to fetch")),
+      });
+      useChat.setState({ chat: temporary, temporary: true });
+      const keeping = state().keep();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(state().keepState).toBe("unsure");
+      state().newChat();
+      await state().open("t1");
+      await vi.advanceTimersByTimeAsync(20_000);
+      await keeping;
+      expect(state()).toMatchObject({ keepState: null, temporary: false });
+      expect(state().chat?.temporary).toBe(false);
+      const tries = calls.filter((c) => c.url.endsWith("/keep"));
+      const numbers = tries.map((c) => (c.body as { attempt: number }).attempt);
+      expect(numbers.length).toBeGreaterThan(1);
+      expect(numbers).toEqual([...new Set(numbers)].sort((a, b) => a - b));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([500, 507])("says why an answer to a tool call didn't count (%i)", async (status) => {
+    let asked = false;
+    const error = "The permission couldn't be saved";
+    const { replies } = followed(() => Response.json({}));
+    const plain = globalThis.fetch;
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+      url.endsWith("/tool-approval")
+        ? Promise.resolve(Response.json({ detail: error }, { status }))
+        : url === "/api/chats/c1" && asked
+          ? Promise.resolve(Response.json(meta({ asking: [{ id: "q", always_id: "q" }] })))
+          : plain(url, init),
+    );
+    await state().open("c1");
+    void state().send("a", sel);
+    await vi.waitFor(() => expect(state().messages["r0"]).toBeDefined());
+    replies[0]!.say("tool_call", { round: 0, call_id: "t1", name: "x", arguments: {} });
+    const wait = { call_id: "t1", status: "needs_approval", approval_id: "q" };
+    replies[0]!.say("tool_status", wait);
+    const call = () => state().messages["r0"]!.rounds[0]?.calls[0];
+    await vi.waitFor(() => expect(call()?.status).toBe("needs_approval"));
+    asked = true;
+    await state().answerTool("t1", true, true);
+    await vi.waitFor(() => expect(state().answers["q"]).toEqual({ state: "open", error }));
+    expect(call()?.status).toBe("needs_approval");
+    expect(state().chat!.allow_tools).toEqual([]);
+    replies[0]!.say("done", { finish_reason: "stop" });
+    replies[0]!.end();
+    await settled();
+  });
+
+  it("holds a message back while the one before it is loaded, however often that fails", async () => {
+    const file = { key: "k", name: "a.txt", mime: "text/plain", size: 1, data: "eA==" };
+    const files = [file] as Parameters<ReturnType<typeof state>["send"]>[2];
+    let full: ServerMessage[] = [];
+    let state_ = "";
+    let loads = 0;
+    let answer = "fine" as "fine" | "error" | "nothing";
+    const parents: unknown[] = [];
+    mockFetch({
+      "GET /api/chats/c1": () => {
+        loads += 1;
+        if (answer === "error") throw new TypeError("Failed to fetch");
+        if (answer === "nothing") return new Promise<Response>(() => {});
+        return Response.json(meta({ messages: full, active_leaf_id: full.at(-1)?.id ?? null }));
+      },
+      "GET /api/chats/b": () => Response.json(meta({ id: "b" })),
+      "GET /api/chats": () => Response.json([]),
+      "POST /api/chats/c1/withdraw": () => {
+        if (!state_) throw new TypeError("Failed to fetch");
+        return Response.json({ state: state_ });
+      },
+      "POST /api/chats/c1/messages": (body) => {
+        const { parent_id, new_id } = body as Record<string, string>;
+        parents.push(parent_id ?? null);
+        if (parents.length === 1) {
+          full = [msg(new_id!, null, "user", "one", 1), msg("r1", new_id!, "assistant", "ok", 2)];
+          throw new TypeError("Failed to fetch"); // it gets there all the same
+        }
+        return sse([
+          ["message_start", { message_id: "r2", parent_id: new_id, model: "m1" }],
+          ["done", { finish_reason: "stop" }],
+        ]);
+      },
+    });
+    vi.useFakeTimers();
+    try {
+      await state().open("c1");
+      void state().send("one", sel);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(path().at(-1)).toMatchObject({ status: "error", unsure: true });
+      const later = full;
+      full = []; // the backend is slow with it
+      await state().open("b");
+      await state().open("c1");
+      const held = async () => {
+        await state().send("two", sel, files);
+        expect(parents).toHaveLength(1);
+        expect(state()).toMatchObject({ held: true, streaming: false });
+        expect(state().takeUnsent()).toEqual({ text: "two", files });
+        void state().regenerate("r1", sel);
+        expect(parents).toHaveLength(1);
+      };
+      await held(); // being asked about
+      await vi.advanceTimersByTimeAsync(30_000);
+      await held(); // that failed, again and again
+      answer = "error";
+      full = later;
+      state_ = "here";
+      loads = 0;
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(loads).toBeGreaterThan(1);
+      await held(); // it is there, but can't be loaded
+      answer = "nothing";
+      await vi.advanceTimersByTimeAsync(6000);
+      await held();
+      answer = "fine";
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(state()).toMatchObject({ held: false, leafId: "r1", unsent: null });
+      void state().send("two", sel);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(parents).toEqual([null, "r1"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["left", "gets its reply"],
+    ["left", "gets none"],
+    ["opened anew", "gets its reply"],
+  ])("holds a message back while a reply is prepared (chat %s, which %s)", async (how, end) => {
+    const saved = [msg("u1", null, "user", "one", 1), msg("r1", "u1", "assistant", "ok", 2)];
+    const parents: unknown[] = [];
+    let preparing = false;
+    let asked = 0;
+    let id = "x2";
+    mockFetch({
+      "GET /api/chats/c1": () =>
+        Response.json(meta({ messages: [...saved], active_leaf_id: saved.at(-1)!.id, preparing })),
+      "GET /api/chats/b": () => Response.json(meta({ id: "b" })),
+      "GET /api/chats": () => Response.json([]),
+      "POST /api/chats/c1/withdraw": () => {
+        asked += 1;
+        if (!preparing) throw new TypeError("Failed to fetch");
+        return Response.json({ state: "preparing" });
+      },
+      "POST /api/chats/c1/messages": (body) => {
+        const { parent_id, new_id } = body as Record<string, string>;
+        parents.push(parent_id);
+        if (how === "left" && parents.length === 1) {
+          id = new_id!;
+          throw new TypeError("Failed to fetch"); // it gets there later
+        }
+        return sse([
+          ["message_start", { message_id: "r3", parent_id: new_id, model: "m1" }],
+          ["done", { finish_reason: "stop" }],
+        ]);
+      },
+    });
+    vi.useFakeTimers();
+    try {
+      if (how === "left") {
+        await state().open("c1");
+        void state().send("two", sel);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(path().at(-1)).toMatchObject({ unsure: true });
+        await state().open("b");
+      }
+      const sent = parents.length;
+      preparing = true;
+      saved.push(msg(id, "r1", "user", "two", 3));
+      await state().open("c1");
+      for (let n = 0; n < 3; n++) {
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(path().at(-1)).toMatchObject({ content: "two" });
+        await state().send("three", sel);
+        expect(state()).toMatchObject({ held: true, streaming: false });
+        expect(state().takeUnsent()).toEqual({ text: "three", files: [] });
+      }
+      expect(parents).toHaveLength(sent);
+      preparing = false;
+      if (end === "gets its reply") saved.push(msg("r2", id, "assistant", "done", 4));
+      await vi.advanceTimersByTimeAsync(1000);
+      const leaf = saved.at(-1)!.id;
+      expect(state()).toMatchObject({ held: false, leafId: leaf, unsent: null });
+      const before = asked;
+      void state().send("three", sel);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(parents.slice(sent)).toEqual([leaf]);
+      expect(asked).toBe(before); // nothing is left to find out
+      expect(state().unsent).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["before", "is busy"],
+    ["after", "is busy"],
+    ["before", "has it"],
+    ["after", "has it"],
+  ])("gives a refused message back once (known %s coming back, chat %s)", async (when, why) => {
+    const file = { key: "k", name: "a.txt", mime: "text/plain", size: 1, data: "eA==" };
+    const files = [file] as Parameters<ReturnType<typeof state>["send"]>[2];
+    let refuse!: () => void;
+    let tell!: () => void;
+    const saved: ServerMessage[] = [];
+    const calls = mockFetch({
+      "GET /api/chats/c1": () =>
+        Response.json(meta({ messages: [...saved], active_leaf_id: saved.at(-1)?.id ?? null })),
+      "GET /api/chats/b": () => Response.json(meta({ id: "b" })),
+      "GET /api/chats": () => Response.json([]),
+      "POST /api/chats/c1/attachments": () =>
+        Response.json({ type: "attachment", id: "f1", name: "a.txt" }),
+      "POST /api/chats/c1/messages": (body) => {
+        const { new_id } = body as { new_id: string };
+        const has = why === "has it";
+        if (has) {
+          saved.push(msg(new_id, null, "user", "one", 1), msg("r1", new_id, "assistant", "ok", 2));
+        }
+        const detail = has ? "This was sent already" : "A reply is already being written";
+        return new Promise<Response>(
+          (r) => (refuse = () => r(Response.json({ detail }, { status: 409 }))),
+        );
+      },
+      "POST /api/chats/c1/withdraw": () =>
+        new Promise<Response>(
+          (r) =>
+            (tell = () => r(Response.json({ state: why === "has it" ? "here" : "withdrawn" }))),
+        ),
+    });
+    const soon = () => new Promise((r) => setTimeout(r, 20));
+    await state().open("c1");
+    const sent = state().send("One draft", sel, files);
+    await vi.waitFor(() => expect(refuse).toBeDefined());
+    await state().open("b");
+    refuse();
+    await sent;
+    await vi.waitFor(() => expect(tell).toBeDefined());
+    if (when === "before") tell();
+    await soon();
+    await state().open("c1");
+    if (when === "after") {
+      await soon();
+      expect(state().unsent).toBeNull();
+      tell();
+    }
+    await soon();
+    const back = why === "has it" ? null : { text: "One draft", files };
+    expect(state().takeUnsent()).toEqual(back);
+    await state().open("b");
+    await state().open("c1");
+    await soon();
+    expect(state().unsent).toBeNull();
+    expect(calls.filter((c) => c.url.endsWith("/messages"))).toHaveLength(1);
+  });
+
+  it.each([
+    ["has it", "This was sent already"],
+    ["has it", "A reply is already being written in this chat"],
+    ["has it", ""],
+    ["doesn't", "A reply is already being written in this chat"],
+    ["doesn't", ""],
+  ])("asks what a conflict means (the backend %s, and says: %s)", async (why, detail) => {
+    const has = why === "has it";
+    const saved: ServerMessage[] = [];
+    mockFetch({
+      "GET /api/chats/c1": () =>
+        Response.json(meta({ messages: [...saved], active_leaf_id: saved.at(-1)?.id ?? null })),
+      "GET /api/chats": () => Response.json([]),
+      "POST /api/chats/c1/messages": (body) => {
+        const { new_id } = body as { new_id: string };
+        const id = has ? new_id : "other";
+        saved.push(msg(id, null, "user", "first", 1), msg("r1", id, "assistant", "ok", 2));
+        return detail
+          ? Response.json({ detail }, { status: 409 })
+          : new Response(null, { status: 409 });
+      },
+      "POST /api/chats/c1/withdraw": () => Response.json({ state: has ? "here" : "withdrawn" }),
+    });
+    await state().open("c1");
+    await state().send("one", sel);
+    await settled();
+    await vi.waitFor(() => expect(path().map((m) => m.content)).toEqual(["first", "ok"]));
+    expect(state().takeUnsent()).toEqual(has ? null : { text: "one", files: [] });
+    expect(state().takeUnsent()).toBeNull();
+    expect(Object.keys(state().messages)).toHaveLength(2);
+  });
+
+  it("delivers a stop after the chat was left", async () => {
+    const { replies, stops } = followed(
+      () => Response.json({ stopped: true, stopping: false }),
+      false,
+    );
+    await state().open("c1");
+    void state().send("a", sel);
+    await vi.waitFor(() => expect(replies).toHaveLength(1));
+    const id = path()[0]!.id.slice(4).replaceAll("-", "");
+    state().stop();
+    state().newChat();
+    expect(state()).toMatchObject({ streaming: false, stopping: false, messages: {} });
+    // The reply has no name yet: the backend knows it by what was sent.
+    await vi.waitFor(() => expect(stops()).toEqual([{ message_id: id }]));
+    const { messages } = state();
+    replies[0]!.say("user_message", msg("u0", null, "user", "a", 1));
+    replies[0]!.say("message_start", { message_id: "r0", parent_id: "u0", model: "m1" });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(stops()).toHaveLength(1);
+    expect(state()).toMatchObject({ streaming: false, stopping: false, chat: null, leafId: null });
+    expect(state().messages).toBe(messages);
+  });
+
+  it.each([1, 3])(
+    "a stop outlives leaving, and a stream that breaks off (try %s)",
+    async (nth) => {
+      let tries = 0;
+      const { replies, stops } = followed(() => {
+        if (++tries < nth) throw new TypeError("Failed to fetch");
+        return Response.json({ stopped: false, stopping: true });
+      }, false);
+      await state().open("c1");
+      void state().send("a", sel);
+      await vi.waitFor(() => expect(replies).toHaveLength(1));
+      replies[0]!.say("user_message", msg("u0", null, "user", "a", 1));
+      await vi.waitFor(() => expect(state().messages["u0"]).toBeDefined());
+      state().stop();
+      state().newChat();
+      replies[0]!.end();
+      await vi.waitFor(() => expect(stops()).toHaveLength(nth), 6000);
+      expect(new Set(stops().map((b) => (b as { message_id: string }).message_id))).toEqual(
+        new Set(["u0"]),
+      );
+      expect(state().takeUnsent()).toBeNull();
+    },
+    8000,
+  );
+
+  /** Chat c1 with reply `a1` being written, then as the later `snapshots` say. */
+  const reopened = (...snapshots: Partial<ChatFull>[]) => {
+    const u1 = msg("u1", null, "user", "one", 1);
+    const all = [
+      {
+        messages: [u1, msg("a1", "u1", "assistant", "par", 2, "streaming")],
+        active_leaf_id: "a1",
+        generating: true,
+        generating_id: "a1",
+      },
+      ...snapshots,
+    ];
+    let loads = 0;
+    const attach: Record<string, (r: Response) => void> = {};
+    const attached = (id: string) => new Promise<Response>((r) => (attach[id] = r));
+    const calls = mockFetch({
+      "GET /api/chats/c1": () => Response.json(meta(all[Math.min(loads++, all.length - 1)])),
+      "GET /api/chats": () => Response.json([]),
+      "GET /api/chats/c1/stream?message_id=a1": () => attached("a1"),
+      "GET /api/chats/c1/stream?message_id=b1": () => attached("b1"),
+      "POST /api/chats/c1/stop": () => Response.json({ stopped: false, stopping: false }),
+    });
+    const stops = () => calls.filter((c) => c.url.endsWith("/stop")).map((c) => c.body);
+    return { u1, attach, stops, loads: () => loads };
+  };
+  const over = () => new Response(null, { status: 204 });
+
+  it.each(["same reply", "newer reply"])(
+    "a stop during reconnection that fails is told about the reply it was for (%s)",
+    async (which) => {
+      const same = which === "same reply";
+      const next = {
+        messages: [
+          msg("u1", null, "user", "one", 1),
+          msg("a1", "u1", "assistant", "partial, whole", 2),
+          msg("u2", "a1", "user", "two", 3),
+          msg("b1", "u2", "assistant", "", 4, "streaming"),
+        ],
+        active_leaf_id: "b1",
+        generating: true,
+        generating_id: "b1",
+      };
+      const { attach, stops } = same ? reopened() : reopened(next);
+      const plain = globalThis.fetch;
+      let down = true;
+      let gate: (() => void) | null = null;
+      vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+        const res = await plain(url, init);
+        if (url.endsWith("/stop") && down) return Response.json({}, { status: 503 });
+        if (url === "/api/chats/c1" && attach["a1"]) await new Promise<void>((r) => (gate = r));
+        return res;
+      });
+      await state().open("c1");
+      await vi.waitFor(() => expect(attach["a1"]).toBeDefined());
+      const first = attach["a1"]!;
+      vi.useFakeTimers();
+      try {
+        first(sse([]));
+        await vi.advanceTimersByTimeAsync(100);
+        expect(gate).not.toBeNull();
+        state().stop();
+        gate!();
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(state()).toMatchObject({ streaming: true, stopping: false, stopFailed: same });
+        expect(new Set(stops().map((b) => (b as { message_id: string }).message_id))).toEqual(
+          new Set(["a1"]),
+        );
+        if (same) {
+          expect(attach["a1"]).not.toBe(first); // it is followed again
+          down = false;
+          state().stop();
+          expect(state()).toMatchObject({ stopping: true, stopFailed: false });
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+      attach[same ? "a1" : "b1"]!(sse([["done", { finish_reason: "stop" }]]));
+      await settled();
+    },
+  );
+
+  it.each([false, true])("stops the reply it showed, not the next (left: %s)", async (left) => {
+    const next = {
+      messages: [
+        msg("u1", null, "user", "one", 1),
+        msg("a1", "u1", "assistant", "partial, whole", 2),
+        msg("u2", "a1", "user", "two", 3),
+        msg("b1", "u2", "assistant", "", 4, "streaming"),
+      ],
+      active_leaf_id: "b1",
+      generating: true,
+      generating_id: "b1",
+    };
+    const { attach, stops } = reopened(next);
+    await state().open("c1");
+    await vi.waitFor(() => expect(attach["a1"]).toBeDefined());
+    state().stop();
+    if (left) state().newChat();
+    await vi.waitFor(() => expect(stops()).toEqual([{ message_id: "a1" }]));
+    attach["a1"]!(over()); // it was over, and b1 has begun
+    if (left) {
+      await new Promise((r) => setTimeout(r, 20));
+      expect(state()).toMatchObject({ chat: null, streaming: false });
+    } else {
+      await vi.waitFor(() => expect(attach["b1"]).toBeDefined());
+      expect(state().messages["a1"]).toMatchObject({ content: "partial, whole", status: "done" });
+      expect(state()).toMatchObject({ streaming: true, stopping: false });
+      attach["b1"]!(
+        sse([
+          ["message_start", { message_id: "b1", parent_id: "u2", model: "m1" }],
+          ["content_delta", { text: "B" }],
+          ["done", { finish_reason: "stop" }],
+        ]),
+      );
+      await settled();
+      expect(state().messages["b1"]).toMatchObject({ content: "B", status: "done" });
+    }
+    expect(stops()).toHaveLength(1);
+  });
+
+  it("shows a reply that ended before it could be followed", async () => {
+    const done = {
+      messages: [
+        msg("u1", null, "user", "one", 1),
+        msg("a1", "u1", "assistant", "partial, whole", 2),
+      ],
+      active_leaf_id: "a1",
+    };
+    const { attach, loads } = reopened(done);
+    await state().open("c1");
+    await vi.waitFor(() => expect(attach["a1"]).toBeDefined());
+    attach["a1"]!(over());
+    await vi.waitFor(() => expect(state().messages["a1"]!.status).toBe("done"));
+    expect(state()).toMatchObject({ streaming: false, leafId: "a1" });
+    expect(state().messages["a1"]!.content).toBe("partial, whole");
+    expect(loads()).toBe(2);
+  });
+
+  it("gives up on a reply that is never there to follow", async () => {
+    const { attach, loads } = reopened();
+    await state().open("c1");
+    for (let n = 0; n < 4; n++) {
+      await vi.waitFor(() => expect(attach["a1"]).toBeDefined(), 2000);
+      const answer = attach["a1"]!;
+      delete attach["a1"];
+      answer(over());
+    }
+    await vi.waitFor(() => expect(state().messages["a1"]!.status).toBe("error"));
+    expect(state().streaming).toBe(false);
+    expect(loads()).toBe(4);
+  });
+
+  const first = ["user_message", msg("u1", null, "user", "one", 1)] as [string, unknown];
+  const begun = ["message_start", { message_id: "a1", parent_id: "u1", model: "m1" }] as [
+    string,
+    unknown,
+  ];
+  it.each([
+    ["the user's message", [first]],
+    ["the start", [first, begun]],
+    ["some of the text", [first, begun, ["content_delta", { text: "p" }]]],
+  ] as [string, [string, unknown][]][])(
+    "finds out what became of a reply if the stream breaks off after %s",
+    async (_, events) => {
+      const done = {
+        messages: [
+          msg("u1", null, "user", "one", 1),
+          msg("a1", "u1", "assistant", "partial, whole", 2),
+        ],
+        active_leaf_id: "a1",
+      };
+      const { attach, loads } = reopened(done);
+      const seen = new Set<string>();
+      const stop = useChat.subscribe((s) => seen.add(s.messages["a1"]?.content ?? ""));
+      await state().open("c1");
+      await vi.waitFor(() => expect(attach["a1"]).toBeDefined());
+      attach["a1"]!(sse(events));
+      await vi.waitFor(() => expect(state().messages["a1"]!.status).toBe("done"));
+      stop();
+      expect(state().messages["a1"]!.content).toBe("partial, whole");
+      expect(state().streaming).toBe(false);
+      expect(loads()).toBe(2);
+      // Until there is more to show, the saved text stays.
+      if (events.length < 3) expect(seen).toEqual(new Set(["", "par", "partial, whole"]));
+    },
+  );
+
+  it("gives up on a stream that always breaks off, and keeps the text", async () => {
+    const { attach, loads } = reopened();
+    await state().open("c1");
+    for (let n = 0; n < 4; n++) {
+      await vi.waitFor(() => expect(attach["a1"]).toBeDefined(), 2000);
+      const answer = attach["a1"]!;
+      delete attach["a1"];
+      answer(sse([first, begun, ["content_delta", { text: "p" }]]));
+    }
+    await vi.waitFor(() => expect(state().messages["a1"]!.status).toBe("error"));
+    expect(state().messages["a1"]!.content).toBe("par");
+    expect(state().streaming).toBe(false);
+    expect(loads()).toBe(4);
+  });
+
+  /** A backend that remembers what it was sent. `cut`: how the answer to the first is lost. */
+  type Cut =
+    "no answer" | "empty" | "user_message only" | "started" | "never got there" | "no reply";
+  const forgetful = (cut: Cut) => {
+    const saved: ServerMessage[] = [];
+    const held: (() => void)[] = [];
+    let hold = false;
+    let down = false;
+    let noChat = false;
+    let preparing = 0; // how often it says so first
+    const answer = (value: () => object) => {
+      if (down) throw new TypeError("Failed to fetch");
+      const full = () => Response.json(value());
+      return hold ? new Promise<Response>((r) => held.push(() => r(full()))) : full();
+    };
+    const calls = mockFetch({
+      "GET /api/chats/c1": () =>
+        noChat
+          ? Response.json({}, { status: 503 })
+          : answer(() => meta({ messages: [...saved], active_leaf_id: saved.at(-1)?.id ?? null })),
+      "POST /api/chats/c1/withdraw": (body) =>
+        answer(() => {
+          if (preparing-- > 0) return { state: "preparing" };
+          const { message_id } = body as { message_id: string };
+          return { state: saved.some((m) => m.id === message_id) ? "here" : "withdrawn" };
+        }),
+      "POST /api/chats/c1/attachments": () =>
+        answer(() => ({ type: "attachment", id: "f1", name: "a.txt" })),
+      "GET /api/chats": () => Response.json([]),
+      "POST /api/chats/c1/messages": (body) => {
+        const { content, parent_id, new_id } = body as Record<string, string>;
+        const n = saved.length;
+        const lost = calls.filter((c) => c.url.endsWith("/messages")).length === 1;
+        if (lost && cut === "never got there") throw new TypeError("Failed to fetch");
+        const user = msg(new_id!, parent_id ?? null, "user", content!, n);
+        const reply = msg(`r${n}`, user.id, "assistant", `on ${content}`, n + 1);
+        saved.push(...(lost && cut === "no reply" ? [user] : [user, reply]));
+        if (lost && cut === "user_message only") return sse([["user_message", user]]);
+        if (lost && cut === "empty") return sse([]);
+        if (lost && cut === "started") {
+          const start = { message_id: reply.id, parent_id: user.id, model: "m1" };
+          return sse([
+            ["user_message", user],
+            ["message_start", start],
+          ]);
+        }
+        if (lost) throw new TypeError("Failed to fetch");
+        return sse([
+          ["user_message", user],
+          ["message_start", { message_id: reply.id, parent_id: user.id, model: "m1" }],
+          ["content_delta", { text: reply.content }],
+          ["done", { finish_reason: "stop" }],
+        ]);
+      },
+    });
+    const posts = () =>
+      calls
+        .filter((c) => c.url.endsWith("/messages"))
+        .map((c) => c.body as { content: string; parent_id: string | null; new_id: string });
+    return {
+      posts,
+      saved,
+      held,
+      set: (what: { hold?: boolean; down?: boolean; noChat?: boolean; preparing?: number }) => {
+        noChat = what.noChat ?? noChat;
+        hold = what.hold ?? hold;
+        down = what.down ?? down;
+        preparing = what.preparing ?? preparing;
+      },
+    };
+  };
+  const quiet = () => vi.waitFor(() => expect(state().streaming).toBe(false), 5000);
+
+  it.each(["no answer", "user_message only"] as const)(
+    "finds out whether a message was taken (%s) before the next",
+    async (cut) => {
+      const { posts, held, saved, set } = forgetful(cut);
+      await state().open("c1");
+      set({ hold: true });
+      const sent = state().send("one", sel);
+      await vi.waitFor(() => expect(held).toHaveLength(1));
+      expect(state().streaming).toBe(true);
+      await state().send("two", sel); // meanwhile
+      expect(state().takeUnsent()).toEqual({ text: "two", files: [] });
+      expect(posts()).toHaveLength(1);
+      set({ hold: false });
+      held[0]!();
+      await sent;
+      await quiet();
+      expect(path().map((m) => m.content)).toEqual(["one", "on one"]);
+      await state().send("two", sel);
+      expect(posts().map((p) => p.parent_id)).toEqual([null, "r0"]);
+      expect(saved.map((m) => m.content)).toEqual(["one", "on one", "two", "on two"]);
+      expect(path().map((m) => m.content)).toEqual(["one", "on one", "two", "on two"]);
+    },
+  );
+
+  it("goes on after a message that never got there, which keeps its text", async () => {
+    const { posts } = forgetful("never got there");
+    await state().open("c1");
+    await state().send("one", sel);
+    await quiet();
+    expect(path().at(0)).toMatchObject({ content: "one" });
+    expect(path().at(-1)).toMatchObject({ status: "error", unsure: false });
+    await state().send("two", sel);
+    expect(posts().map((p) => p.parent_id)).toEqual([null, null]);
+    expect(path().map((m) => m.content)).toEqual(["two", "on two"]);
+    expect(Object.values(state().messages).some((m) => m.content === "one")).toBe(true);
+  });
+
+  it("doesn't send on while the backend can't be asked, and asks again", async () => {
+    const { posts, set } = forgetful("no answer");
+    await state().open("c1");
+    set({ down: true });
+    await state().send("one", sel);
+    await quiet();
+    expect(path().at(-1)).toMatchObject({ status: "error", unsure: true });
+    set({ down: false });
+    await state().send("two", sel);
+    expect(state().takeUnsent()?.text).toBe("two");
+    await quiet();
+    expect(path().map((m) => m.content)).toEqual(["one", "on one"]);
+    await state().send("two", sel);
+    expect(posts().map((p) => p.parent_id)).toEqual([null, "r0"]);
+  });
+
+  it("isn't held up by a message that has no reply", async () => {
+    const { posts, saved } = forgetful("no reply");
+    await state().open("c1");
+    await state().send("one", sel);
+    await quiet();
+    expect(path().map((m) => m.status)).toEqual(["done", "error"]);
+    await state().send("two", sel);
+    expect(posts().map((p) => p.parent_id)).toEqual([null, saved[0]!.id]);
+  });
+
+  const pause = (ms = 50) => new Promise((r) => setTimeout(r, ms));
+
+  it("holds the next message back until it knows the reply it follows", async () => {
+    const { posts, set } = forgetful("no answer");
+    await state().open("c1");
+    set({ noChat: true }); // the message was taken, but its chat can't be read
+    await state().send("one", sel);
+    await quiet();
+    expect(path().at(-1)).toMatchObject({ status: "error", unsure: true });
+    await state().send("two", sel);
+    expect(state().takeUnsent()?.text).toBe("two");
+    await quiet(); // still no luck
+    await state().edit(path()[0]!.id, "one, again", sel);
+    expect(state().takeUnsent()?.text).toBe("one, again");
+    await quiet();
+    expect(posts()).toHaveLength(1);
+    set({ noChat: false });
+    state().reconnect();
+    await quiet();
+    expect(path().map((m) => m.content)).toEqual(["one", "on one"]);
+    await state().send("two", sel);
+    expect(posts().map((p) => p.parent_id)).toEqual([null, "r0"]);
+  }, 12_000);
+
+  it("waits for a message that is still being prepared", async () => {
+    const { posts, set } = forgetful("no answer");
+    await state().open("c1");
+    set({ preparing: 5 }); // longer than it would try without an answer
+    await state().send("one", sel);
+    await pause(1000);
+    expect(state().streaming).toBe(true);
+    await quiet();
+    expect(path().map((m) => m.content)).toEqual(["one", "on one"]);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("never gives back a message whose reply had begun", async () => {
+    const { set, saved } = forgetful("started");
+    await state().open("c1");
+    set({ down: true });
+    await state().send("one", sel);
+    expect(saved).toHaveLength(2);
+    expect(state().streaming).toBe(true); // finding out
+    state().newChat();
+    await pause(2500);
+    set({ down: false });
+    await state().open("c1");
+    await pause();
+    expect(state().unsent).toBeNull();
+    expect(path().map((m) => m.content)).toEqual(["one", "on one"]);
+  });
+
+  const upload = [
+    { key: "k", name: "a.txt", mime: "text/plain", size: 1, data: "eA==" },
+  ] as Parameters<ReturnType<typeof state>["send"]>[2];
+
+  it.each(["empty", "no answer", "never got there"] as const)(
+    "knows what became of a message sent behind the user's back (%s)",
+    async (cut) => {
+      const { posts, held, set } = forgetful(cut);
+      await state().open("c1");
+      set({ hold: true });
+      const sent = state().send("one", sel, upload);
+      await vi.waitFor(() => expect(held).toHaveLength(1));
+      state().newChat();
+      set({ hold: false });
+      held[0]!();
+      await sent;
+      expect(posts()).toHaveLength(1);
+      await state().open("c1");
+      await pause();
+      const there = cut !== "never got there";
+      expect(path().map((m) => m.content)).toEqual(there ? ["one", "on one"] : []);
+      expect(state().takeUnsent()?.text).toBe(there ? undefined : "one");
+    },
+  );
+
+  it.each(["no answer", "never got there"] as const)(
+    "gives an uncertain message back only once it is known (%s)",
+    async (cut) => {
+      const { held, set } = forgetful(cut);
+      await state().open("c1");
+      set({ hold: true });
+      const sent = state().send("one", sel, upload);
+      await vi.waitFor(() => expect(held).toHaveLength(1));
+      state().newChat();
+      set({ hold: false, down: true });
+      held[0]!();
+      await sent;
+      set({ down: false });
+      await state().open("c1");
+      await pause();
+      const there = cut === "no answer";
+      expect(path().map((m) => m.content)).toEqual(there ? ["one", "on one"] : []);
+      expect(state().takeUnsent()?.text).toBe(there ? undefined : "one");
+    },
+  );
+
+  it("gives back a message left before any answer, if it never got there", async () => {
+    forgetful("never got there");
+    await state().open("c1");
+    const plain = globalThis.fetch;
+    let fail!: () => void;
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+      url.endsWith("/messages")
+        ? new Promise((_, no) => (fail = () => no(new TypeError("Failed to fetch"))))
+        : plain(url, init),
+    );
+    const sent = state().send("one", sel);
+    await vi.waitFor(() => expect(fail).toBeDefined());
+    state().newChat();
+    fail();
+    await sent;
+    await state().open("c1");
+    await vi.waitFor(() => expect(state().takeUnsent()?.text).toBe("one"));
+  });
+
+  it("gives back a message that never got there if its chat was left", async () => {
+    const { held, set } = forgetful("never got there");
+    await state().open("c1");
+    set({ hold: true });
+    void state().send("one", sel);
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    state().newChat();
+    set({ hold: false });
+    held[0]!();
+    await state().open("c1");
+    await vi.waitFor(() => expect(state().takeUnsent()?.text).toBe("one"), 4000);
+  });
+
+  it.each(["204", "error", "prefix"])(
+    "gives up on slow connections that bring nothing new (%s), until asked",
+    async (how) => {
+      const { attach, loads } = reopened();
+      let clock = Date.now();
+      vi.spyOn(Date, "now").mockImplementation(() => clock);
+      const breakOff = async () => {
+        await vi.waitFor(() => expect(attach["a1"]).toBeDefined(), 2500);
+        const answer = attach["a1"]!;
+        delete attach["a1"];
+        clock += 60_000;
+        if (how === "204") answer(over());
+        else if (how === "error") answer(new Response("", { status: 502 }));
+        // More than is saved, but the same each time.
+        else answer(sse([first, begun, ["content_delta", { text: "partial" }]]));
+      };
+      await state().open("c1");
+      for (let n = 0; n < 4; n++) await breakOff();
+      await quiet();
+      expect(state().messages["a1"]).toMatchObject({
+        status: "error",
+        unsure: true,
+        content: how === "prefix" ? "partial" : "par",
+      });
+      const n = loads();
+      expect(n).toBeLessThan(7);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(attach["a1"]).toBeUndefined();
+
+      state().reconnect();
+      await vi.waitFor(() => expect(attach["a1"]).toBeDefined());
+      attach["a1"]!(
+        sse([
+          first,
+          begun,
+          ["content_delta", { text: "partial, whole" }],
+          ["done", { finish_reason: "stop" }],
+        ]),
+      );
+      await quiet();
+      expect(state().messages["a1"]).toMatchObject({ content: "partial, whole", status: "done" });
+      expect(state().messages["a1"]!.unsure).toBeFalsy();
+    },
+    12_000,
+  );
+
+  it.each(["on", "asks", "over"])(
+    "keeps what is shown while a reply replays (%s)",
+    async (then) => {
+      const { attach } = reopened();
+      const u1 = msg("u1", null, "user", "one", 1);
+      const call = (id: string, status: "done") => ({ id, name: "x", arguments: {}, status });
+      const a1 = {
+        ...msg("a1", "u1", "assistant", "and then", 2, "streaming"),
+        tool_calls: [{ content: "Look:", calls: [call("t1", "done"), call("t2", "done")] }],
+      } as ServerMessage;
+      const base = globalThis.fetch;
+      vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+        url === "/api/chats/c1"
+          ? Promise.resolve(
+              Response.json(
+                meta({
+                  messages: [u1, a1],
+                  active_leaf_id: "a1",
+                  generating: true,
+                  generating_id: "a1",
+                }),
+              ),
+            )
+          : base(url, init),
+      );
+      await state().open("c1");
+      await vi.waitFor(() => expect(attach["a1"]).toBeDefined());
+      let out!: ReadableStreamDefaultController;
+      attach["a1"]!(new Response(new ReadableStream({ start: (c) => void (out = c) })));
+      const say = async (e: string, d: unknown) => {
+        out.enqueue(new TextEncoder().encode(`event: ${e}\ndata: ${JSON.stringify(d)}\n\n`));
+        await new Promise((r) => setTimeout(r, 40)); // a pause, after which it is on screen
+      };
+      const shown = () => {
+        const m = state().messages["a1"]!;
+        return [m.content, m.rounds.flatMap((r) => r.calls).map((c) => c.status)];
+      };
+      const before = ["and then", ["done", "done"]];
+      const result = (id: string) => ({ call_id: id, ok: true, status: "done", summary: "" });
+      const started = (id: string) => ({ round: 0, call_id: id, name: "x", arguments: {} });
+      const prefix: [string, unknown][] = [
+        begun,
+        ["content_delta", { text: "Look:" }],
+        ["tool_call", started("t1")],
+        ["tool_call", started("t2")],
+        ["tool_result", result("t1")],
+        ["tool_result", result("t2")],
+        ["content_delta", { text: "and" }],
+      ];
+      for (const [e, d] of prefix.slice(0, then === "on" ? undefined : 5)) {
+        await say(e, d);
+        expect(shown()).toEqual(before);
+      }
+      if (then === "on") {
+        await say("content_delta", { text: " then more" });
+        expect(shown()).toEqual(["and then more", ["done", "done"]]);
+        await say("content_delta", { text: "!" });
+        expect(shown()[0]).toBe("and then more!");
+      } else if (then === "asks") {
+        await say("tool_status", { call_id: "t2", status: "needs_approval", approval_id: "q" });
+        expect(shown()[1]).toEqual(["done", "needs_approval"]);
+        expect(state().messages["a1"]!.rounds[0]!.calls[1]!.approvalId).toBe("q");
+      }
+      await say("done", { finish_reason: "stop" });
+      out.close();
+      await quiet();
+      expect(state().messages["a1"]!.status).toBe("done");
+    },
+  );
+
+  it("goes on following a reply it was sent for, if the connection breaks", async () => {
+    const saved = {
+      messages: [msg("u1", null, "user", "x", 1), msg("a1", "u1", "assistant", "", 2, "streaming")],
+      active_leaf_id: "a1",
+      generating: true,
+      generating_id: "a1",
+    };
+    let loads = 0;
+    mockFetch({
+      "GET /api/chats/c1": () => Response.json(meta(loads++ ? saved : {})),
+      "GET /api/chats": () => Response.json([]),
+      "POST /api/chats/c1/messages": () => sse([first, begun, ["content_delta", { text: "He" }]]),
+      "GET /api/chats/c1/stream?message_id=a1": () =>
+        sse([
+          first,
+          begun,
+          ["content_delta", { text: "Hello" }],
+          ["done", { finish_reason: "stop" }],
+        ]),
+    });
+    await state().open("c1");
+    await state().send("x", sel);
+    await vi.waitFor(() =>
+      expect(state().messages["a1"]).toMatchObject({ content: "Hello", status: "done" }),
+    );
+    expect(state().streaming).toBe(false);
+  });
+
+  it("keeps the branches chosen in several chats apart", async () => {
+    const leaf: Record<string, string> = { c1: "u2", b: "u2" };
+    const held: Record<string, () => void> = {};
+    const messages = [msg("u1", null, "user", "one", 1), msg("u2", null, "user", "two", 2)];
+    const get = (id: string) => () =>
+      Response.json(meta({ id, messages, active_leaf_id: leaf[id]! }));
+    const patch = (id: string) => (body: unknown) =>
+      new Promise<Response>((r) => {
+        held[id] = () => {
+          leaf[id] = (body as { active_leaf_id: string }).active_leaf_id;
+          r(Response.json(meta({ id })));
+        };
+      });
+    mockFetch({
+      "GET /api/chats/c1": get("c1"),
+      "GET /api/chats/b": get("b"),
+      "GET /api/chats": () => Response.json([]),
+      "PATCH /api/chats/c1": patch("c1"),
+      "PATCH /api/chats/b": patch("b"),
+    });
+    await state().open("c1");
+    state().switchBranch("u2", -1);
+    await state().open("b");
+    state().switchBranch("u2", -1);
+    const opened = state().open("c1");
+    await new Promise((r) => setTimeout(r, 20));
+    held["b"]!();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(state().loading).toBe(true);
+    held["c1"]!();
+    await opened;
+    expect(state()).toMatchObject({ leafId: "u1", loading: false });
+  });
+
+  it("a chat opened again waits for the branch that was chosen in it", async () => {
+    let leaf = "u2";
+    let save!: () => void;
+    const messages = [msg("u1", null, "user", "one", 1), msg("u2", null, "user", "two", 2)];
+    const calls = mockFetch({
+      "GET /api/chats/c1": () => Response.json(meta({ messages, active_leaf_id: leaf })),
+      "GET /api/chats": () => Response.json([]),
+      "PATCH /api/chats/c1": () =>
+        new Promise<Response>(
+          (r) =>
+            (save = () => {
+              leaf = "u1";
+              r(Response.json(meta()));
+            }),
+        ),
+    });
+    await state().open("c1");
+    state().switchBranch("u2", -1);
+    state().newChat();
+    const opened = state().open("c1");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(calls.filter((c) => c.url === "/api/chats/c1" && c.method === "GET")).toHaveLength(1);
+    save();
+    await opened;
+    expect(state().leafId).toBe("u1");
+  });
+
+  it.each([false, true])("a refresh keeps the branch the user went to (busy: %s)", async (busy) => {
+    const messages = [
+      msg("u1", null, "user", "one", 1),
+      msg("u2", null, "user", "two", 2),
+      ...(busy ? [msg("a2", "u2", "assistant", "", 3, "streaming")] : []),
+    ];
+    const full = (generating: boolean) =>
+      Response.json(meta({ messages: messages.slice(0, 2), active_leaf_id: "u2", generating }));
+    let first = true;
+    let release: (() => void) | undefined;
+    const patches: (() => void)[] = [];
+    let follow!: ReadableStreamDefaultController;
+    const say = (e: string, d: object) =>
+      follow.enqueue(new TextEncoder().encode(`event: ${e}\ndata: ${JSON.stringify(d)}\n\n`));
+    let refuse = true;
+    const calls = mockFetch({
+      "GET /api/chats/c1": () => {
+        if (first) {
+          first = false;
+          return full(false);
+        }
+        return new Promise<Response>((r) => (release = () => r(full(busy))));
+      },
+      "GET /api/chats": () => Response.json([]),
+      "GET /api/chats/c1/stream": () =>
+        new Response(new ReadableStream({ start: (c) => void (follow = c) })),
+      "PATCH /api/chats/c1": () =>
+        patches.length === 3
+          ? Response.json(meta())
+          : new Promise<Response>((r) => patches.push(() => r(Response.json(meta())))),
+      "POST /api/chats/c1/messages": () =>
+        refuse
+          ? Response.json({ detail: "Busy" }, { status: 409 })
+          : sse([["done", { finish_reason: "stop" }]]),
+      "POST /api/chats/c1/withdraw": () => Response.json({ state: "withdrawn" }),
+    });
+    await state().open("c1");
+    const sent = state().send("x", sel);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    state().switchBranch("u2", -1);
+    state().switchBranch("u1", 1);
+    state().switchBranch("u2", -1);
+    expect(state().leafId).toBe("u1");
+    release!();
+    await sent;
+    expect(state().leafId).toBe("u1");
+    // Saved one after the other, so the last one stays.
+    const saved = () => calls.filter((c) => c.method === "PATCH").map((c) => c.body);
+    for (const n of [1, 2, 3]) {
+      await vi.waitFor(() => expect(patches).toHaveLength(n));
+      patches[n - 1]!();
+    }
+    expect(saved()).toEqual(
+      ["u1", "u2", "u1"].map((id) => ({ active_leaf_id: id, newest_id: "u2" })),
+    );
+    if (busy) {
+      // The other reply is followed, but doesn't take the user to its branch.
+      await vi.waitFor(() => expect(follow).toBeDefined());
+      say("message_start", { message_id: "a2", parent_id: "u2", model: "m1" });
+      await vi.waitFor(() => expect(state().messages["a2"]).toBeDefined());
+      expect(state()).toMatchObject({ leafId: "u1", streaming: true, aside: true });
+      state().switchBranch("u1", 1); // to have a look
+      expect(state().leafId).toBe("a2");
+      state().switchBranch("u2", -1);
+      say("done", { finish_reason: "stop" });
+      follow.close();
+      await settled();
+      expect(state()).toMatchObject({ leafId: "u1", aside: false });
+    }
+    refuse = false;
+    await state().send("y", sel);
+    const post = calls.filter((c) => c.url.endsWith("/messages")).at(-1)!;
+    expect(post.body).toMatchObject({ content: "y", parent_id: "u1" });
   });
 
   it("stop() asks the backend, which ends the stream as cancelled", async () => {
@@ -546,9 +2828,51 @@ describe("chat store", () => {
     void state().send("x", sel);
     await vi.waitFor(() => expect(state().messages["a1"]?.content).toBe("partial"));
     state().stop();
+    expect(state()).toMatchObject({ streaming: true, stopping: true });
     await settled();
+    expect(state()).toMatchObject({ streaming: false, stopping: false });
     expect(calls.some((c) => c.url === "/api/chats/c1/stop")).toBe(true);
     expect(state().messages["a1"]).toMatchObject({ status: "stopped", content: "partial" });
+  });
+
+  it("shows calls that wait their turn, were cut off, and a summary of older messages", async () => {
+    let end!: () => void;
+    const gate = new Promise<void>((r) => (end = r));
+    const enc = new TextEncoder();
+    const ev = (e: string, d: unknown) => enc.encode(`event: ${e}\ndata: ${JSON.stringify(d)}\n\n`);
+    mockFetch({
+      "POST /api/chats": () => Response.json(meta(), { status: 201 }),
+      "POST /api/chats/c1/messages": () =>
+        new Response(
+          new ReadableStream({
+            async start(c) {
+              c.enqueue(ev("message_start", { message_id: "a1", parent_id: "u1", model: "m1" }));
+              c.enqueue(ev("compacting", {}));
+              c.enqueue(ev("tool_call", { round: 0, call_id: "t1", name: "x__a", arguments: {} }));
+              await gate;
+              c.enqueue(ev("compacted", { summary: "Earlier: tea." }));
+              c.enqueue(ev("stopping", {}));
+              const cut = { call_id: "t1", ok: false, status: "unknown", summary: "Interrupted" };
+              c.enqueue(ev("tool_result", { ...cut, meta: {} }));
+              c.enqueue(ev("done", { finish_reason: "cancelled" }));
+              c.close();
+            },
+          }),
+          { headers: { "Content-Type": "text/event-stream" } },
+        ),
+      "GET /api/chats": () => Response.json([]),
+    });
+    const sending = state().send("go", sel);
+    await vi.waitFor(() =>
+      expect(state().messages["a1"]?.rounds[0]?.calls[0]?.status).toBe("queued"),
+    );
+    expect(state().messages["a1"]!.compacting).toBe(true);
+    end();
+    await sending;
+    const reply = state().messages["a1"]!;
+    expect(reply).toMatchObject({ compacting: false, compacted: "Earlier: tea." });
+    expect(reply.rounds[0]!.calls[0]!.status).toBe("unknown");
+    expect(state().stopping).toBe(false);
   });
 
   it("re-attaches to a reply still being written after a reload", async () => {
@@ -590,7 +2914,7 @@ describe("chat store", () => {
           ["done", { finish_reason: "stop" }],
         ]),
       "GET /api/chats": () => Response.json([]),
-      "DELETE /api/chats/t1": () => new Response(null, { status: 204 }),
+      "DELETE /api/chats/t1/temporary": () => new Response(null, { status: 204 }),
     });
     await state().send("x", sel);
     await settled();
@@ -601,9 +2925,122 @@ describe("chat store", () => {
     expect(state().chat).toBeNull();
     expect(state().temporary).toBe(false);
     await vi.waitFor(() =>
-      expect(calls.some((c) => c.method === "DELETE" && c.url === "/api/chats/t1")).toBe(true),
+      expect(calls.some((c) => c.method === "DELETE" && c.url === "/api/chats/t1/temporary")).toBe(
+        true,
+      ),
     );
   });
+
+  it.each(["saved", "answer lost"])(
+    "doesn't delete a temporary chat left while it is kept (%s)",
+    async (how) => {
+      let asked = 0;
+      let answer!: () => void;
+      const calls = mockFetch({
+        "POST /api/chats": () => Response.json(meta({ id: "t2", temporary: true })),
+        "POST /api/chats/t2/messages": () => sse([["done", { finish_reason: "stop" }]]),
+        "GET /api/chats": () => Response.json([]),
+        "DELETE /api/chats/t2/temporary": () => new Response(null, { status: 204 }),
+        "POST /api/chats/t2/keep": () => {
+          const kept = Response.json(meta({ id: "t2" }));
+          if (asked++ > 0) return kept;
+          return new Promise<Response>((yes, no) => {
+            answer = () => (how === "saved" ? yes(kept) : no(new TypeError("Failed to fetch")));
+          });
+        },
+      });
+      state().newChat({ temporary: true });
+      await state().send("x", sel);
+      await settled();
+      const keep = state().keep();
+      void state().keep(); // once is enough
+      await vi.waitFor(() => expect(answer).toBeDefined());
+      state().newChat();
+      answer();
+      await keep;
+      expect(asked).toBe(how === "saved" ? 1 : 2);
+      expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+      expect(state().chat).toBeNull();
+    },
+  );
+
+  it.each(["it was saved", "it wasn't, and can't be", "it is left"])(
+    "doesn't call a chat temporary when the answer to keeping it was lost (%s)",
+    async (how) => {
+      let down = true;
+      let asked = 0;
+      const calls = mockFetch({
+        "POST /api/chats": () => Response.json(meta({ id: "t3", temporary: true })),
+        "POST /api/chats/t3/messages": () =>
+          sse([
+            ["message_start", { message_id: "a1", parent_id: "u1", model: "m1" }],
+            ["done", { finish_reason: "stop" }],
+          ]),
+        "GET /api/chats": () => Response.json([]),
+        "DELETE /api/chats/t3/temporary": () => new Response(null, { status: 204 }),
+        "POST /api/chats/t3/keep": () => {
+          asked += 1;
+          // An error that may have come after it was saved is no better than none.
+          if (down && asked % 2) return Response.json({ detail: "Oops" }, { status: 500 });
+          if (down) throw new TypeError("Failed to fetch");
+          return how === "it wasn't, and can't be"
+            ? Response.json({ detail: "No room on the disk" }, { status: 507 })
+            : Response.json(meta({ id: "t3" }));
+        },
+      });
+      const posts = () => calls.filter((c) => c.url.endsWith("/messages")).length;
+      state().newChat({ temporary: true });
+      await state().send("x", sel);
+      await settled();
+      vi.useFakeTimers();
+      try {
+        const keep = state().keep();
+        const error = keep.then(
+          () => null,
+          (e: Error) => e.message,
+        );
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(asked).toBeGreaterThan(3);
+        expect(state()).toMatchObject({ keepState: "unsure", chat: { temporary: true } });
+        await state().send("private", sel);
+        expect(state().held).toBe(true);
+        expect(state().takeUnsent()).toEqual({ text: "private", files: [] });
+        expect(posts()).toBe(1);
+        const go = vi.fn(() => state().newChat());
+        guardLeave(go);
+        expect(go).not.toHaveBeenCalled();
+        const { title, body, onConfirm } = useUi.getState().confirm!;
+        expect([title, body].join(" ")).toMatch(/isn't known yet whether this chat was saved/);
+        if (how === "it is left") {
+          void onConfirm();
+          expect(state()).toMatchObject({ chat: null, keepState: null });
+        }
+        down = false;
+        await vi.advanceTimersByTimeAsync(6000);
+        if (how === "it wasn't, and can't be") {
+          expect(await error).toBe("No room on the disk");
+          expect(state()).toMatchObject({ keepState: null, held: false });
+          expect(state().chat?.temporary).toBe(true);
+          void state().send("y", sel);
+          await vi.advanceTimersByTimeAsync(100);
+          expect(posts()).toBe(2);
+          return;
+        }
+        expect(await error).toBeNull();
+        expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+        if (how === "it is left") {
+          expect(state().chat).toBeNull();
+          return;
+        }
+        expect(state()).toMatchObject({ keepState: null, held: false, temporary: false });
+        expect(state().chat).toMatchObject({ id: "t3", temporary: false });
+        expect(useUi.getState().chatId).toBe("t3");
+      } finally {
+        useUi.setState({ confirm: null, chatId: null });
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("keeps settings picked before the chat exists and sends them on creation", async () => {
     await state().update({ system_prompt: "Be brief.", params: { temperature: 0.3 } });

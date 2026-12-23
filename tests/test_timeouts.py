@@ -72,7 +72,8 @@ async def test_prompt_progress_counts_as_a_sign_of_life() -> None:
         p = {"total": 3, "cache": 0, "processed": n}
         return f"data: {json.dumps({'choices': [], 'prompt_progress': p})}\n\n".encode()
 
-    client = server(progress(1), 0.3, progress(2), 0.3, progress(3), 0.3, chunk("Hi"))
+    client = server(progress(1), 0.3, progress(2), 0.3, progress(3), 0.3, chunk("Hi"),
+                    b"data: [DONE]\n\n")  # fmt: skip
     events = await collect(client, first_token_timeout=0.5, idle_timeout=0.5)
     assert texts(events) == "Hi"
     with pytest.raises(UpstreamError, match="sent nothing"):

@@ -75,7 +75,10 @@ it("takes another passage until something was asked, then starts over", async ()
 
   useSide.getState().open({ chatId: "c1", messageId: "m1", quote: "China" });
   expect(texts()).toEqual([]);
-  expect(calls[calls.length - 1]).toMatchObject({ method: "DELETE", url: "/api/chats/s1" });
+  expect(calls[calls.length - 1]).toMatchObject({
+    method: "DELETE",
+    url: "/api/chats/s1/temporary",
+  });
 });
 
 it("goes on answering while another chat is open", async () => {
@@ -97,7 +100,7 @@ it("deletes a side chat that was closed while it was being made", async () => {
   await asked;
   expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
     "POST /api/chats",
-    "DELETE /api/chats/s1",
+    "DELETE /api/chats/s1/temporary",
   ]);
 });
 

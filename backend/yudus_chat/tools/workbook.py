@@ -11,7 +11,6 @@ It writes whole files. A change is shown, asked about and undone like `write_fil
 
 from __future__ import annotations
 
-import asyncio
 import datetime as dt
 import io
 import json
@@ -24,7 +23,7 @@ from typing import Any
 from .. import calc, documents
 from . import files
 from .files import FileToolError, Folder, Planned
-from .registry import Tool, ToolContext, ToolResult
+from .registry import Preview, Tool, ToolContext, ToolResult
 
 MAX_SHEETS = 50
 MAX_CELLS = 200_000
@@ -440,16 +439,13 @@ def _args(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path, list[di
 
 async def write_workbook(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     folder, path, sheets = _args(args, ctx)
-    async with files.lock(path):
-        planned = await asyncio.to_thread(plan, folder, path, sheets)
-        await asyncio.to_thread(files.store, planned, ctx.checkpoint, folder)
+    planned = await files.change(ctx, plan, folder, path, sheets)
     summary = "Created" if planned.meta["created"] else "Replaced"
     return ToolResult(planned.text, summary=summary, meta=planned.meta)
 
 
-async def preview_workbook(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-    folder, path, sheets = _args(args, ctx)
-    return (await asyncio.to_thread(plan, folder, path, sheets)).meta
+async def preview_workbook(args: dict[str, Any], ctx: ToolContext) -> Preview:
+    return await files.preview_change(plan, *_args(args, ctx))
 
 
 TOOL = Tool(
@@ -503,6 +499,9 @@ TOOL = Tool(
         "required": ["path", "sheets"],
     },
     run=write_workbook,
+    changes=True,
+    all_or_nothing=True,
+    timeout=None,
     preview=preview_workbook,
     aliases={**files._PATH_ALIASES, "sheet": "sheets", "worksheets": "sheets", "data": "sheets"},
     needs_approval=True,
