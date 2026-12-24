@@ -870,15 +870,29 @@ def _current_text(path: Path) -> str | None:
         return None
 
 
+def _as_before(path: Path, before: str | None, content: str) -> str:
+    """`content` with the line ends and byte order mark of the text file it replaces. Models write
+    plain line ends, and read_file doesn't show them the file's. A file with both kinds of line
+    ends has no one kind to keep, nor has one without any."""
+    if before is None:
+        return content
+    ends = before.count("\n")
+    if ends and before.count("\r\n") == ends:
+        content = content.replace("\r\n", "\n").replace("\n", "\r\n")
+    with path.open("rb") as f:
+        bom = f.read(3) == b"\xef\xbb\xbf"
+    return "\ufeff" + content.removeprefix("\ufeff") if bom else content
+
+
 def plan_write(folder: Folder, path: Path, content: str) -> Planned:
     _check_writable(folder, path)
     rel = folder.rel(path)
     created = not path.exists()
-    data = content.encode("utf-8")
+    before = None if created else _current_text(path)
+    data = _as_before(path, before, content).encode("utf-8")
     lines = content.count("\n") + (1 if content and not content.endswith("\n") else 0)
     verb = "Created" if created else "Replaced"
     meta = {"path": rel, "created": created, "lines": lines, "bytes": len(data)}
-    before = None if created else _current_text(path)
     if not created and before is None:
         meta["replaces_binary"] = True
     meta.update(file_diff(before, content))

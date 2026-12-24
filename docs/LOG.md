@@ -6,6 +6,16 @@ The reports of the 32 reliability reviews aren't kept as files. Each is in git: 
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-24: A live test after the reliability rounds
+
+27 scenarios with Muse-Glimmer, against the real app over its API and two of them in Edge: approvals, undo, Stop, killing the app, browser downloads, documents, a small context, Python, skills, helpers, questions, web search and temporary chats. 25 passed at once. What the test found, all fixed:
+
+- **Line ends:** `write_file` turned a file with Windows line ends into one with plain ones, and dropped a BOM. The diff leaves line ends out, so nobody was told.
+- **Commands after the app died:** with the Store's PowerShell 7, a command ran on to its end when the app was killed, as that shell starts its programs outside the app's job object. They are now put into it while the command runs. `run_python` had no job at all and has one now.
+- **Slow downloads:** after a click whose file took seconds to come, the model only heard that nothing had changed, and once looked for the file in odd places. Now it is told that it can wait with `browser_save`.
+- **Limits:** a program started less than about 0.05 seconds before the app dies (0.25 after the first 5 seconds) can still outlive it.
+- **Not tested:** the desktop window, macOS and Linux (where a command can still outlive an app that was killed), MCP servers, and downloads from public websites.
+
 ## 2026-12-24: Reliability, thirty-second round
 
 A thirty-second review found four bugs and one order of events in which the download test failed. All held and are fixed.

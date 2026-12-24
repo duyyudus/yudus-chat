@@ -19,7 +19,7 @@ What it limits:
 - the output: stdout and stderr together, as they came, keeping its start and its end;
 - what the command starts is stopped when it ends (on Windows a job object, and the processes
   descended from the shell; elsewhere the process group), so a server or watcher can't outlive
-  it.
+  it, nor on Windows the app, if that dies.
 
 It gets the user's environment (PATH and the rest), so the project's tools work, without the
 app's own variables, ones whose names look like secrets, or the app's virtual environment.
@@ -285,12 +285,14 @@ def shell_argv(shell: Shell, command: str, scratch: Path) -> list[str]:
 # --- stopping everything it started ----------------------------------------------------
 
 
-class _Job:
+class Job:
     """Stops everything the command started, including processes whose parent has ended.
 
     Windows: a job object the shell's processes belong to; and, since a packaged app (the
     Store/winget PowerShell 7) starts its children outside any job, the processes descended
-    from the shell too, found by parent id. Elsewhere, the process group."""
+    from the shell too, found by parent id. While the command runs, those are also put into the
+    job: Windows ends the job with the app, so they don't go on by themselves if it dies.
+    Elsewhere, the process group."""
 
     def __init__(self, proc: subprocess.Popen[bytes]) -> None:
         self.proc = proc
@@ -299,6 +301,20 @@ class _Job:
         if sys.platform == "win32":
             self.handle = _win_job(proc)
             self.started = _created(int(proc._handle))  # type: ignore[attr-defined]
+        self.over = threading.Event()
+        self.adopter: threading.Thread | None = None
+        if self.handle is not None and self.started is not None:
+            self.adopter = threading.Thread(target=self._adopt, daemon=True)
+            self.adopter.start()
+
+    def _adopt(self) -> None:
+        """Until `close`: put what the shell starts outside the job into it. What those start
+        from then on is in it by itself."""
+        assert self.handle is not None and self.started is not None
+        begun = time.monotonic()
+        while not self.over.is_set():
+            _add_descendants(self.handle, self.proc.pid, self.started)
+            self.over.wait(0.05 if time.monotonic() - begun < 5 else 0.25)
 
     def kill(self) -> None:
         if sys.platform == "win32":
@@ -314,7 +330,13 @@ class _Job:
         with contextlib.suppress(OSError):
             self.proc.kill()
 
-    def close(self) -> None:
+    def close(self, keep: bool = False) -> None:
+        """Windows: stop what is left in the job; with `keep`, let it run on."""
+        self.over.set()
+        if self.adopter is not None:
+            self.adopter.join()  # it uses the handle
+        if self.handle is not None and keep:
+            _set_limits(self.handle, 0)
         if self.handle is not None:
             import ctypes
 
@@ -336,9 +358,45 @@ def _created(handle: int) -> int | None:
 
 
 def _kill_descendants(root: int, root_started: int) -> None:
-    """Windows: stop every process descended from `root`, even after `root` has ended (a
-    process keeps its parent's id). A process that started before its recorded parent is
-    another one that got a reused id, and is left alone."""
+    """Windows: stop every process descended from `root`, even after `root` has ended."""
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    # PROCESS_TERMINATE
+    _each_descendant(root, root_started, 0x0001, lambda h: k32.TerminateProcess(h, 1))
+
+
+def _add_descendants(job: int, root: int, root_started: int) -> None:
+    """Windows: put the processes descended from `root` that aren't in `job` into it. One that
+    can't be (it has a job of its own that doesn't fit) is left as it is."""
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    k32.IsProcessInJob.argtypes = [
+        wintypes.HANDLE,
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.BOOL),
+    ]
+
+    def add(handle: int) -> None:
+        inside = wintypes.BOOL()
+        if k32.IsProcessInJob(handle, job, ctypes.byref(inside)) and not inside.value:
+            k32.AssignProcessToJobObject(job, handle)
+
+    # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+    _each_descendant(root, root_started, 0x0100 | 0x0001, add)
+
+
+def _each_descendant(
+    root: int, root_started: int, access: int, act: Callable[[int], object]
+) -> None:
+    """Windows: call `act` with a handle of every process descended from `root`, parents first (a
+    process keeps its parent's id after that has ended). A process that started before its
+    recorded parent is another one that got a reused id, and is left alone."""
     import ctypes
     from ctypes import wintypes
 
@@ -363,7 +421,6 @@ def _kill_descendants(root: int, root_started: int) -> None:
     k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
     k32.OpenProcess.restype = wintypes.HANDLE
     k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
     k32.CloseHandle.argtypes = [wintypes.HANDLE]
 
     snap = k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
@@ -388,8 +445,8 @@ def _kill_descendants(root: int, root_started: int) -> None:
             if pid in seen:
                 continue
             seen.add(pid)
-            # PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION
-            handle = k32.OpenProcess(0x0001 | 0x1000, False, pid)
+            # PROCESS_QUERY_LIMITED_INFORMATION, to see when it started
+            handle = k32.OpenProcess(access | 0x1000, False, pid)
             if not handle:
                 continue
             try:
@@ -397,12 +454,12 @@ def _kill_descendants(root: int, root_started: int) -> None:
                 if started is None or started < parent_started:
                     continue
                 todo.append((pid, started))
-                k32.TerminateProcess(handle, 1)
+                act(handle)
             finally:
                 k32.CloseHandle(handle)
 
 
-def _win_job(proc: subprocess.Popen[bytes]) -> int | None:
+def _set_limits(job: int, flags: int) -> bool:
     import ctypes
     from ctypes import wintypes
 
@@ -430,14 +487,24 @@ def _win_job(proc: subprocess.Popen[bytes]) -> int | None:
         ]
 
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.CreateJobObjectW.restype = wintypes.HANDLE
-    k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
     k32.SetInformationJobObject.argtypes = [
         wintypes.HANDLE,
         ctypes.c_int,
         ctypes.c_void_p,
         wintypes.DWORD,
     ]
+    info = Extended()
+    info.BasicLimitInformation.LimitFlags = flags
+    return bool(k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)))
+
+
+def _win_job(proc: subprocess.Popen[bytes]) -> int | None:
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = wintypes.HANDLE
+    k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
     k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     k32.CloseHandle.argtypes = [wintypes.HANDLE]
     ctypes.windll.kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
@@ -446,9 +513,7 @@ def _win_job(proc: subprocess.Popen[bytes]) -> int | None:
     job = k32.CreateJobObjectW(None, None)
     if not job:
         return None
-    info = Extended()
-    info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-    ok = k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))
+    ok = _set_limits(job, 0x2000)  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
     # Processes the shell starts from here on are in the job too.
     if not ok or not k32.AssignProcessToJobObject(job, int(proc._handle)):  # type: ignore[attr-defined]
         k32.CloseHandle(job)
@@ -501,7 +566,7 @@ def _run(
     cwd: Path,
     timeout: float,
     cap: int,
-    jobs: list[_Job],
+    jobs: list[Job],
     halt: Halt,
 ) -> CommandOutput:
     """Run `argv` (made with a scratch folder that is deleted afterwards)."""
@@ -518,7 +583,7 @@ def _run(
             creationflags=_NO_WINDOW,
             start_new_session=sys.platform != "win32",
         )
-        job = _Job(proc)
+        job = Job(proc)
         jobs.append(job)
         if halt.is_set():  # stopped while it was starting
             job.kill()
@@ -581,7 +646,7 @@ async def run_command(
 async def _start(
     argv: Callable[[Path], list[str]], env: dict[str, str], cwd: Path, limit: float, cap: int
 ) -> CommandOutput:
-    jobs: list[_Job] = []
+    jobs: list[Job] = []
 
     def kill() -> None:
         for j in jobs:

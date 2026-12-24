@@ -307,6 +307,28 @@ async def test_edit_keeps_windows_line_ends_and_bom(project: Path) -> None:
     assert f.read_bytes() == b"\xef\xbb\xbf1\r\n2\r\nthree\r\n"
 
 
+@pytest.mark.parametrize(
+    ("was", "content", "now"),
+    [
+        (b"a\r\nb\r\n", "a\nc\n", b"a\r\nc\r\n"),
+        (b"a\r\nb\r\n", "a\r\nc\n", b"a\r\nc\r\n"),  # not doubled
+        (b"\xef\xbb\xbfa\r\nb", "a\nc", b"\xef\xbb\xbfa\r\nc"),
+        (b"\xef\xbb\xbfa\n", "\ufeffc\n", b"\xef\xbb\xbfc\n"),
+        (b"a\nb\n", "a\nc\n", b"a\nc\n"),
+        (b"a\r\nb\n", "a\nc\n", b"a\nc\n"),  # both kinds: none to keep
+        (b"a", "a\nc\n", b"a\nc\n"),
+    ],
+)
+async def test_write_keeps_line_ends_and_bom(
+    project: Path, was: bytes, content: str, now: bytes
+) -> None:
+    f = project / "win.txt"
+    f.write_bytes(was)
+    r = await call("write_file", project, path="win.txt", content=content)
+    assert r.ok, r.text
+    assert f.read_bytes() == now and r.meta["bytes"] == len(now)
+
+
 # --- in the registry and replies -------------------------------------------------------
 
 

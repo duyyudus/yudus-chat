@@ -39,6 +39,7 @@ from .. import workspace
 from ..chat_files import IMAGE_TYPES, OWN_NAMES, UPLOADS, write_upload
 from ..settle import Halt, settled, to_end
 from .registry import Tool, ToolContext, ToolResult
+from .run_command import Job
 
 ENV_DIRNAME = "python-env"
 OUTPUT_CAP = 20_000
@@ -452,6 +453,7 @@ def _run_snippet(
 ) -> RunOutput:
     halt = halt or Halt()
     home = tempfile.mkdtemp(prefix="yudus-py-")
+    job: Job | None = None
     try:
         code_path = Path(home, "snippet.py")
         result_path = Path(home, ".result")
@@ -481,6 +483,7 @@ def _run_snippet(
             start_new_session=sys.platform != "win32",
         )
         started.append(proc)
+        job = Job(proc)  # Windows ends it with the app, if that dies
         if halt.is_set():  # stopped while it was starting
             _kill(proc)
         out: dict[str, tuple[bytes, bool]] = {}
@@ -557,6 +560,8 @@ def _run_snippet(
             made,
         )
     finally:
+        if job is not None:
+            job.close(keep=True)  # the code may have opened a program for the user
         shutil.rmtree(home, ignore_errors=True)
 
 

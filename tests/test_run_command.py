@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -16,7 +18,7 @@ from fastapi.testclient import TestClient
 
 from test_tools import client  # noqa: F401 (fixture)
 from yudus_chat.generation import tool_guidance
-from yudus_chat.tools import default_registry
+from yudus_chat.tools import default_registry, run_python
 from yudus_chat.tools import files as ft
 from yudus_chat.tools import run_command as rc
 from yudus_chat.tools.registry import CallRunner, ToolContext, ToolResult
@@ -261,3 +263,56 @@ async def test_stop_while_the_program_starts(
     assert procs[0].poll() is not None
     await asyncio.sleep(3)
     assert not (tmp_path / "late.txt").exists()
+
+
+DIES = """
+import asyncio, os, sys, threading, time
+from pathlib import Path
+from yudus_chat.tools import run_command as rc, run_python as rp
+
+folder, tool = Path(sys.argv[1]), sys.argv[2]
+code = "import time\\nfor i in range(60): open('ticks.txt', 'a').write('x'); time.sleep(0.2)"
+(folder / "tick.py").write_text(code)
+
+def die():
+    while not (folder / "ticks.txt").exists():
+        time.sleep(0.05)
+    time.sleep(1)
+    os._exit(1)
+
+threading.Thread(target=die, daemon=True).start()
+if tool == "run_command":
+    shell = rc.find_shell("auto")
+    call = "& " if shell.kind == "powershell" else ""
+    asyncio.run(rc.run_command(shell, f"{call}'{sys.executable}' tick.py", folder, 60))
+else:
+    start = "import subprocess, sys; subprocess.run([sys.executable, 'tick.py'])"
+    asyncio.run(rp.run_code(Path(sys.executable), start, 60, work_dir=folder))
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows ends them with the app")
+@pytest.mark.parametrize("tool", ["run_command", "run_python"])
+def test_what_runs_ends_when_the_app_dies(tmp_path: Path, tool: str) -> None:
+    app = subprocess.run([sys.executable, "-c", DIES, str(tmp_path), tool], timeout=60)
+    assert app.returncode == 1
+    time.sleep(0.5)
+    ticks = (tmp_path / "ticks.txt").read_text()
+    time.sleep(1.5)
+    assert (tmp_path / "ticks.txt").read_text() == ticks
+
+
+async def test_python_may_leave_a_program_open(tmp_path: Path) -> None:
+    """As when it opens a file for the user: only the app's end or Stop takes that along."""
+    code = (
+        "import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', "
+        "'import time; time.sleep(20)'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+        "print(p.pid)"
+    )
+    out = await run_python.run_code(Path(sys.executable), code, 30, work_dir=tmp_path)
+    pid = int(out.stdout)
+    try:
+        await asyncio.sleep(0.5)
+        assert _alive(pid)
+    finally:
+        os.kill(pid, signal.SIGTERM)

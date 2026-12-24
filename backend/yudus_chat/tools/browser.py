@@ -204,6 +204,14 @@ def _changes(old: list[str], new: list[str]) -> tuple[list[str], int]:
     return added, gone
 
 
+UNCHANGED = "Nothing in the page's text changed."
+# A site may take seconds to make a file, and nothing on the page tells of it.
+MAYBE_LATER = (
+    " If this should give a file, it may still be on its way: call browser_save without ref, url "
+    "and offer to wait for it."
+)
+
+
 async def _after(browser: ChatBrowser, done: list[str]) -> str:
     """After acting: only what changed, if it is still the same page and most of it stayed."""
     seen = browser.seen
@@ -220,7 +228,7 @@ async def _after(browser: ChatBrowser, done: list[str]) -> str:
     browser.seen = (url, lines)
     head = [*done, *_head(browser, page)]
     if not added and not gone:
-        return "\n".join([*head, "Nothing in the page's text changed."])
+        return "\n".join([*head, UNCHANGED])
     if gone:
         s = "s are" if gone > 1 else " is"
         head.append(f"{gone} line{s} gone or changed.")
@@ -818,7 +826,17 @@ async def browser_act(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
                 + (f" ({left} not done)" if left else "")
             )
         try:
+            told = [d for d in browser.downloads if d.told]
             text = await _after(browser, lines)
+            offered = any(d.told and d not in told for d in browser.downloads)
+            pressed = steps[-1]["action"] in ("click", "press") or steps[-1]["enter"]
+            if (
+                text.endswith(UNCHANGED)
+                and pressed
+                and not (offered or failed)
+                and browser.has_folder
+            ):
+                text += MAYBE_LATER
         except (BrowserError, CdpError) as exc:
             # What was done is done, whether or not the page can be read now.
             text = "\n".join([*lines, f"The page couldn't be read after that: {exc}"])

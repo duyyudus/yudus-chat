@@ -108,6 +108,8 @@ async def _serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
         "</button><button onclick=\"this.textContent='Shown'\">Show</button>",
         "/confirm": "<title>Two</title><button onclick=\"this.textContent='Ordered'\">Confirm "
         "order</button>",
+        "/export": "<title>Late</title><button onclick=\"setTimeout(()=>{location='/file'},"
+        '2500)">Export</button>',
         "/framed": FRAMED,
         "/notice": NOTICE,
         "/deep": "<button onclick=\"this.textContent='Deep done'\">Deep</button>",
@@ -2127,3 +2129,26 @@ async def test_names_that_are_taken_do_not_click_again(
 async def _middle(chat: Any, number: int) -> dict[str, float]:
     place = await chat.locate(chat.tab, number)
     return {"x": place["x"], "y": place["y"]}
+
+
+async def test_a_click_that_changes_nothing_may_give_a_file_later(
+    ctx: ToolContext, site: str, tmp_path: Path
+) -> None:
+    async def click(name: str) -> str:
+        return (await act(ctx, {"action": "click", "ref": ref(text, name)})).text
+
+    ctx = replace(ctx, work_dir=tmp_path, own_folder=True)
+    ctx.browser.has_folder = True
+    text = (await tool.browser_open({"url": site + "/export"}, ctx)).text
+    assert tool.MAYBE_LATER in await click("Export")
+    res = await tool.browser_save({}, ctx)
+    assert res.ok and (tmp_path / "data.csv").read_text() == "data", res.text
+    text = (await tool.browser_open({"url": site + "/files"}, ctx)).text
+    said = await click("Export")
+    assert "made.csv" in said and tool.MAYBE_LATER not in said
+    # Without a folder there is no browser_save to call.
+    ctx = replace(ctx, work_dir=None)
+    ctx.browser.has_folder = False
+    text = (await tool.browser_open({"url": site + "/export"}, ctx)).text
+    said = await click("Export")
+    assert tool.UNCHANGED in said and tool.MAYBE_LATER not in said
