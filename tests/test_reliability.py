@@ -2927,6 +2927,28 @@ def test_an_old_try_to_keep_a_chat_that_comes_late_is_left_out(
     assert c.post(f"{url}/keep", json={"attempt": 1}).json()["temporary"] is False
 
 
+def test_an_old_change_of_the_settings_that_comes_late_is_left_out(
+    temp: tuple[TestClient, str],
+) -> None:
+    c, url = temp
+
+    def change(n: int, by: str = "one", **what: Any) -> int:
+        return c.patch(url, json={**what, "edit": {"by": by, "n": n}}).status_code
+
+    assert change(2, system_prompt="new") == 200
+    assert change(1, system_prompt="old", tools={"web_search": False}) == 409
+    chat = c.get(url).json()
+    assert chat["system_prompt"] == "new" and chat["tools"] is None
+    # An empty one only tells what there is, but nothing older can come after it. Another client
+    # has its own numbers, and saving the chat doesn't start them again.
+    assert change(4) == 200
+    assert change(1, by="two", system_prompt="other") == 200
+    assert c.post(f"{url}/keep", json={"attempt": 1}).status_code == 200
+    assert change(3, system_prompt="old") == 409
+    assert c.get(url).json()["system_prompt"] == "other"
+    assert change(5, system_prompt="newest") == 200
+
+
 def test_a_chat_gets_the_id_it_was_asked_for_with(app: TestClient, cid: str) -> None:
     ep = app.get(f"/api/chats/{cid}").json()["endpoint_id"]
     for temporary, new_id in ((False, IDS[0]), (True, IDS[1])):
@@ -3768,3 +3790,27 @@ def test_a_chat_says_what_its_reply_was_sent_for(
         assert waiting(app, cid) == ["c2"]
         app.post(f"{url}/stop", json={"message_id": IDS[1]})
         second.result(10)
+
+
+def test_a_reply_says_which_folder_it_worked_in(
+    app: TestClient, llm: FakeLLM, cid: str, marks: list[int], tmp_path: Path
+) -> None:
+    """Also after the chat got another one, while it was written and once it is done."""
+    url = f"/api/chats/{cid}"
+    work = tmp_path / "another"
+    work.mkdir()
+    app.patch(url, json={"work_dir": None}).raise_for_status()
+    for where, then in (("", str(work)), (str(work), "")):
+        llm.reply(*call_chunks(("c1", "mark", {})))
+        with ThreadPoolExecutor(1) as pool:
+            sent = pool.submit(app.post, f"{url}/messages", json={"content": "x"})
+            until(lambda: waiting(app, cid))
+            app.patch(url, json={"work_dir": then or None})
+            during = app.get(url).json()
+            app.post(f"{url}/stop")
+            events = parse_sse(sent.result(10).text)
+        assert (during["work_dir"] or "") == then
+        assert during["messages"][-1]["stats"]["folder"] == where
+        [start] = [d for e, d in events if e == "message_start"]
+        assert start["folder"] == where
+        assert app.get(url).json()["messages"][-1]["stats"]["folder"] == where

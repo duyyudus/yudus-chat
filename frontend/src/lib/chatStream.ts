@@ -18,6 +18,7 @@ export type ChatEvent =
       parent_id: string;
       model: string;
       created_at?: string;
+      folder?: string | null;
     }
   | { type: "reasoning_delta"; text: string }
   | { type: "content_delta"; text: string }

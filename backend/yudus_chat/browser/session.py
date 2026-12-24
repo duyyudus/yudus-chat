@@ -29,7 +29,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -126,6 +126,7 @@ class Download:
     path: Path
     size: int = 0
     total: int = 0
+    tab: str = ""  # the tab whose page offered it, maybe one opened just for this
     told: bool = False  # the model knows of it
     problem: str = ""
     done: asyncio.Event = field(default_factory=asyncio.Event)
@@ -204,6 +205,7 @@ class Browsers:
         self.agent = ""
         self.sessions: dict[str, ChatBrowser] = {}
         self._popups: dict[str, ChatBrowser] = {}  # tabs that pages opened
+        self.openers: dict[str, str] = {}  # and the tab that opened each
         self._process: subprocess.Popen[bytes] | None = None
         self._proxy: GuardedProxy | None = None
         # The app's port, the proxy's and the browser's own controls: a page that reached them
@@ -326,16 +328,25 @@ class Browsers:
                     for chat in self.chats.values():
                         if any(t.target == opener for t in chat.tabs):
                             self._popups[info["targetId"]] = chat
+                            self.openers[info["targetId"]] = opener
                             chat.popup(info["targetId"])
             elif method in ("Target.targetDestroyed", "Target.targetCrashed"):
                 for chat in self.chats.values():
                     chat.lost(params["targetId"])
             elif method == "Browser.downloadWillBegin":
                 frame, guid = params.get("frameId", ""), params["guid"]
-                owner = self._popups.get(frame) or next(
-                    (c for c in self.chats.values() if any(t.has(frame) for t in c.tabs)), None
-                )
-                if owner is None or not owner.offered(params):
+                owner, tab = self._popups.get(frame), frame
+                if owner is None:
+                    owner, tab = next(
+                        (
+                            (c, t.target)
+                            for c in self.chats.values()
+                            for t in c.tabs
+                            if t.has(frame)
+                        ),
+                        (None, ""),
+                    )
+                if owner is None or not owner.offered(params, tab):
                     self.later(self.cancel(guid))
             elif method == "Browser.downloadProgress":
                 for chat in self.chats.values():
@@ -395,6 +406,7 @@ class Browsers:
             chat.stopped()
         self.sessions.clear()
         self._popups.clear()
+        self.openers.clear()
         cdp, process, proxy = self.cdp, self._process, self._proxy
         self.cdp = self._process = self._proxy = None
         if cdp is not None:
@@ -742,8 +754,8 @@ class ChatBrowser:
 
     # --- files that pages offer ------------------------------------------------------------
 
-    def offered(self, params: dict[str, Any]) -> bool:
-        """A page starts a download. False if it isn't taken."""
+    def offered(self, params: dict[str, Any], tab: str) -> bool:
+        """The page in `tab` starts a download. False if it isn't taken."""
         name = str(params.get("suggestedFilename") or "file")
         if not self.has_folder:
             self.notes.append(
@@ -758,10 +770,19 @@ class ChatBrowser:
             self.downloads.remove(old)
             self.browsers.later(self.drop(old))
         guid = params["guid"]
-        self.downloads.append(
-            Download(guid, name, str(params.get("url") or ""), self.browsers.held / guid)
-        )
+        url = str(params.get("url") or "")
+        self.downloads.append(Download(guid, name, url, self.browsers.held / guid, tab=tab))
         self.tell()
+        return True
+
+    def offers(self, tab: Tab, d: Download, before: Collection[str] = ()) -> bool:
+        """Whether a file comes from a tab, or from one that it opened, but not from any that was
+        there `before`."""
+        at = d.tab
+        while at != tab.target:
+            if at in before or at not in self.browsers.openers:
+                return False
+            at = self.browsers.openers[at]
         return True
 
     def progress(self, params: dict[str, Any]) -> None:

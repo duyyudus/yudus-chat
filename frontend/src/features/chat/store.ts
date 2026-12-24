@@ -11,6 +11,7 @@ import { persist } from "zustand/middleware";
 import { useUi } from "@/app/ui";
 import { nothing, type Typed } from "@/features/composer/attach";
 import {
+  checkFolder,
   createChat,
   discardChat,
   getChat,
@@ -38,6 +39,7 @@ import { streamChat, type ChatEvent, type StreamRequest, type Usage } from "@/li
 import type { PendingFile } from "@/lib/files";
 import { chatsKey, queryClient, refreshChatList } from "@/lib/queryClient";
 import { permissions, type Answer } from "./permissions";
+import { within } from "@/lib/within";
 import { childrenIndex, newestLeaf, pathTo } from "./tree";
 
 export interface Selection {
@@ -121,6 +123,8 @@ export interface Msg {
   skill?: { name: string; text: string };
   /** The user undid this reply's file changes. */
   undone?: boolean;
+  /** The picked folder a reply worked in, "" for the chat's own; not known for older ones. */
+  folder?: string;
 }
 
 export interface Draft {
@@ -129,7 +133,7 @@ export interface Draft {
   tools: ToolSwitches | null;
   /** Skills switched on or off for this chat; others follow Settings. */
   skills?: ToolSwitches | null;
-  /** The folder to work in (checked already); a temporary chat can't have one. */
+  /** The folder to work in, as the user gave it; a temporary chat can't have one. */
   work_dir?: string | null;
 }
 
@@ -165,9 +169,11 @@ export interface ChatState {
   keepState: "asked" | "unsure" | null;
   /** Tools that may run without asking: it isn't known (yet) what became of "Always allow". */
   maybeAllowed: string[];
-  /** Settings changed while the chat was made that the backend doesn't have (yet). `chat` has them
-   *  as the user chose. */
-  unsaved: { saving: boolean; error: string | null } | null;
+  /** Why a new chat can't work in the folder of its draft. */
+  folderErr: string | null;
+  /** Settings that the backend doesn't have (yet). `chat` has them as the user chose. No reply
+   *  begins before they are saved. `folder`: it is one of them. */
+  unsaved: { saving: boolean; error: string | null; folder?: true } | null;
   /** What became of the user's answers to tool calls, by question (`approvalId`). */
   answers: Record<string, Answer>;
 
@@ -214,6 +220,8 @@ export interface ChatState {
   ) => Promise<void>;
   /** Try to save the `unsaved` settings again, or go back to what the backend has. */
   retrySettings: (discard?: boolean) => void;
+  /** Work in another folder; null or empty: the chat's own. */
+  setFolder: (path: string | null) => void;
   keep: () => Promise<void>;
   /** Forget the open chat without touching the backend (it was deleted elsewhere). */
   dropIfOpen: (chatIds: string[]) => void;
@@ -226,12 +234,18 @@ export interface Unsent {
   edit?: { parentId: string | null; attachments: Attached[] };
 }
 
-/** Settings that the user changed while their chat was made, until the backend has them. */
+/** Settings of a chat that the user changed, until the backend has them. */
 interface Owed {
   patch: Partial<Draft>;
-  saving: boolean;
+  /** The requests under way, until they are over. */
+  saving: Promise<void> | null;
   error: string | null;
 }
+/** Numbers the changes, so that one that comes late can't undo a newer one. */
+const editor = crypto.randomUUID();
+let edits = 0;
+/** What stands between a message and its chat. */
+class NotSaved extends Error {}
 const isSetting = (key: string) =>
   ["system_prompt", "params", "tools", "skills", "work_dir"].includes(key);
 
@@ -251,6 +265,7 @@ const blank = () => ({
   prefill: null,
   typed: nothing(),
   unsaved: null,
+  folderErr: null,
   unsent: null,
   held: false,
   keepState: null,
@@ -272,31 +287,6 @@ const realId = (temp: string) => temp.slice(4).replaceAll("-", "");
 const nowIso = () => new Date().toISOString();
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-
-/** What `ask` returns, if that is there in time and before `stop`; else it is given up. */
-const within = async <T>(
-  ms: number,
-  ask: (signal: AbortSignal) => Promise<T>,
-  stop?: AbortSignal,
-): Promise<T> => {
-  stop?.throwIfAborted();
-  const ctrl = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, no) => {
-    const giveUp = (why: unknown) => {
-      no(why);
-      ctrl.abort();
-    };
-    timer = setTimeout(() => giveUp(new Error("No answer")), ms);
-    stop?.addEventListener("abort", () => giveUp(stop.reason), { signal: ctrl.signal });
-  });
-  try {
-    return await Promise.race([ask(ctrl.signal), late]);
-  } finally {
-    clearTimeout(timer);
-    ctrl.abort(); // nobody listens to it any more
-  }
-};
 
 const nextFrame: (cb: () => void) => void =
   typeof requestAnimationFrame === "function"
@@ -362,6 +352,7 @@ export function fromServer(m: ServerMessage): Msg | null {
   if (s.context_trimmed) msg.contextTrimmed = s.context_trimmed;
   if (s.compaction) msg.compacted = s.compaction.summary;
   if (s.undone) msg.undone = true;
+  if (s.folder !== undefined) msg.folder = s.folder;
   if (s.think_ms != null) msg.thinkMs = s.think_ms;
   if (s.completion_tokens != null || s.tok_per_s != null) {
     msg.usage = {
@@ -522,6 +513,8 @@ const chatState =
       /** A message waits for it. */
       wanted: boolean;
       chat: Promise<ChatMeta>;
+      /** Settings changed since it was asked for. */
+      changed: () => Partial<Draft>;
     }
     let making: Making | null = null;
     /** What a chat made now would be like. */
@@ -550,50 +543,69 @@ const chatState =
       const chatId = get().chat?.id;
       const maybeAllowed = chatId ? permissions.maybe(chatId) : [];
       const late = chatId ? owed.get(chatId) : undefined;
-      const unsaved = late ? { saving: late.saving, error: late.error } : null;
+      const folder = late && "work_dir" in late.patch ? { folder: true as const } : {};
+      const unsaved = late ? { saving: !!late.saving, error: late.error, ...folder } : null;
       set({ answers: permissions.answers(), maybeAllowed, unsaved });
     };
     const owed = new Map<string, Owed>();
-    /** The chat with the settings that are still to be saved. What the backend has isn't. */
-    const asChosen = (chat: ChatMeta): ChatMeta => {
-      const late = owed.get(chat.id);
-      if (!late) return chat;
-      // One on its way may still change what the backend has.
-      if (!late.saving) {
-        const has = new Map(Object.entries(chat));
-        late.patch = Object.fromEntries(
-          Object.entries(late.patch).filter(
-            ([k, v]) => JSON.stringify(v) !== JSON.stringify(has.get(k) ?? null),
-          ),
-        );
-        if (!Object.keys(late.patch).length) owed.delete(chat.id);
-      }
-      return { ...chat, ...late.patch } as ChatMeta;
+    /** The chat with the settings that are still to be saved. */
+    const asChosen = (chat: ChatMeta) => ({ ...chat, ...owed.get(chat.id)?.patch }) as ChatMeta;
+    const owe = (chatId: string, patch: Partial<Draft>) => {
+      if (!Object.keys(patch).length) return;
+      const late = owed.get(chatId) ?? { patch: {}, saving: null, error: null };
+      late.patch = { ...late.patch, ...patch };
+      owed.set(chatId, late);
     };
-    /** Save them, one request after the other. */
-    const saveOwed = async (chatId: string) => {
-      const late = owed.get(chatId);
-      if (!late || late.saving) return;
-      late.saving = true;
-      try {
-        while (owed.get(chatId) === late) {
-          publish();
-          const patch = { ...late.patch };
-          const asked = permissions.now();
-          const said = await within(15_000, (signal) => updateChat(chatId, patch, signal));
-          // Unless it was changed again meanwhile. The backend may write it another way.
-          const left = Object.entries(late.patch).filter(([k, v]) => v !== patch[k as keyof Draft]);
-          late.patch = Object.fromEntries(left);
-          if (!left.length) owed.delete(chatId);
-          late.error = null;
-          learn(said, asked);
+    /** Change a chat's settings. Asked again if there is no answer, which does no harm. */
+    const change = async (chatId: string, patch: Partial<Draft>): Promise<[ChatMeta, number]> => {
+      for (let n = 1; ; n++) {
+        const asked = permissions.now();
+        const numbered = { ...patch, edit: { by: editor, n: ++edits } };
+        try {
+          return [await within(15_000, (s) => updateChat(chatId, numbered, s)), asked];
+        } catch (e) {
+          if (e instanceof ApiError || n === 2) throw e;
+          await sleep(1000);
         }
-      } catch (e) {
-        late.error = e instanceof ApiError ? e.message : "No answer";
-        void look(chatId); // they may be saved all the same
-      } finally {
-        late.saving = false;
-        publish();
+      }
+    };
+    /** Save them, one request after the other; or go back to what is saved. An error is shown. */
+    const saveOwed = (chatId: string, back = false): Promise<void> => {
+      const late = owed.get(chatId);
+      if (!late) return Promise.resolve();
+      if (late.saving) return late.saving;
+      const save = async () => {
+        try {
+          while (owed.get(chatId) === late) {
+            const all: Partial<Draft> = { ...late.patch };
+            // Going back also asks: it numbers a change, so that no older one can come after it.
+            const [said, asked] = await change(chatId, back ? {} : all);
+            back = false;
+            // Unless it was changed again meanwhile. The backend may write it another way.
+            const left = Object.entries(late.patch).filter(([k, v]) => v !== all[k as keyof Draft]);
+            late.patch = Object.fromEntries(left);
+            late.error = null;
+            if (!left.length) owed.delete(chatId);
+            learn(said, asked);
+          }
+        } catch (e) {
+          late.error = e instanceof ApiError ? e.message : "No answer";
+          if (e instanceof ApiError && e.status === 404) owed.delete(chatId); // the chat is gone
+        } finally {
+          late.saving = null;
+          publish();
+        }
+      };
+      late.saving = save();
+      publish();
+      return late.saving;
+    };
+    /** Wait until the chat has its settings as chosen: a reply uses those it has when it begins. */
+    const settled = async (chatId: string, stop: AbortSignal) => {
+      while (owed.has(chatId)) {
+        await within(60_000, () => saveOwed(chatId), stop);
+        const error = owed.get(chatId)?.error;
+        if (error) throw new NotSaved(error);
       }
     };
     /** When each answer was asked for. */
@@ -1071,10 +1083,12 @@ const chatState =
               break;
             }
             case "message_start": {
+              const where = ev.folder == null ? {} : { folder: ev.folder };
               if (replyId && replyId !== ev.message_id && get().messages[replyId]) {
                 rekey(chatId, replyId, ev.message_id, {
                   parentId: ev.parent_id,
                   ...(ev.created_at ? { createdAt: ev.created_at } : {}),
+                  ...where,
                 });
               } else if (get().messages[ev.message_id]) {
                 // Re-attached after a reload, or fallen behind: the stream begins it again.
@@ -1094,6 +1108,7 @@ const chatState =
                 const m = {
                   ...placeholder(ev.parent_id, ev.model),
                   createdAt: ev.created_at ?? nowIso(),
+                  ...where,
                 };
                 set((s) => ({
                   messages: { ...s.messages, [ev.message_id]: { ...m, id: ev.message_id } },
@@ -1426,6 +1441,7 @@ const chatState =
         const leafId = endOf(messages, user.parentId, draft.from);
         return { messages, leafId, streaming: false, stopping: false };
       });
+      written.delete(user.id); // the draft has it now
       giveBack(draft.n, draft); // before what was written since
       return true;
     };
@@ -1646,16 +1662,7 @@ const chatState =
           if (!chat.temporary) void refreshChatList();
           return chat;
         }
-        const now = get().draft;
-        if (!same) {
-          // Settings changed while it was made.
-          const changed = Object.entries(now).filter(
-            ([k, v]) =>
-              (k !== "work_dir" || (!chat.temporary && !passage)) &&
-              JSON.stringify(v ?? null) !== JSON.stringify(draft[k as keyof Draft] ?? null),
-          );
-          owed.set(chat.id, { patch: Object.fromEntries(changed), saving: false, error: null });
-        }
+        owe(chat.id, made.changed());
         set({ chat: asChosen(chat), draft: emptyDraft(), prefill: null });
         // What was given back here, if the message box hasn't taken it yet.
         for (const r of returned) if (r.now && !r.chatId) r.chatId = chat.id;
@@ -1669,6 +1676,14 @@ const chatState =
       };
       const made: Making = {
         ...{ id: newId, from: mine, settings: JSON.stringify(settings), wanted: true },
+        changed: () =>
+          Object.fromEntries(
+            Object.entries(get().draft).filter(
+              ([k, v]) =>
+                (k !== "work_dir" || (!settings.temporary && !passage)) &&
+                JSON.stringify(v ?? null) !== JSON.stringify(draft[k as keyof Draft] ?? null),
+            ),
+          ),
         chat: Promise.resolve().then(make),
       };
       making = made;
@@ -1710,6 +1725,7 @@ const chatState =
           underway.delete(n);
           return;
         }
+        await settled(chat.id, ctrl.signal);
         // Upload, then point the optimistic message's files at the stored ones.
         for (const { id } of user.attachments) {
           const f = draft.files.find((f) => f.key === id);
@@ -1728,6 +1744,7 @@ const chatState =
             ),
           }));
         }
+        await settled(chat.id, ctrl.signal); // they may have been changed since
       } catch (e) {
         if (left()) {
           // Its text is there again when the user comes back.
@@ -1737,7 +1754,7 @@ const chatState =
         }
         underway.delete(n);
         sending = null;
-        if (ctrl.signal.aborted) {
+        if (ctrl.signal.aborted || e instanceof NotSaved) {
           unsend(); // stopped before the backend had the message
           return;
         }
@@ -1785,6 +1802,9 @@ const chatState =
         queue({ n: message.n, chatId: open.chatId, message, unsure: open.id });
       }
       saveUnsent();
+      // Known by now: the chat may be opened from the list before the answer is there.
+      if (making?.from === view && making.wanted) owe(making.id, making.changed());
+      get().typed.reading.forEach((r) => r.stop());
       for (const r of returned) r.now = false;
       controller = letGo = halt = null;
       chosen = null;
@@ -1827,7 +1847,10 @@ const chatState =
       setTemporary(on) {
         // A temporary chat keeps nothing on disk, so it can't work in a folder.
         if (!get().chat && !get().streaming && !get().loading)
-          set((s) => ({ temporary: on, draft: on ? { ...s.draft, work_dir: null } : s.draft }));
+          set((s) => ({
+            temporary: on,
+            ...(on ? { draft: { ...s.draft, work_dir: null }, folderErr: null } : {}),
+          }));
       },
 
       async send(text, selection, files = []) {
@@ -1900,7 +1923,28 @@ const chatState =
         if (!parentId || isTemp(parentId)) return;
         if (mustWait({ text: "", files: [] })) return;
         const reply = placeholder(parentId, selection.modelId);
+        const before = get().leafId;
         addMsgs(reply);
+        if (owed.has(chat.id)) {
+          const ctrl = new AbortController();
+          sending = ctrl;
+          set({ streaming: true, stopping: false, stopFailed: false });
+          const mine = view;
+          const error = await settled(chat.id, ctrl.signal).then(
+            () => null,
+            (e: unknown) => e,
+          );
+          if (view !== mine) return;
+          sending = null;
+          if (error) {
+            set((s) => {
+              const messages = { ...s.messages };
+              delete messages[reply.id];
+              return { messages, leafId: before, streaming: false, stopping: false };
+            });
+            return;
+          }
+        }
         await run(
           {
             kind: "regenerate",
@@ -1987,14 +2031,13 @@ const chatState =
               skills: patch.skills !== undefined ? patch.skills : s.draft.skills,
               work_dir: patch.work_dir !== undefined ? patch.work_dir : s.draft.work_dir,
             },
-            ...(patch.work_dir ? { temporary: false } : {}),
+            ...(patch.work_dir !== undefined ? { folderErr: null } : {}),
           }));
           return;
         }
-        const late = owed.get(chat.id);
-        if (late && Object.keys(patch).every(isSetting)) {
-          late.patch = { ...late.patch, ...(patch as Partial<Draft>) };
-          set({ chat: { ...chat, ...late.patch } as ChatMeta });
+        if (Object.keys(patch).every(isSetting)) {
+          owe(chat.id, patch as Partial<Draft>);
+          set({ chat: asChosen(chat) });
           return saveOwed(chat.id);
         }
         const asked = permissions.now();
@@ -2008,13 +2051,35 @@ const chatState =
         }
       },
 
+      setFolder(path) {
+        // It counts from now on. The backend checks it when it is saved, or the chat is made.
+        const wanted = path?.trim() || null;
+        const isNew = !get().chat;
+        if (isNew && get().temporary) return;
+        void get().update({ work_dir: wanted });
+        if (!isNew || !wanted) return;
+        // For a new chat that is later, so ask now what it will say: only to show it.
+        const { place } = get();
+        const isStill = () => {
+          const s = get();
+          return s.place === place && !s.chat && s.draft.work_dir === wanted;
+        };
+        within(15_000, (signal) => checkFolder(wanted, signal)).then(
+          ({ path: whole }) => {
+            if (isStill() && !making) {
+              set((s) => ({ draft: { ...s.draft, work_dir: whole }, folderErr: null }));
+            }
+          },
+          (e: unknown) => {
+            if (isStill() && e instanceof ApiError) set({ folderErr: e.message });
+          },
+        );
+      },
+
       retrySettings(discard = false) {
         const chat = get().chat;
         if (!chat) return;
-        if (!discard) return void saveOwed(chat.id);
-        owed.delete(chat.id);
-        publish();
-        void look(chat.id);
+        void saveOwed(chat.id, discard);
       },
 
       async keep() {

@@ -16,6 +16,7 @@ import {
 } from "@/components/icons";
 import { BlobImage } from "@/components/BlobImage";
 import { Markdown } from "@/components/Markdown";
+import { FileLinkContext, useLinksIn } from "@/features/preview/store";
 import { attachmentUrl } from "@/lib/api";
 import type { Sources } from "@/lib/citations";
 import { copyText } from "@/lib/clipboard";
@@ -552,7 +553,16 @@ interface AssistantProps {
   onReconnect?: () => void;
 }
 
-export function AssistantReply({
+export function AssistantReply(props: AssistantProps) {
+  const links = useLinksIn(props.message.folder);
+  return (
+    <FileLinkContext.Provider value={links}>
+      <ReplyBody {...props} />
+    </FileLinkContext.Provider>
+  );
+}
+
+function ReplyBody({
   message,
   branch,
   canRegenerate,

@@ -77,6 +77,7 @@ const msg = (
 });
 
 const state = () => useChat.getState();
+const tick = () => new Promise((r) => setTimeout(r));
 const path = () => pathTo(state().messages, state().leafId);
 
 async function settled() {
@@ -1708,7 +1709,6 @@ describe("chat store", () => {
   });
 
   describe("after Stop while the chat is made", () => {
-    const tick = () => new Promise((r) => setTimeout(r, 20));
     type Made = { new_id: string; temporary: boolean; system_prompt?: string };
     /** Chats whose making is answered by `answer`. */
     function setUp() {
@@ -1778,12 +1778,13 @@ describe("chat store", () => {
 
     /** A chat whose prompt is changed while it is made; `patch` answers saving that. */
     type Patch = (body: object, save: () => Response) => Response | Promise<Response>;
-    async function changed(patch: Patch, look?: Promise<void>) {
+    async function changed(patch: Patch) {
       const has = { system_prompt: null as string | null };
       let make!: () => void;
       let id = "";
       const chat = () => meta({ id, ...has });
       const patches: Record<string, unknown>[] = [];
+      const numbers: number[] = [];
       const answers = async (url: string, init: RequestInit = {}) => {
         const body = init.body ? JSON.parse(init.body as string) : {};
         if (url === "/api/chats" && init.method === "POST") {
@@ -1792,14 +1793,15 @@ describe("chat store", () => {
           return Response.json(chat(), { status: 201 });
         }
         if (init.method === "PATCH") {
-          patches.push(body);
-          return patch(body, () => {
-            Object.assign(has, body);
+          const { edit, ...rest } = body;
+          patches.push(rest);
+          numbers.push(edit.n);
+          return patch(rest, () => {
+            Object.assign(has, rest);
             return Response.json(chat());
           });
         }
         if (url === `/api/chats/${id}`) {
-          await look;
           return Response.json({ ...chat(), messages: [] });
         }
         if (url.endsWith("/messages")) return new Promise<Response>(() => {});
@@ -1811,7 +1813,7 @@ describe("chat store", () => {
       await state().update({ system_prompt: "Be brief" });
       make();
       await vi.waitFor(() => expect(patches).toHaveLength(1));
-      return { patches, has };
+      return { patches, has, numbers };
     }
     const shown = () => state().chat!.system_prompt;
 
@@ -1828,7 +1830,6 @@ describe("chat store", () => {
         refuse ? Response.json({ detail: "Oops" }, { status: 500 }) : save(),
       );
       await vi.waitFor(() => expect(state().unsaved).toEqual({ saving: false, error: "Oops" }));
-      await tick(); // the look at what the backend has
       expect(shown()).toBe("Be brief");
       // A newer one counts instead of it.
       await state().update({ system_prompt: "Be kind" });
@@ -1840,13 +1841,18 @@ describe("chat store", () => {
       expect([shown(), has.system_prompt]).toEqual(["Be kind", "Be kind"]);
     });
 
-    it("those that were saved though the answer was lost are known to be", async () => {
-      await changed((_, save) => {
-        save();
+    it("are saved again by themselves if there is no answer", async () => {
+      let first = true;
+      const { patches, numbers } = await changed((_, save) => {
+        const answer = save();
+        if (!first) return answer;
+        first = false;
         return Promise.reject(new TypeError("Failed to fetch"));
       });
-      await vi.waitFor(() => expect(state().unsaved).toBeNull());
+      await vi.waitFor(() => expect(state().unsaved).toBeNull(), 3000);
       expect(shown()).toBe("Be brief");
+      expect(patches).toHaveLength(2);
+      expect(numbers[1]).toBeGreaterThan(numbers[0]!); // so the first can't come after it
     });
 
     it("a late answer leaves a newer change alone", async () => {
@@ -1866,19 +1872,13 @@ describe("chat store", () => {
     it("a retry that is on its way can't undo a newer change", async () => {
       const late: (() => void)[] = [];
       let first = true;
-      let see!: () => void;
-      const look = new Promise<void>((r) => (see = r));
       const { patches, has } = await changed((_, save) => {
         if (!first) return new Promise<Response>((r) => late.push(() => r(save())));
         first = false;
-        save();
-        return Promise.reject(new TypeError("Failed to fetch"));
-      }, look);
-      await vi.waitFor(() => expect(state().unsaved?.error).toBe("No answer"));
+        return Response.json({ detail: "Oops" }, { status: 500 });
+      });
+      await vi.waitFor(() => expect(state().unsaved?.error).toBe("Oops"));
       state().retrySettings();
-      await tick();
-      see(); // that they were saved the first time
-      await tick();
       void state().update({ system_prompt: "Be kind" });
       await tick();
       expect(patches).toHaveLength(2); // the newer one waits
@@ -1890,11 +1890,14 @@ describe("chat store", () => {
     });
 
     it("the user can go back to what is saved", async () => {
-      await changed(() => Response.json({ detail: "Oops" }, { status: 500 }));
+      const { patches } = await changed((body, save) =>
+        Object.keys(body).length ? Response.json({ detail: "Oops" }, { status: 500 }) : save(),
+      );
       await vi.waitFor(() => expect(state().unsaved?.error).toBe("Oops"));
       state().retrySettings(true);
       await vi.waitFor(() => expect(shown()).toBeNull());
       expect(state().unsaved).toBeNull();
+      expect(patches.at(-1)).toEqual({}); // one more, so that no older one can come after it
     });
   });
 
@@ -2007,6 +2010,193 @@ describe("chat store", () => {
     expect(names).toEqual(["a.txt", "b.txt", "b.txt", "c.txt"]);
     const sent = calls.find((c) => c.url.endsWith("/messages"))!.body;
     expect(sent).toMatchObject({ content: "b", attachments: ["id-a.txt", "id-b.txt", "id-c.txt"] });
+  });
+
+  describe("the folder of a new chat", () => {
+    const answers: Record<string, (r: Response) => void> = {};
+    beforeEach(() => {
+      mockFetch({
+        "GET /api/chats": () => Response.json([]),
+        "POST /api/folders/check": (body) =>
+          new Promise((yes) => (answers[(body as { path: string }).path] = yes)),
+      });
+      state().newChat();
+    });
+    const ok = (path: string) => answers[path]!(Response.json({ path: `C:/${path}` }));
+    const bad = (path: string) =>
+      answers[path]!(Response.json({ detail: `No ${path}` }, { status: 422 }));
+    const seen = () => [state().draft.work_dir ?? null, state().temporary, state().folderErr];
+
+    it("counts before it is checked", async () => {
+      state().setFolder(" a ");
+      expect(seen()).toEqual(["a", false, null]);
+      ok("a");
+      await vi.waitFor(() => expect(seen()).toEqual(["C:/a", false, null]));
+      state().setFolder("b");
+      bad("b");
+      await vi.waitFor(() => expect(seen()).toEqual(["b", false, "No b"]));
+      state().setFolder(null);
+      expect(seen()).toEqual([null, false, null]);
+    });
+
+    it.each([ok, bad])("a late check changes nothing that was chosen since", async (answer) => {
+      state().setFolder("a");
+      state().setFolder("b");
+      answer("a");
+      await tick();
+      expect(seen()).toEqual(["b", false, null]);
+      state().setTemporary(true);
+      answer("b");
+      await tick();
+      expect(seen()).toEqual([null, true, null]);
+      state().setTemporary(false);
+      state().setFolder("c");
+      state().newChat({ temporary: true });
+      answer("c");
+      await tick();
+      expect(seen()).toEqual([null, true, null]);
+    });
+  });
+
+  describe("a reply uses the settings as they are shown", () => {
+    const off = { web_search: false };
+    /** Two finished messages in chat `c10`, and a change of its settings that is on its way. */
+    async function saving() {
+      const has: Record<string, unknown> = {};
+      const answers: ((r?: Response) => void)[] = [];
+      const turns: unknown[] = [];
+      const chat = () => meta({ id: "c10", active_leaf_id: "b", ...has });
+      const reply = (body: unknown) => {
+        const { new_id: id, content } = body as { new_id: string; content?: string };
+        turns.push([content ?? "again", has.tools ?? null]);
+        const user = { id, parent_id: null, role: "user", content, created_at: "2026-01-01" };
+        return sse([
+          ...(content ? [["user_message", user] as [string, object]] : []),
+          ["message_start", { message_id: `r${id}`, parent_id: content ? id : "a", model: "m1" }],
+          ["done", { finish_reason: "stop" }],
+        ] as never);
+      };
+      mockFetch({
+        "GET /api/chats": () => Response.json([]),
+        "GET /api/chats/c10": () =>
+          Response.json({
+            ...chat(),
+            messages: [msg("a", null, "user", "hi", 1), msg("b", "a", "assistant", "yes", 2)],
+          }),
+        "PATCH /api/chats/c10": (body) =>
+          new Promise((yes) =>
+            answers.push((r) => {
+              if (!r) Object.assign(has, body, { edit: undefined });
+              yes(r ?? Response.json(chat()));
+            }),
+          ),
+        "POST /api/chats/c10/messages": reply,
+        "POST /api/chats/c10/messages/b/regenerate": reply,
+        "POST /api/chats/c10/regenerate": reply,
+      });
+      state().newChat();
+      await state().open("c10");
+      void state().update({ tools: off });
+      expect(state().chat!.tools).toEqual(off); // shown at once
+      await tick();
+      return { answers, turns };
+    }
+
+    it.each([
+      ["a message", () => state().send("more", sel), "more"],
+      ["an edit", () => state().edit("a", "changed", sel), "changed"],
+      ["another reply", () => state().regenerate("b", sel), "again"],
+    ])("%s waits until they are saved", async (_, act, what) => {
+      const { answers, turns } = await saving();
+      const done = act();
+      await tick();
+      expect(turns).toEqual([]);
+      expect(state().streaming).toBe(true);
+      // Also for one that comes meanwhile.
+      void state().update({ system_prompt: "Be brief" });
+      answers[0]!();
+      await vi.waitFor(() => expect(answers).toHaveLength(2));
+      expect(turns).toEqual([]);
+      answers[1]!();
+      await done;
+      expect(turns).toEqual([[what, off]]);
+    });
+
+    it.each(["refused", "stopped"])("a message comes back if that is %s", async (how) => {
+      const { answers, turns } = await saving();
+      const done = state().send("more", sel);
+      await tick();
+      if (how === "stopped") state().stop();
+      else answers[0]!(Response.json({ detail: "Oops" }, { status: 500 }));
+      await done;
+      expect(state().takeUnsent()?.text).toBe("more");
+      expect([state().streaming, turns]).toEqual([false, []]);
+      expect(state().chat!.tools).toEqual(off);
+      if (how === "stopped") answers[0]!();
+      else {
+        expect(state().unsaved?.error).toBe("Oops");
+        const again = state().send("more", sel); // tries to save them once more
+        await vi.waitFor(() => expect(answers).toHaveLength(2));
+        answers[1]!();
+        await again;
+        expect(turns).toEqual([["more", off]]);
+      }
+      await vi.waitFor(() => expect(state().unsaved).toBeNull());
+    });
+
+    it("another reply that can't be asked for leaves the old one in sight", async () => {
+      const { answers, turns } = await saving();
+      const done = state().regenerate("b", sel);
+      await tick();
+      answers[0]!(Response.json({ detail: "Oops" }, { status: 500 }));
+      await done;
+      expect(path().map((m) => m.id)).toEqual(["a", "b"]);
+      expect([state().streaming, turns]).toEqual([false, []]);
+      state().retrySettings();
+      await vi.waitFor(() => expect(answers).toHaveLength(2));
+      answers[1]!();
+      await vi.waitFor(() => expect(state().unsaved).toBeNull());
+    });
+  });
+
+  it.each(["taken out", "sent again"])("lets go of a file that is stopped and %s", async (how) => {
+    let uploads = 0;
+    mockFetch({
+      "GET /api/chats/c11": () => Response.json(meta({ id: "c11" })),
+      "GET /api/chats": () => Response.json([]),
+      "POST /api/chats/c11/attachments": () =>
+        uploads++ ? Response.json({ type: "attachment", id: "f1" }) : new Promise(() => {}),
+      "POST /api/chats/c11/messages": (body) => {
+        const { new_id: id, content } = body as { new_id: string; content: string };
+        const user = { id, parent_id: null, role: "user", content, created_at: "2026-01-01" };
+        return sse([
+          ["user_message", user],
+          ["message_start", { message_id: "a11", parent_id: id, model: "m1" }],
+          ["done", { finish_reason: "stop" }],
+        ]);
+      },
+    });
+    await state().open("c11");
+    const ref = await (async () => {
+      const f = { key: "k", name: "a.txt", mime: "text/plain", size: 1, data: "eA==" };
+      const sending = state().send("look", sel, [f] as never);
+      await tick();
+      state().stop();
+      await sending;
+      const back = state().takeUnsent()!;
+      expect(back.files[0] === (f as never)).toBe(true);
+      if (how === "sent again") await state().send(back.text, sel, back.files);
+      return new WeakRef(f);
+    })();
+    expect(uploads).toBe(how === "sent again" ? 2 : 1);
+    await tick();
+    setFlagsFromString("--expose_gc");
+    const gc = runInNewContext("gc") as () => void;
+    vi.mocked(fetch).mockClear();
+    await vi.waitFor(() => {
+      gc();
+      expect(!ref.deref()).toBe(true);
+    });
   });
 
   it("lets go of a file once its message is there", async () => {

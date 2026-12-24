@@ -417,9 +417,17 @@ export function ChatView() {
   // A saved chat has a folder, its own or a picked one: file names in it open in the preview.
   const folderChat = chat && !chat.temporary ? chat.id : null;
   const showFile = usePreview((s) => s.show);
-  const openFile = useMemo(
-    () => (folderChat ? (file: string) => showFile(folderChat, file) : null),
-    [folderChat, showFile],
+  const folderNow = chat?.work_dir ?? "";
+  const links = useMemo(
+    () =>
+      folderChat
+        ? {
+            open: (file: string, folder = folderNow) => showFile(folderChat, file, folder),
+            current: folderNow,
+            moved: null,
+          }
+        : null,
+    [folderChat, folderNow, showFile],
   );
 
   // A web page a reply made opens by itself when the reply ends, not when an old chat is opened.
@@ -432,11 +440,18 @@ export function ChatView() {
     } else if (last && last.id === live.current) {
       live.current = null;
       const page = pageMade(last);
-      if (page && folderChat && window.innerWidth >= 1024 && !usePreview.getState().browser) {
-        showFile(folderChat, page);
+      const isHere = (last.folder ?? folderNow) === folderNow;
+      if (
+        page &&
+        folderChat &&
+        isHere &&
+        window.innerWidth >= 1024 &&
+        !usePreview.getState().browser
+      ) {
+        showFile(folderChat, page, folderNow);
       }
     }
-  }, [last, folderChat, showFile]);
+  }, [last, folderChat, folderNow, showFile]);
 
   const empty = path.length === 0;
   const { scrollRef, onScroll, atBottom, jump, stick } = useFollowScroll(path, chat?.id ?? null);
@@ -542,7 +557,7 @@ export function ChatView() {
   }
 
   return (
-    <FileLinkContext.Provider value={openFile}>
+    <FileLinkContext.Provider value={links}>
       <main className="relative flex min-w-0 flex-1 flex-col lg:min-w-[420px]">
         {/* A size container: what's in it gives way by the header's own width, which depends on
             the sidebar and the preview pane too. Raised, so the model list opens over the chat. */}
@@ -570,7 +585,7 @@ export function ChatView() {
         {body}
       </main>
       <SidePane chatId={chat?.id ?? null} folderChat={folderChat} />
-      <FilePicker chatId={folderChat} />
+      <FilePicker chatId={folderChat} folder={folderNow} />
     </FileLinkContext.Provider>
   );
 }

@@ -849,6 +849,8 @@ class Chats:
         self._keeping: dict[str, asyncio.Future[None]] = {}
         # The latest try to keep each chat that failed (routes/chats.py).
         self.attempts: dict[str, int] = {}
+        # By chat: the last change of its settings from each client.
+        self.edits: dict[str, dict[str, int]] = {}
 
     async def moved(self, chat_id: str) -> None:
         """Wait until the chat isn't on its way from one place to the other."""

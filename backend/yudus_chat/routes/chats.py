@@ -97,6 +97,14 @@ class ChatCreate(BaseModel):
     work_dir: str | None = Field(default=None, max_length=4096)
 
 
+class EditOrder(BaseModel):
+    """Which change of a chat's settings it is, of a client that numbers them. An earlier one that
+    comes after a later one isn't done: the client may have given up on it."""
+
+    by: str = Field(max_length=64)
+    n: int
+
+
 class ChatPatch(BaseModel):
     title: str | None = Field(default=None, max_length=200)
     endpoint_id: str | None = None
@@ -119,6 +127,7 @@ class ChatPatch(BaseModel):
     pinned: bool | None = None
     # null or "" goes back to the chat's own workspace.
     work_dir: str | None = Field(default=None, max_length=4096)
+    edit: EditOrder | None = None
 
 
 class FolderIn(BaseModel):
@@ -209,9 +218,10 @@ def _check_params(params: dict[str, Any] | None) -> dict[str, Any] | None:
     return params
 
 
-def _work_dir(request: Request, path: str) -> str:
+async def _work_dir(request: Request, path: str) -> str:
     try:
-        return check_folder(path, request.app.state.data_dir)
+        # A folder on the network can take a while.
+        return await asyncio.to_thread(check_folder, path, request.app.state.data_dir)
     except FolderError as exc:
         raise HTTPException(422, str(exc)) from None
 
@@ -308,7 +318,7 @@ async def create_chat(request: Request, body: ChatCreate) -> dict[str, Any]:
     if body.work_dir:
         if body.temporary or body.side:
             raise HTTPException(422, "A temporary chat can't work in a folder")
-        fields["work_dir"] = _work_dir(request, body.work_dir)
+        fields["work_dir"] = await _work_dir(request, body.work_dir)
     else:
         fields.pop("work_dir", None)
     if body.side:
@@ -326,7 +336,7 @@ async def create_chat(request: Request, body: ChatCreate) -> dict[str, Any]:
 @router.post("/folders/check")
 async def check_work_dir(request: Request, body: FolderIn) -> dict[str, str]:
     """The folder as a chat would store it, or 422 saying why it can't be one."""
-    return {"path": _work_dir(request, body.path)}
+    return {"path": await _work_dir(request, body.path)}
 
 
 @router.get("/chats/{chat_id}")
@@ -356,13 +366,14 @@ async def update_chat(request: Request, chat_id: str, body: ChatPatch) -> dict[s
         elif found.temporary:
             raise HTTPException(422, "A temporary chat can't work in a folder")
         else:
-            fields["work_dir"] = _work_dir(request, fields["work_dir"])
+            fields["work_dir"] = await _work_dir(request, fields["work_dir"])
     if "title" in fields:
         title = (fields["title"] or "").strip()
         if not title:
             raise HTTPException(422, "Title can't be empty")
         fields["title"] = title
     newest = fields.pop("newest_id", None)
+    fields.pop("edit", None)
     ask = fields.pop("ask_tools", [])
     leaf = fields.get("active_leaf_id")
     if leaf is not None and await store.message(chat_id, leaf) is None:
@@ -383,6 +394,11 @@ async def update_chat(request: Request, chat_id: str, body: ChatPatch) -> dict[s
 
     gens = _gens(request)
     async with gens.permissions(chat_id):
+        if edit := body.edit:
+            edits = _chats(request).edits.setdefault(chat_id, {})
+            if edit.n < edits.get(edit.by, 0):
+                raise HTTPException(409, "This was changed again since")
+            edits[edit.by] = edit.n
         if "allow_tools" in fields or ask:
             _, latest = await _find(request, chat_id)
             before = latest.allow_tools
@@ -470,6 +486,7 @@ async def discard_chat(request: Request, chat_id: str) -> Response:
                         await request.app.state.browsers.forget(i)
                     await chats.temp.delete(ids)
                     chats.attempts.pop(chat_id, None)
+                    chats.edits.pop(chat_id, None)
         except ChatBusyError:
             raise HTTPException(409, STILL_BUSY) from None
     return Response(status_code=204)
@@ -754,7 +771,8 @@ async def _start_reply(
         )
 
     # Last, so that a failure before this leaves no empty reply behind.
-    reply = new_reply(chat.id, parent.id, model)
+    where = None if work_dir is None else chat.work_dir or ""
+    reply = new_reply(chat.id, parent.id, model, where)
     reply.id = reply_id or reply.id
     await _add_message(store, reply)
     gen = Generation(chat.id, reply.id)
@@ -766,6 +784,7 @@ async def _start_reply(
         "parent_id": parent.id,
         "model": model,
         "created_at": reply.created_at,
+        "folder": where,
     }
     await gen.emit("message_start", start)
     title_from = _gens(request).take_title(chat.id) or title_from

@@ -7,78 +7,49 @@
 
 import { useState } from "react";
 import { FolderIcon } from "@/components/icons";
-import { checkFolder } from "@/lib/api";
 import { canPickFolder, pickFolder } from "@/lib/desktop";
 import { folderName } from "@/lib/paths";
-import { useThisChat } from "./store";
+import { useChatStore, useThisChat, type ChatState } from "./store";
+import { useTyped } from "./useTyped";
 
 /** The open chat's folder (or the new chat's), and how to change it. */
 function useWorkFolder() {
-  const chat = useThisChat((s) => s.chat);
-  const draft = useThisChat((s) => s.draft);
+  const current = useThisChat((s) => (s.chat ? s.chat.work_dir : s.draft.work_dir) ?? null);
   const temporary = useThisChat((s) => (s.chat ? s.chat.temporary : s.temporary));
-  const update = useThisChat((s) => s.update);
-  const current = (chat ? chat.work_dir : draft.work_dir) ?? null;
-
-  /** Use `path` (null or empty: the chat's own folder). The backend checks it and gives its full form. */
-  const set = async (path: string | null) => {
-    const wanted = path?.trim() || null;
-    if (!wanted) return update({ work_dir: null });
-    // A chat checks the path when it's saved; a draft has to ask now, or the first message fails.
-    return update({ work_dir: chat ? wanted : (await checkFolder(wanted)).path });
+  const folderErr = useThisChat((s) => s.folderErr);
+  const set = useThisChat((s) => s.setFolder);
+  const store = useChatStore();
+  const [failed, setFailed] = useState<string | null>(null);
+  /** Pick one in a dialog. It is for the chat, and the kind of chat, that it was opened in. */
+  const browse = async (from?: string) => {
+    setFailed(null);
+    const isTemporary = (s: ChatState) => (s.chat ? s.chat.temporary : s.temporary);
+    const { place } = store.getState();
+    try {
+      const picked = await pickFolder(from);
+      const now = store.getState();
+      if (picked && now.place === place && !isTemporary(now)) set(picked);
+    } catch (e) {
+      setFailed(e instanceof Error ? e.message : String(e));
+    }
   };
-  return { current, temporary, set };
+  return { current, temporary, set, browse, err: failed ?? folderErr };
 }
-
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** The chat settings' "Working folder" section. */
 export function FolderField() {
-  const { current, temporary, set } = useWorkFolder();
-  const [text, setText] = useState(current ?? "");
-  const [shown, setShown] = useState(current);
-  const [err, setErr] = useState<string | null>(null);
-  // The path refused last, so leaving the field again doesn't ask again.
-  const [refused, setRefused] = useState<string | null>(null);
-  if (shown !== current) {
-    // Changed elsewhere (the header, another tab): show the saved value.
-    setShown(current);
-    setText(current ?? "");
-  }
-
-  const commit = async (path: string | null) => {
-    const wanted = path?.trim() || null;
-    if (wanted === current || (wanted !== null && wanted === refused)) return;
-    setErr(null);
-    setRefused(null);
-    try {
-      await set(path);
-    } catch (e) {
-      setErr(message(e));
-      setRefused(wanted);
-    }
+  const { current, temporary, set, browse, err } = useWorkFolder();
+  const commit = (path: string) => {
+    if ((path.trim() || null) !== current) set(path);
   };
-
-  const browse = async () => {
-    setErr(null);
-    try {
-      const picked = await pickFolder(current ?? "");
-      if (picked) await commit(picked);
-    } catch (e) {
-      setErr(message(e));
-    }
-  };
+  const { props, reset } = useTyped(current ?? "", commit);
 
   return (
     <div className="mt-4 flex flex-col gap-1.5 text-[12.5px] text-text-muted">
       <span className="flex items-center justify-between">
         <label htmlFor="work-folder">Working folder</label>
         {current && !temporary && (
-          <button
-            type="button"
-            onClick={() => void commit(null)}
-            className="text-link hover:underline"
-          >
+          <button type="button" onClick={() => set(null)} className="text-link hover:underline">
             Use the chat's own folder
           </button>
         )}
@@ -90,23 +61,21 @@ export function FolderField() {
           <div className="flex gap-1.5">
             <input
               id="work-folder"
-              value={text}
+              {...props}
               spellCheck={false}
               placeholder={
                 canPickFolder() ? "The chat's own" : "The chat's own. Paste a folder's full path"
               }
-              onChange={(e) => setText(e.target.value)}
-              onBlur={() => void commit(text)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") e.currentTarget.blur();
-                if (e.key === "Escape") setText(current ?? "");
+                if (e.key === "Escape") reset();
               }}
               className="h-[34px] min-w-0 flex-1 rounded-lg border border-border bg-bg px-2.5 font-mono text-[12.5px] text-text outline-none placeholder:font-sans placeholder:text-text-faint focus:border-text-faint"
             />
             {canPickFolder() && (
               <button
                 type="button"
-                onClick={() => void browse()}
+                onClick={() => void browse(current ?? "")}
                 className="h-[34px] shrink-0 rounded-lg border border-border px-2.5 text-text-soft hover:bg-surface-2"
               >
                 Browse…
@@ -129,30 +98,15 @@ export function FolderField() {
  * new-chat screen, "Work in folder", which asks for one.
  */
 export function FolderChip({ onSettings, isNew }: { onSettings: () => void; isNew: boolean }) {
-  const { current, temporary, set } = useWorkFolder();
-  const [err, setErr] = useState<string | null>(null);
+  const { current, temporary, browse, err } = useWorkFolder();
   if (temporary || (!current && !isNew)) return null;
-
-  const ask = async () => {
-    if (!canPickFolder()) {
-      onSettings();
-      return;
-    }
-    setErr(null);
-    try {
-      const picked = await pickFolder();
-      if (picked) await set(picked);
-    } catch (e) {
-      setErr(message(e));
-    }
-  };
 
   return (
     <button
       type="button"
       data-tip={err ?? (current ? current : "Let this chat work on the files in a folder")}
       aria-label={current ? `Working folder: ${current}` : "Work in folder"}
-      onClick={() => void (current ? onSettings() : ask())}
+      onClick={() => void (current || !canPickFolder() ? onSettings() : browse())}
       className={`flex h-8 max-w-[220px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[12.5px] whitespace-nowrap hover:bg-surface @max-[640px]:max-w-[130px] ${
         err ? "border-danger text-danger" : "border-border text-text-muted"
       }`}

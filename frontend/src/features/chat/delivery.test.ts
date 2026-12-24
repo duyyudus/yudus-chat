@@ -10,12 +10,15 @@
  * 4. The user is never stuck.
  * 5. A message is in a chat that is saved or not, as the user chose, with the files it had, and
  *    it comes back only where it was written. What is typed meanwhile stays.
+ * 6. A reply uses the settings and the folder that the user saw when they sent the message, or
+ *    newer ones, and its message says which folder that was. Checking a folder changes neither what
+ *    was chosen since nor whether the chat is saved.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ServerMessage } from "@/lib/api";
-import { attach, nothing } from "@/features/composer/attach";
-import { FileError, type PendingFile } from "@/lib/files";
+import { attach, isReady, nothing, takeFile, tooMany } from "@/features/composer/attach";
+import { FileError, MAX_FILES, type PendingFile } from "@/lib/files";
 import { calm, orders, playAll, random } from "./orders.testing";
 import { permissions } from "./permissions";
 import { contentText, createChatStore, type Msg, selectPath } from "./store";
@@ -51,7 +54,36 @@ interface Chat {
   files: Map<string, string>;
   /** Whether it was made as a temporary one. */
   born: boolean;
+  has: Choice;
+  /** The last change of its settings. */
+  edit: number;
+}
+
+/** Settings of a chat: one text, one tool, and the folder. */
+interface Choice {
   prompt: string | null;
+  web: boolean | null;
+  /** In its full form. */
+  folder: string | null;
+}
+const none: Choice = { prompt: null, web: null, folder: null };
+/** The full form of a folder: the user gives it as `F1`. One that isn't there is `BAD1`. */
+const whole = (folder: string) => folder.toLowerCase();
+const isBad = (folder?: string | null) => !!folder && whole(folder).startsWith("bad");
+const choiceOf = (from: object): Choice => {
+  const { system_prompt, tools, work_dir } = from as {
+    system_prompt?: string | null;
+    tools?: Record<string, boolean> | null;
+    work_dir?: string | null;
+  };
+  const folder = work_dir ? whole(work_dir) : null;
+  return { prompt: system_prompt ?? null, web: tools?.web_search ?? null, folder };
+};
+/** What the user chose in one chat, one after the other. */
+interface Choices {
+  made: Choice[];
+  /** Going back to what is saved, whatever that is. */
+  back: boolean;
 }
 
 const no = (status: number, detail: string): Result => ({ status, body: { detail } });
@@ -60,7 +92,7 @@ const no = (status: number, detail: string): Result => ({ status, body: { detail
 class Backend {
   wrong: string[] = [];
   /** Called with each message that gets there. */
-  arrived: (c: Chat, m: ServerMessage, files: string[]) => void = () => {};
+  arrived: (c: Chat, m: ServerMessage, files: string[], used: Choice) => void = () => {};
   chats = new Map<string, Chat>();
   private n = 0;
   private ids = 0;
@@ -81,14 +113,22 @@ class Backend {
     const more = {
       files: new Map<string, string>(),
       born: temporary,
-      prompt: null as string | null,
+      has: none,
+      edit: 0,
     };
     this.chats.set(id, { ...chat, ...more, reply: null, preparing: null, attempt: 0 });
   }
   private json(c: Chat) {
     return {
-      ...{ id: c.id, title: "T", endpoint_id: "ep1", model_id: "m1", system_prompt: c.prompt },
-      ...{ params: {}, tools: null, skills: null, allow_tools: [], pinned: false, work_dir: null },
+      ...{ id: c.id, title: "T", endpoint_id: "ep1", model_id: "m1", system_prompt: c.has.prompt },
+      ...{
+        params: {},
+        tools: c.has.web === null ? null : { web_search: c.has.web },
+        skills: null,
+        allow_tools: [],
+        pinned: false,
+        work_dir: c.has.folder,
+      },
       ...{ active_leaf_id: c.messages.at(-1)?.id ?? null, temporary: c.temporary },
       ...{ created_at: "", updated_at: "", as_of: { run: "r", n: ++this.n }, asking: [] },
     };
@@ -103,10 +143,17 @@ class Backend {
   }
   /** `done`: gives the answer, maybe later. */
   ask(what: string, id: string, body: Record<string, unknown>, done: (r: Result) => void) {
+    if (what === "check") {
+      const path = String(body.path);
+      if (isBad(path)) return done(no(422, "There is no such folder"));
+      return done({ status: 200, body: { path: whole(path) } });
+    }
     if (what === "create") {
+      if (body.temporary && body.work_dir) this.wrong.push("a temporary chat with a folder");
+      if (isBad(body.work_dir as string)) return done(no(422, "There is no such folder"));
       const made = String(body.new_id);
       this.add(made, !!body.temporary);
-      this.chats.get(made)!.prompt = (body.system_prompt ?? null) as string | null;
+      this.chats.get(made)!.has = choiceOf(body);
       return done({ status: 201, body: this.json(this.chats.get(made)!) });
     }
     const c = this.chats.get(id);
@@ -138,11 +185,13 @@ class Backend {
         const parent = body.parent_id === undefined ? last : (body.parent_id as string | null);
         if (parent && !c.messages.some((m) => m.id === parent)) return done(no(422, "No such"));
         const files = (body.attachments ?? []) as string[];
+        if (files.length > 20) return done(no(422, "At most 20"));
         const missing = files.some((f) => !c.files.has(f));
         if (missing) this.wrong.push("a message was sent with a file that its chat doesn't have");
         if (missing) return done(no(422, "Attachment not found in this chat"));
         // Such as an endpoint that was deleted.
         if (this.next() < 0.1) return done(no(404, "Endpoint not found"));
+        const used = c.has;
         const go = () => {
           c.preparing = null;
           const late = refuse();
@@ -152,6 +201,7 @@ class Backend {
             c,
             user,
             files.map((f) => c.files.get(f)!),
+            used,
           );
           if (files.length) {
             user.content = [
@@ -162,8 +212,9 @@ class Backend {
           c.messages.push(user);
           const r = `r${++this.ids}`;
           const answer = this.message(r, named, "assistant", "");
+          answer.stats!.folder = used.folder ?? "";
           c.messages.push(answer);
-          const start = { message_id: r, parent_id: named, model: "m1" };
+          const start = { message_id: r, parent_id: named, model: "m1", folder: used.folder ?? "" };
           const events: Ev[] = [
             ["user_message", { ...user }],
             ["message_start", { ...start, created_at: answer.created_at }],
@@ -198,9 +249,18 @@ class Backend {
         return done(luck < 0.4 ? no(500, "Oops") : { status: 200, body: this.json(c) });
       }
       case "settings": {
+        const { n } = body.edit as { n: number };
+        if (n < c.edit) return done(no(409, "Changed again since"));
+        if (isBad(body.work_dir as string)) return done(no(422, "There is no such folder"));
         const luck = this.next();
         if (luck < 0.2) return done(no(500, "Oops"));
-        c.prompt = body.system_prompt as string | null;
+        c.edit = n;
+        const now = choiceOf(body);
+        c.has = {
+          prompt: "system_prompt" in body ? now.prompt : c.has.prompt,
+          web: "tools" in body ? now.web : c.has.web,
+          folder: "work_dir" in body ? now.folder : c.has.folder,
+        };
         return done(luck < 0.35 ? no(500, "Oops") : { status: 200, body: this.json(c) });
       }
       case "attachments": {
@@ -224,7 +284,10 @@ class Backend {
   end(c: Chat, why = "stop") {
     c.reply!.over = true;
     c.reply!.events.push(["done", { finish_reason: why }]);
-    c.messages.at(-1)!.stats = { status: why === "stop" ? "done" : "stopped" } as never;
+    c.messages.at(-1)!.stats = {
+      ...c.messages.at(-1)!.stats,
+      status: why === "stop" ? "done" : "stopped",
+    };
     c.reply = null;
   }
 }
@@ -248,6 +311,8 @@ interface Line {
 }
 
 const words = (text: ServerMessage["content"]): string[] => contentText(text).match(/m\d+/g) ?? [];
+const same = (a: Choice, b: Choice) =>
+  a.prompt === b.prompt && a.web === b.web && a.folder === b.folder;
 const isTemp = (m: Msg) => m.id.startsWith("tmp-");
 
 /** What the user wants with a message, by its last word. */
@@ -261,6 +326,9 @@ interface Wish {
   files: string[];
   /** What it should follow; undefined: the newest message. */
   parent?: string | null;
+  /** What the user had chosen, and since when. */
+  choices: Choices;
+  from: number;
 }
 
 async function play(seed: number) {
@@ -272,8 +340,6 @@ async function play(seed: number) {
   const backend = new Backend(next);
   const { wrong } = backend;
   let net: Request[] = [];
-  /** Chats that may get older settings later on. */
-  const late = new Set<string>();
   const lines: Line[] = [];
   let healed = false;
 
@@ -295,13 +361,26 @@ async function play(seed: number) {
   vi.stubGlobal("fetch", (url: string, init: RequestInit = {}) => {
     const method = init.method ?? "GET";
     const [, id = "", rest = ""] = /^\/api\/chats(?:\/([^/?]+))?(?:\/([a-z]+))?/.exec(url) ?? [];
-    if (!url.startsWith("/api/chats") || (!id && method === "GET")) {
+    const checks = url === "/api/folders/check";
+    if (!checks && (!url.startsWith("/api/chats") || (!id && method === "GET"))) {
       return Promise.resolve(Response.json([]));
     }
     const plain = method === "PATCH" ? "settings" : "load";
-    const what = !id ? "create" : method === "DELETE" ? "discard" : rest || plain;
+    const what = checks
+      ? "check"
+      : !id
+        ? "create"
+        : method === "DELETE"
+          ? "discard"
+          : rest || plain;
     const body = typeof init.body === "string" ? JSON.parse(init.body) : {};
-    const { chat, keepState } = state();
+    const { chat, keepState, place } = state();
+    if (what === "create") {
+      const list = here();
+      begun = { id: body.new_id, place };
+      log.push(`  (${backend.name(body.new_id)} is asked for)`);
+      byChat.set(body.new_id, { made: [list.made.at(-1)!], back: false });
+    }
     if (what === "messages" && chat?.id === id && chat.temporary && keepState) {
       wrong.push("a message was sent in a chat that may have been saved");
     }
@@ -336,7 +415,7 @@ async function play(seed: number) {
           if (line) cut(line, e);
           if (r.heard) return;
           r.heard = true;
-          if (what === "settings" && !r.got) late.add(id);
+          if (checks) unchecked.add(body.path);
           fail(e);
         },
       };
@@ -347,6 +426,25 @@ async function play(seed: number) {
       else net.push(r);
     });
   });
+
+  /** Folders that the user hears about when they send something. */
+  const unchecked = new Set<string>();
+  /** The user's choices by chat, and for a new chat by its place. */
+  const byChat = new Map<string, Choices>();
+  const byPlace = new Map<number, Choices>();
+  /** The last new chat. */
+  let begun = { id: "", place: -1 };
+  const listIn = <K>(map: Map<K, Choices>, key: K) => {
+    if (!map.has(key)) map.set(key, { made: [none], back: false });
+    return map.get(key)!;
+  };
+  function here(): Choices {
+    const { chat, place } = state();
+    if (!chat) return listIn(byPlace, place);
+    // The new chat on screen has got its chat.
+    if (byPlace.has(place)) byChat.set(chat.id, byPlace.get(place)!);
+    return listIn(byChat, chat.id);
+  }
 
   // --- the user -------------------------------------------------------------------------
 
@@ -368,19 +466,23 @@ async function play(seed: number) {
     const s = state();
     return !s.streaming && !s.loading && !s.loadError;
   };
-  const isRead = () => typed().reading.length === 0;
+  const canAdd = () => isReady({ ...typed(), text: "x" });
   const isTemporary = () => {
     const s = state();
     return s.chat ? s.chat.temporary : s.temporary;
   };
   const note = (text: string, files: string[], more: Partial<Wish> = {}) => {
     const { chat, place } = state();
-    const wish = { temporary: isTemporary(), chatId: chat?.id ?? null, place, files, ...more };
+    const choices = here();
+    const wish = {
+      ...{ temporary: isTemporary(), chatId: chat?.id ?? null, place, files },
+      ...{ choices, from: choices.made.length - 1, ...more },
+    };
     wishes.set(words(text).at(-1)!, wish);
     const where = `${backend.name(chat?.id ?? "new")}${wish.temporary ? ", temporary" : ""}`;
     log.push(`  (${words(text).join(" ")} in ${where}, files: ${files.join(" ")})`);
   };
-  backend.arrived = (c, m, files) => {
+  backend.arrived = (c, m, files, used) => {
     const wish = wishes.get(words(m.content).at(-1)!)!;
     if (wish.temporary ? !c.born : c.temporary) {
       wrong.push(`${words(m.content)} is in a chat that is ${wish.temporary ? "" : "not "}saved`);
@@ -388,6 +490,12 @@ async function play(seed: number) {
     const known = wish.chatId === null ? !["a", "b"].includes(c.id) : wish.chatId === c.id;
     if (!known) wrong.push(`${words(m.content)} is in another chat`);
     if (files.join() !== wish.files.join()) wrong.push(`files ${files}, not ${wish.files}`);
+    const { choices, from } = wish;
+    const fits = choices.made.slice(from).some((w) => same(w, used));
+    if (!fits && !choices.back) {
+      const wanted = JSON.stringify(choices.made.slice(from));
+      wrong.push(`the reply uses other settings: ${JSON.stringify(used)}, not ${wanted}`);
+    }
     const parent = wish.parent === undefined ? (c.messages.at(-1)?.id ?? null) : wish.parent;
     if (m.parent_id !== parent) wrong.push(`${words(m.content)} is on another branch`);
   };
@@ -404,16 +512,23 @@ async function play(seed: number) {
   };
   /** The files that belong in the message box on screen. */
   let picked: string[] = [];
+  const lose = (name: string) => void (picked = picked.filter((n) => n !== name));
   /** Files being read. */
   let reads: { ok: () => void; fail: () => void }[] = [];
   const pickFiles = () => {
-    const many = 1 + Math.floor(next() * 2);
+    // Now and then as many as there can be.
+    const many = next() < 0.1 ? 10 : 1 + Math.floor(next() * 2);
     const files = Array.from({ length: many }, () => new File(["x"], `file${++madeFiles}`));
     if (typed().files.length + typed().reading.length + many > 10) return; // as many as there can be
     picked.push(...files.map((f) => f.name));
     const { place, type } = state();
-    const read = (f: File) =>
+    const read = (f: File, _: unknown, signal?: AbortSignal) =>
       new Promise<PendingFile>((yes, no) => {
+        signal?.addEventListener("abort", () => {
+          if (!reads.includes(r)) return; // it was over
+          reads = reads.filter((x) => x !== r);
+          if (state().place === place) lose(f.name); // it took too long, or was taken out
+        });
         const r = {
           ok: () => {
             reads = reads.filter((x) => x !== r);
@@ -423,7 +538,7 @@ async function play(seed: number) {
           },
           fail: () => {
             reads = reads.filter((x) => x !== r);
-            if (state().place === place) picked = picked.filter((n) => n !== f.name);
+            if (state().place === place) lose(f.name);
             no(new FileError("Can't read it"));
           },
         };
@@ -432,38 +547,44 @@ async function play(seed: number) {
     void attach(files, (change) => type(place, change), null, read);
   };
   const takeOut = () => {
-    const name = pick([...typed().files, ...typed().reading]).name;
-    picked = picked.filter((n) => n !== name);
-    state().type(state().place, (t) => ({
-      ...t,
-      files: t.files.filter((f) => f.name !== name),
-      reading: t.reading.filter((r) => r.name !== name),
-    }));
+    const { key, name } = pick([...typed().files, ...typed().reading]);
+    lose(name);
+    takeFile(typed(), key, (change) => state().type(state().place, change));
   };
-  /** The system prompt the user chose for what is on screen; undefined: not known. */
-  let prompt: { place: number; text: string | null } | undefined;
   let prompts = 0;
-  let changing = false;
-  const changePrompt = async () => {
-    const { chat, unsaved, place } = state();
-    const text = `p${++prompts}`;
-    log.push(`  (${text})`);
-    // Shown at once, unless the chat is there already: then an error tells that it isn't saved.
-    const atOnce = !chat || unsaved;
-    prompt = atOnce ? { place, text } : undefined;
-    changing = !atOnce;
-    try {
-      await state().update({ system_prompt: text });
-      if (!atOnce && state().place === place) prompt = { place, text };
-    } catch {
-      if (state().place === place) prompt = undefined;
-    }
-    changing = false;
+  const change = () => {
+    const list = here();
+    const now = choiceOf(state().chat ?? state().draft);
+    const text = next() < 0.5;
+    const wanted = text ? { ...now, prompt: `p${++prompts}` } : { ...now, web: !now.web };
+    log.push(`  (${JSON.stringify(wanted)})`);
+    list.made.push(wanted);
+    void state().update(
+      text ? { system_prompt: wanted.prompt } : { tools: { web_search: wanted.web! } },
+    );
+  };
+  let folders = 0;
+  const setFolder = (path: string | null) => {
+    const list = here();
+    log.push(`  (folder ${path})`);
+    list.made.push({ ...list.made.at(-1)!, ...choiceOf(state().chat ?? state().draft) });
+    list.made.at(-1)!.folder = path && whole(path);
+    state().setFolder(path);
+  };
+  /** What a new chat should be. */
+  let asTemporary = seed % 3 === 0;
+  const switchTemporary = () => {
+    const list = here();
+    const on = !state().temporary;
+    if (on) list.made.push({ ...list.made.at(-1)!, folder: null });
+    asTemporary = on;
+    state().setTemporary(on);
   };
   /** As the message box does: it is empty before the message is sent. */
   const send = (more = `m${++sent}`) => {
     type(more);
     const { text, files } = typed();
+    if (files.length > MAX_FILES) wrong.push("a message can be sent with too many files");
     state().type(state().place, () => nothing());
     picked = [];
     note(
@@ -482,6 +603,9 @@ async function play(seed: number) {
     void state().edit(m.id, text, sel);
   };
   const leave = () => {
+    const { streaming, chat: got, place: now } = state();
+    // A message is on its way to a chat that isn't there yet, with all that was chosen.
+    if (streaming && !got && begun.place === now) byChat.set(begun.id, listIn(byPlace, now));
     dropped.push(...words(typed().text));
     picked = [];
     // Its end. The user is told that, unless the chat is being kept: then it is lost only if it
@@ -495,11 +619,13 @@ async function play(seed: number) {
   };
   const go = (id: string) => {
     if (state().chat?.id === id) return;
+    log.push(`  (${backend.name(id)})`);
     leave();
     void state().open(id);
   };
   const goNew = (temporary: boolean) => {
     leave();
+    asTemporary = temporary;
     state().newChat({ temporary });
   };
   const keep = () =>
@@ -511,7 +637,7 @@ async function play(seed: number) {
     const back = state().unsent && state().takeUnsent();
     if (!back) return;
     const { chat, place } = state();
-    picked.push(...back.files.map((f) => f.name));
+    picked.unshift(...back.files.map((f) => f.name));
     for (const w of words(back.text)) {
       const wish = wishes.get(w);
       const home = !wish || wish.place === place || wish.chatId === (chat?.id ?? null);
@@ -531,21 +657,37 @@ async function play(seed: number) {
     [...backend.chats.values()].flatMap((c) =>
       c.messages.filter((m) => m.role === "user").flatMap((m) => words(m.content)),
     );
-  const check = () => {
+  const check = (calm = true) => {
     if (wrong.length) expect.fail(`${wrong[0]!.replace(/m\d+,?/g, "m")}, ${why()}${wrong}`);
     const there = inChats();
     expect(there.length, `sent once, ${why()}${there.join(" ")}\n`).toBe(new Set(there).size);
     const s = state();
     const inBox = [...s.typed.files, ...s.typed.reading].map((f) => f.name);
-    expect(inBox.sort(), `files stay where they were picked, ${why()}`).toEqual(picked.sort());
-    // Not if an older request can still get there, and undo a newer one.
-    if (prompt?.place === s.place && !late.has(s.chat?.id ?? "")) {
-      const shown = s.chat ? s.chat.system_prompt : s.draft.system_prompt;
-      expect(shown, `settings stay as chosen, ${why()}`).toBe(prompt.text);
-      const c = chatHere();
-      if (c && !s.unsaved) {
-        expect(c.prompt, `settings are saved, ${why()}`).toBe(prompt.text);
+    // What was read is there a moment later.
+    if (calm) {
+      const stay = `files stay where they were picked, ${why()}`;
+      expect([...inBox].sort(), stay).toEqual([...picked].sort());
+      const names = s.typed.files.map((f) => f.name);
+      expect(names, `in that order, ${why()}`).toEqual(picked.filter((n) => names.includes(n)));
+    }
+    if (!s.chat && !s.loading && !s.loadError)
+      expect(s.temporary, `saved or not, as chosen, ${why()}`).toBe(asTemporary);
+    for (const m of chatHere()?.messages ?? []) {
+      const seen = s.messages[m.id];
+      if (seen && m.role === "assistant" && !s.loading) {
+        expect(seen.folder, `replies say where they work, ${why()}`).toBe(m.stats!.folder);
       }
+    }
+    if (!s.loading && !s.loadError) {
+      const list = here();
+      const shown = choiceOf(s.chat ?? s.draft);
+      if (list.back && !s.unsaved?.saving) {
+        list.back = !!s.unsaved; // it failed
+        if (!list.back) list.made.push(shown);
+      }
+      if (!list.back) expect(shown, `settings stay as chosen, ${why()}`).toEqual(list.made.at(-1));
+      const c = chatHere();
+      if (c && !s.unsaved) expect(shown, `settings are saved, ${why()}`).toEqual(c.has);
     }
     if (!s.chat?.temporary) expect(s.keepState, `nothing to keep, ${why()}`).toBeNull();
     if (s.chat?.temporary && !s.keepState) {
@@ -565,7 +707,7 @@ async function play(seed: number) {
     for (const r of net) {
       if (!r.got) add(`${r.what} gets there`, r.take, 4);
       else if (r.result && !r.heard) add(`${r.what} is answered`, r.reply, 4);
-      if (!r.heard) add(`${r.what} is lost`, () => r.lose());
+      if (!r.heard) add(`${r.what} is lost`, () => r.lose(), r.what === "stream" ? 4 : 1);
     }
     for (const l of lines.filter((l) => l.open)) {
       if (l.sent < l.reply.events.length) {
@@ -582,17 +724,37 @@ async function play(seed: number) {
       }
     }
     const s = state();
-    if (canSend() && isRead()) add("send", () => send(), 4);
+    if (canSend() && canAdd()) add("send", () => send(), 4);
     for (const r of reads) {
       add("a file is read", r.ok, 2);
       add("a file can't be read", r.fail);
     }
+    // One batch is read one by one, so this takes a few turns.
+    const readAll = async () => {
+      for (let i = 0; i < 20 && reads.length; i++) {
+        reads.forEach((r) => r.ok());
+        await calm();
+      }
+    };
+    if (reads.length) add("all files are read", readAll, 4);
     if (!s.loading && !s.loadError) {
       add("pick files", pickFiles, 2);
-      if (picked.length) add("take a file out", takeOut);
-      if (!changing) add("change settings", () => void changePrompt());
+      if (picked.length) add("take a file out", takeOut, tooMany(s.typed) ? 3 : 1);
+      if (tooMany(s.typed)) log.push("too many files");
+      add("change settings", change, 2);
+      if (!isTemporary()) {
+        const path = next() < 0.3 ? `BAD${++folders}` : `F${++folders}`;
+        add("pick a folder", () => setFolder(path), 2);
+        if (choiceOf(s.chat ?? s.draft).folder) add("clear the folder", () => setFolder(null));
+      }
     }
-    if (s.unsaved?.error && !s.unsaved.saving) add("save them again", () => s.retrySettings(), 3);
+    if (s.unsaved?.error && !s.unsaved.saving) {
+      add("save them again", () => s.retrySettings(), 3);
+      add("go back to those saved", () => {
+        here().back = true;
+        s.retrySettings(true);
+      });
+    }
     if (canSend()) {
       // One that is on screen; more often one that wasn't sent.
       const path = selectPath(s).filter((m) => m.role === "user");
@@ -602,10 +764,12 @@ async function play(seed: number) {
       add("type", () => type(`m${++sent}`));
     }
     if (!s.chat && !s.loading && !s.loadError && !all().length) {
-      add("switch temporary", () => s.setTemporary(!s.temporary), s.typed.text ? 4 : 1);
+      add("switch temporary", switchTemporary, s.typed.text ? 4 : 1);
     }
     if (s.streaming && !s.stopping) add("stop", () => s.stop());
-    if (Object.values(s.messages).some((m) => m.unsure)) add("ask again", () => s.reconnect());
+    if (Object.values(s.messages).some((m) => m.unsure)) {
+      add("ask again", () => s.reconnect(), 4);
+    }
     if (s.chat?.temporary && !s.streaming && !s.keepState) add("keep", () => void keep(), 4);
     const others = [...backend.chats.values()].filter((c) => !c.temporary && c.id !== s.chat?.id);
     if (next() < (stays ? 0.15 : 0.4)) {
@@ -619,7 +783,7 @@ async function play(seed: number) {
     const [name, act] = pick(can);
     log.push(name);
     await act();
-    check();
+    check(false);
     await calm();
     takeBack();
     check();
@@ -650,7 +814,14 @@ async function play(seed: number) {
       if (s.streaming && i > 12) s.stop(); // a user would, in the end
       s.reconnect();
       reads.forEach((r) => r.ok());
-      if (s.unsaved?.error && !s.unsaved.saving) s.retrySettings();
+      while (tooMany(typed())) takeOut(); // the box says so
+      // The user sees why it can't be used.
+      if (!s.loading && !s.loadError && isBad(choiceOf(s.chat ?? s.draft).folder)) {
+        if (!s.chat && i > 5 && !unchecked.has(s.draft.work_dir!)) {
+          expect(s.folderErr, `says why it can't be used, ${why()}`).toBeTruthy();
+        }
+        if (i > 5) setFolder(null);
+      } else if (s.unsaved?.error && !s.unsaved.saving) s.retrySettings();
       if (i > 14 && !s.streaming && !s.loading && !s.keepState && !s.unsaved) return;
     }
     const { streaming, stopping, loading, keepState } = state();
@@ -719,12 +890,15 @@ describe("messages and keeping chats, in any order", () => {
     // All of it came up.
     if (which.many < 500) return;
     const files = ["pick files", "a file is read", "a file can't be read", "change settings"];
+    files.push("save them again", "go back to those saved", "pick a folder", "clear the folder");
     const own = ["type", "edit", "edit what wasn't sent", "switch temporary", ...files];
+    own.push("too many files");
     for (const s of ["stop", "ask again", "keep", "go to a chat", "it is prepared", ...own]) {
       expect(seen).toContain(s);
     }
     for (const s of [
       "create",
+      "check",
       "attachments",
       "messages",
       "withdraw",

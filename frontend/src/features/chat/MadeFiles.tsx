@@ -10,8 +10,10 @@ import { useThisChat, type ToolCall } from "./store";
 /** Files that calls made in the chat's own folder, each with buttons to open and download it. */
 export function MadeFiles({ calls }: { calls: ToolCall[] }) {
   const chatId = useThisChat((s) => s.chat?.id);
-  const own = useThisChat((s) => !!s.chat && !s.chat.temporary && !s.chat.work_dir);
-  const showFile = useFileLink();
+  const isOwn = useThisChat((s) => !!s.chat && !s.chat.temporary && !s.chat.work_dir);
+  const links = useFileLink();
+  // By the folder of the reply, not the one the chat works in now.
+  const own = links?.folder === undefined ? isOwn : links.folder === "";
   const files = madeBy(calls, own);
   const [error, setError] = useState<string | null>(null);
   if (!chatId || files.length === 0) return null;
@@ -41,11 +43,11 @@ export function MadeFiles({ calls }: { calls: ToolCall[] }) {
             {f.bytes !== undefined && (
               <span className="shrink-0 text-[11.5px] text-text-faint">{formatBytes(f.bytes)}</span>
             )}
-            {own && showFile && (
+            {own && links && !links.moved && (
               <button
                 type="button"
                 aria-label={`Open ${f.path}`}
-                onClick={() => showFile(f.path)}
+                onClick={() => links.open(f.path)}
                 className="flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-text-soft hover:bg-surface-2 hover:text-text"
               >
                 <EyeIcon size={14} />

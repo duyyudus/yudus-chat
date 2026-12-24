@@ -26,10 +26,12 @@ from PIL import Image
 
 from test_tools import make_pdf
 from yudus_chat import desktop, main
+from yudus_chat.browser.session import ChatBrowser, Download
 from yudus_chat.chat_files import ChatFiles
 from yudus_chat.chat_store import Chats
 from yudus_chat.routes import chats as chat_routes
 from yudus_chat.tools import browser as browser_tools
+from yudus_chat.tools import files as files_tool
 from yudus_chat.tools import web_search as ws
 from yudus_chat.tools.registry import Preview, ToolResult
 
@@ -1402,17 +1404,173 @@ def test_settings_changed_while_a_chat_is_made_are_not_lost(base_url: str) -> No
         prompt.fill("Be brief")
         prompt.press("Tab")
         made[0].continue_()
-        failed = page.get_by_text("Chat settings not saved: Disk error")
+        panel = page.get_by_role("complementary", name="Chat settings")
+        failed = panel.get_by_text("Chat settings not saved: Disk error")
         expect(failed).to_be_visible()
-        expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+        # The message waits for them.
+        expect(box).to_have_value("Where does tea come from?")
+        expect(page.get_by_role("article")).to_have_count(0)
         expect(prompt).to_have_value("Be brief")
         url = f"{base_url}/api/chats/{page.url.split('/')[-1]}"
         assert httpx.get(url).json()["system_prompt"] is None
         refuse.clear()
-        page.get_by_role("button", name="Retry", exact=True).click()
+        panel.get_by_role("button", name="Retry", exact=True).click()
         expect(failed).to_have_count(0)
         expect(prompt).to_have_value("Be brief")
         assert httpx.get(url).json()["system_prompt"] == "Be brief"
+        box.press("Enter")
+        expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+
+
+@pytest.mark.parametrize("answer", ["late", "refused", "lost"])
+@pytest.mark.parametrize("chat", ["a new chat", "a chat"])
+def test_a_message_waits_until_web_search_is_off(
+    base_url: str, monkeypatch: pytest.MonkeyPatch, chat: str, answer: str
+) -> None:
+    from playwright.sync_api import expect
+
+    searches: list[str] = []
+    find = ws.search
+
+    async def search(query: str, *more: Any) -> ws.Found:
+        searches.append(query)
+        return await find(query, *more)
+
+    monkeypatch.setattr(ws, "search", search)
+    with open_app(base_url) as page:
+        box, _ = ask_about_tea(page, base_url)
+        assert len(searches) == 1
+        made: list[Any] = []
+        changes: list[Any] = []
+        posts: list[Any] = []
+
+        def make(route: Any) -> None:
+            if route.request.method == "POST" and not made:
+                made.append(route)
+            else:
+                route.continue_()
+
+        def change(route: Any) -> None:
+            if route.request.method == "PATCH" and not changes:
+                changes.append(route)
+            else:
+                route.continue_()
+
+        page.route(re.compile(r"/api/chats$"), make)
+        page.route(re.compile(r"/api/chats/\w+$"), change)
+        page.on("request", lambda r: r.url.endswith("/messages") and posts.append(r))
+        web = page.get_by_role("button", name="Web search")
+        if chat == "a new chat":
+            new_chat(page)
+            box.fill("And coffee?")
+            box.press("Enter")
+            until(page, lambda: made)
+            web.click()
+            made[0].continue_()
+        else:
+            web.click()
+            box.fill("And coffee?")
+            box.press("Enter")
+        expect(web).to_have_attribute("aria-pressed", "false")
+        until(page, lambda: changes)
+        page.wait_for_timeout(300)
+        assert posts == []
+        if answer == "late":
+            changes[0].continue_()
+        elif answer == "lost":
+            changes[0].fetch()
+            changes[0].abort()
+        else:
+            changes[0].fulfill(status=500, json={"detail": "Disk error"})
+            failed = page.get_by_text("Chat settings not saved: Disk error")
+            expect(failed).to_be_visible()
+            expect(box).to_have_value("And coffee?")
+            expect(web).to_have_attribute("aria-pressed", "false")
+            assert posts == []
+            page.get_by_role("button", name="Retry", exact=True).click()
+            expect(failed).to_have_count(0)
+            box.press("Enter")
+        until(page, lambda: posts)
+        article = page.get_by_role("article").last
+        expect(article).to_contain_text("Unknown tool")
+        expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+        assert len(searches) == 1 and len(posts) == 1
+        expect(web).to_have_attribute("aria-pressed", "false")
+
+
+def test_an_earlier_system_prompt_does_not_replace_a_newer_one(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        _, url = ask_about_tea(page, base_url)
+        held: list[Any] = []
+        hold = [True]
+
+        def change(route: Any) -> None:
+            if route.request.method == "PATCH" and hold:
+                hold.clear()
+                held.append(route)
+            else:
+                route.continue_()
+
+        page.route(re.compile(r"/api/chats/\w+$"), change)
+        page.get_by_role("button", name="Chat settings").click()
+        prompt = page.get_by_placeholder("None. {date} becomes")
+
+        def saved() -> Any:
+            return httpx.get(url).json()["system_prompt"]
+
+        # Still being typed when the first one is saved.
+        prompt.fill("First")
+        prompt.press("Tab")
+        until(page, lambda: held)
+        prompt.fill("Second")
+        held[0].continue_()
+        until(page, lambda: saved() == "First")
+        page.wait_for_timeout(300)
+        expect(prompt).to_have_value("Second")
+        expect(prompt).to_be_focused()
+        prompt.press("Tab")
+        until(page, lambda: saved() == "Second")
+        # Done before the first one is saved, and back to what it was.
+        hold.append(True)
+        prompt.fill("Third")
+        prompt.press("Tab")
+        until(page, lambda: len(held) == 2)
+        prompt.fill("Second")
+        prompt.press("Tab")
+        page.wait_for_timeout(300)
+        held[1].continue_()
+        until(page, lambda: saved() == "Third")
+        until(page, lambda: saved() == "Second")
+        expect(prompt).to_have_value("Second")
+
+
+def test_a_stuck_file_that_is_taken_out_holds_up_no_other(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        box, _ = ask_about_tea(page, base_url)
+        reads: list[Any] = []
+        ended: list[Any] = []
+        page.route("**/api/document-text", reads.append)
+        page.on("requestfailed", ended.append)
+        page.locator("input[type=file]").set_input_files(
+            [
+                {"name": "stuck.pdf", "mimeType": "application/pdf", "buffer": make_pdf("x")},
+                {"name": "tea.txt", "mimeType": "text/plain", "buffer": b"Leaves"},
+            ]
+        )
+        until(page, lambda: reads)
+        send = page.get_by_role("button", name="Send", exact=True)
+        box.fill("Read this")
+        expect(send).to_be_disabled()
+        page.get_by_role("button", name="Remove stuck.pdf").click()
+        chips = page.get_by_role("list", name="Attached files")
+        expect(chips).to_contain_text("tea.txt")
+        expect(chips).not_to_contain_text("stuck.pdf")
+        expect(send).to_be_enabled()
+        until(page, lambda: any("document-text" in r.url for r in ended))
 
 
 def test_a_click_on_the_words_system_prompt_keeps_it(base_url: str) -> None:
@@ -1495,6 +1653,655 @@ def ask_to_write(page: Any, base_url: str, work: Path) -> tuple[Any, str]:
     box.press("Enter")
     expect(page.get_by_role("button", name="Run", exact=True)).to_be_enabled()
     return box, url
+
+
+def pick_folder(page: Any, path: str) -> None:
+    field = page.get_by_role("textbox", name="Working folder")
+    if not field.is_visible():
+        page.get_by_role("button", name="Chat settings", exact=True).click()
+    field.fill(path)
+    field.press("Enter")
+
+
+@pytest.mark.parametrize("switches", [1, 3])
+@pytest.mark.parametrize("known", [True, False])
+def test_a_late_folder_check_does_not_make_a_temporary_chat_saved(
+    base_url: str, tmp_path_factory: pytest.TempPathFactory, switches: int, known: bool
+) -> None:
+    from playwright.sync_api import expect
+
+    folder = str(tmp_path_factory.mktemp("work"))
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        held: list[Any] = []
+        page.route("**/api/folders/check", held.append)
+        pick_folder(page, folder if known else folder + "-gone")
+        until(page, lambda: held)
+        temporary = page.get_by_role("button", name="Temporary chat", exact=True)
+        for _ in range(switches):
+            temporary.click()
+        with page.expect_response("**/api/folders/check"):
+            held[0].continue_()
+        page.wait_for_timeout(300)
+        expect(temporary).to_have_attribute("aria-pressed", "true")
+        expect(page.get_by_text("no such folder")).to_have_count(0)
+        box = page.get_by_role("textbox", name="Message")
+        box.fill("Where does tea come from?")
+        box.press("Enter")
+        expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+        assert httpx.get(f"{base_url}/api/chats").json() == []
+
+
+@pytest.mark.parametrize("then", ["saved", "another", "own", "refused", "stop"])
+def test_the_folder_chosen_is_the_one_the_next_message_works_in(
+    base_url: str, tmp_path_factory: pytest.TempPathFactory, then: str
+) -> None:
+    from playwright.sync_api import expect
+
+    a, b, c = (tmp_path_factory.mktemp(n) for n in "abc")
+    with open_app(base_url) as page:
+        box, url = ask_about_tea(page, base_url)
+        httpx.patch(url, json={"work_dir": str(a)}).raise_for_status()
+        page.reload()
+        expect(page.get_by_role("article")).to_have_count(1)
+        held: list[Any] = []
+
+        def hold(route: Any) -> None:
+            if route.request.method == "GET":
+                route.continue_()
+            else:
+                held.append(route)
+
+        page.route(url, hold)
+        page.route("**/api/folders/check", hold)
+        pick_folder(page, str(b / "gone" if then == "refused" else b))
+        until(page, lambda: held)
+        if then == "another":
+            pick_folder(page, str(c))
+        if then == "own":
+            page.get_by_role("button", name="Use the chat's own folder").click()
+        page.get_by_role("button", name="Close chat settings").click()
+        box.fill("Write a note")
+        box.press("Enter")
+        run = page.get_by_role("button", name="Run", exact=True)
+        page.wait_for_timeout(500)
+        expect(run).to_have_count(0)
+        if then == "stop":
+            page.get_by_role("button", name="Stop generating").click()
+            expect(box).to_have_value("Write a note")
+        held[0].continue_()
+        if then in ("another", "own"):
+            until(page, lambda: len(held) == 2)
+            held[1].continue_()
+        if then == "refused":
+            expect(page.get_by_text("Chat settings not saved").first).to_be_visible()
+            expect(box).to_have_value("Write a note")
+            page.unroute(url)
+            pick_folder(page, str(c))
+            page.get_by_role("button", name="Close chat settings").click()
+        if then in ("stop", "refused"):
+            until(page, lambda: httpx.get(url).json()["work_dir"] != str(a))
+            assert len(httpx.get(url).json()["messages"]) == 2
+            expect(page.get_by_text("Chat settings not saved")).to_have_count(0)
+            box.press("Enter")
+        run.click()
+        expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+        written = [d for d in (a, b, c) if (d / "notes.txt").exists()]
+        assert written == {"saved": [b], "stop": [b], "own": []}.get(then, [c])
+
+
+def test_a_reply_keeps_its_folder_when_the_chat_gets_another(
+    base_url: str, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    from playwright.sync_api import expect
+
+    a, b = (tmp_path_factory.mktemp(n) for n in "ab")
+    (b / "notes.txt").write_text("another file")
+    with open_app(base_url) as page:
+        _, url = ask_to_write(page, base_url, a)
+        expect(page.get_by_text(f"In {a}", exact=True)).to_be_visible()
+        pick_folder(page, str(b))
+        expect(page.get_by_text("The chat works in another folder now")).to_be_visible()
+        until(page, lambda: httpx.get(url).json()["work_dir"] == str(b))
+        page.get_by_role("button", name="Close chat settings").click()
+        page.get_by_role("button", name="Run", exact=True).click()
+        expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+        assert (a / "notes.txt").read_text().startswith("note ")
+        assert (b / "notes.txt").read_text() == "another file"
+        show = page.get_by_role("button", name="Preview notes.txt")
+        for _ in range(2):
+            expect(show).to_be_disabled()
+            title = show.get_attribute("title")
+            assert str(a) in title and "another folder now" in title
+            page.reload()
+        expect(page.get_by_text("another file")).to_have_count(0)
+        pick_folder(page, str(a))
+        expect(show).to_be_enabled()
+        page.get_by_role("button", name="Close chat settings").click()
+        show.click()
+        pane = page.get_by_role("complementary", name="Preview")
+        expect(pane).to_contain_text(re.compile(r"note \d"))
+        # Open already when the chat gets another folder.
+        httpx.patch(url, json={"work_dir": str(b)}).raise_for_status()
+        expect(pane).to_contain_text("The chat works in another folder now")
+        expect(pane).not_to_contain_text("another file")
+
+
+def test_files_are_sent_in_the_order_they_were_picked(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        box, url = ask_about_tea(page, base_url)
+        reads: list[Any] = []
+        page.route("**/api/document-text", reads.append)
+        pdf = {"mimeType": "application/pdf", "buffer": make_pdf("One")}
+        files = page.locator("input[type=file]")
+        files.set_input_files([{"name": "first.pdf", **pdf}])
+        until(page, lambda: reads)
+        files.set_input_files([{"name": "second.txt", "mimeType": "text/plain", "buffer": b"Two"}])
+        chips = page.get_by_role("list", name="Attached files")
+        expect(chips).to_contain_text("second.txt")
+        reads[0].continue_()
+        send = page.get_by_role("button", name="Send", exact=True)
+        box.fill("Read these")
+        expect(send).to_be_enabled()
+        expect(chips).to_contain_text(re.compile("first.pdf.*second.txt"))
+        send.click()
+        expect(page.get_by_role("article")).to_have_count(2)
+        message = httpx.get(url).json()["messages"][2]
+        names = [p["name"] for p in message["content"] if p["type"] == "attachment"]
+        assert names == ["first.pdf", "second.txt"]
+
+
+@pytest.mark.parametrize("then", ["saved", "refused", "changed", "taken"])
+def test_a_file_from_the_browser_goes_to_the_folder_on_screen(
+    base_url: str,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    then: str,
+) -> None:
+    from playwright.sync_api import expect
+
+    a, b, held_dir = (tmp_path_factory.mktemp(n) for n in ("a", "b", "held"))
+    (held_dir / "x").write_text("1,2")
+    offered = Download("x", "tea.csv", "", held_dir / "x", 3, 3)
+    offered.done.set()
+    waiting = [offered]
+    real = ChatBrowser.ready
+
+    async def ready(self: ChatBrowser) -> Any:
+        """The page offers a file."""
+        tab = await real(self)
+        while waiting:
+            self.downloads.append(waiting.pop())
+        return tab
+
+    with open_app(base_url) as page:
+        _, url = ask_about_tea(page, base_url)
+        monkeypatch.setattr(ChatBrowser, "ready", ready)
+        httpx.patch(url, json={"work_dir": str(a)}).raise_for_status()
+        page.reload()
+        page.get_by_role("button", name="Browser", exact=True).click()
+        pane = page.get_by_role("complementary", name="Browser")
+        save = pane.get_by_role("button", name="Save", exact=True)
+        expect(save).to_be_enabled(timeout=20_000)
+        expect(save).to_have_attribute("title", f"Save it in {a}")
+
+        def files() -> list[bool]:
+            return [(d / "tea.csv").exists() for d in (a, b)]
+
+        if then == "changed":  # after what is on screen
+            httpx.patch(url, json={"work_dir": str(b)}).raise_for_status()
+            save.click()
+            expect(pane).to_contain_text(f"tea.csv wasn't saved: the chat works in {b} now")
+            assert files() == [False, False]
+            expect(save).to_be_enabled()
+            return
+        if then == "taken":  # by another file, just before it is written
+            write = files_tool.put_in_place
+
+            def late(path: Path, *args: Any, **kw: Any) -> None:
+                if path.name == "tea.csv":
+                    path.write_text("mine")
+                write(path, *args, **kw)
+
+            monkeypatch.setattr(files_tool, "put_in_place", late)
+            closed: list[Any] = []
+            page.on("websocket", closed.append)  # the pane connects again
+            save.click()
+            expect(pane.get_by_role("status")).to_contain_text(f"Saved tea (1).csv in {a}")
+            assert (a / "tea.csv").read_text() == "mine"
+            assert (a / "tea (1).csv").read_text() == "1,2"
+            page.wait_for_timeout(2500)
+            expect(save).to_have_count(0)
+            assert not closed
+            return
+        held: list[Any] = []
+
+        def hold(route: Any) -> None:
+            if route.request.method == "PATCH":
+                held.append(route)
+            else:
+                route.continue_()
+
+        page.route(url, hold)
+        pick_folder(page, str(b))
+        page.get_by_role("button", name="Close chat settings").click()
+        until(page, lambda: held)
+        expect(save).to_be_disabled()
+        if then == "refused":
+            held[0].fulfill(status=422, json={"detail": "No such folder"})
+            expect(page.get_by_text("Chat settings not saved")).to_be_visible()
+            expect(save).to_be_disabled()
+            page.unroute(url)
+            page.get_by_role("button", name="Discard").click()
+        else:
+            held[0].continue_()
+        expect(save).to_be_enabled()
+        assert files() == [False, False]
+        save.click()
+        to = b if then == "saved" else a
+        expect(pane.get_by_role("status")).to_contain_text(f"Saved tea.csv in {to}")
+        assert files() == [then == "refused", then == "saved"]
+        expect(save).to_have_count(0)
+
+
+def test_a_file_that_is_undone_leaves_the_preview(
+    base_url: str, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    from playwright.sync_api import expect
+
+    work = tmp_path_factory.mktemp("work")
+    with open_app(base_url) as page:
+        ask_to_write(page, base_url, work)
+        page.get_by_role("button", name="Run", exact=True).click()
+        page.get_by_role("button", name="Preview notes.txt").click()
+        pane = page.get_by_role("complementary", name="Preview")
+        old = re.compile(r"note \d")
+        link = pane.get_by_role("link", name="Open in a new tab")
+        expect(pane).to_contain_text(old)
+        expect(link).to_be_visible()
+        # Nobody knows: it stays, marked.
+        page.route("**/preview?path=*", lambda route: route.abort())
+        expect(pane).to_contain_text("This may be out of date")
+        expect(pane).to_contain_text(old)
+        page.unroute("**/preview?path=*")
+        expect(pane).not_to_contain_text("This may be out of date")
+        page.get_by_role("button", name="Undo file changes").click()
+        page.get_by_role("dialog").get_by_role("button", name="Undo").click()
+        expect(pane).to_contain_text("If it comes back, it shows here again")
+        assert not (work / "notes.txt").exists()
+        expect(pane).not_to_contain_text(old)
+        expect(link).to_have_count(0)
+        page.wait_for_timeout(2000)  # it is asked for again
+        expect(pane).not_to_contain_text(old)
+        (work / "notes.txt").write_text("other words")
+        expect(pane).to_contain_text("other words")
+        expect(pane).not_to_contain_text(old)
+        expect(link).to_be_visible()
+
+
+CHECKS = "**/preview?path=*"
+TEXTS = "**/preview/*/*/notes.txt"
+
+
+def preview_of_a_note(page: Any, base_url: str, work: Path) -> tuple[Any, Any, str]:
+    """The pane with a new notes.txt, its link, and the chat's URL."""
+    from playwright.sync_api import expect
+
+    _, url = ask_to_write(page, base_url, work)
+    page.get_by_role("button", name="Run", exact=True).click()
+    page.get_by_role("button", name="Preview notes.txt").click()
+    pane = page.get_by_role("complementary", name="Preview")
+    expect(pane).to_contain_text(re.compile(r"note \d"))
+    return pane, pane.get_by_role("link", name="Open in a new tab"), url
+
+
+def test_a_preview_whose_check_hangs_goes_on(
+    base_url: str, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    from playwright.sync_api import expect
+
+    work = tmp_path_factory.mktemp("work")
+    with open_app(base_url) as page:
+        pane, link, _ = preview_of_a_note(page, base_url, work)
+        held: list[Any] = []
+        page.route(CHECKS, lambda r: r.continue_() if len(held) == 2 else held.append(r))
+        until(page, lambda: held)
+        (work / "notes.txt").unlink()
+        expect(pane).to_contain_text("This may be out of date", timeout=12_000)
+        expect(pane).to_contain_text("If it comes back, it shows here again", timeout=15_000)
+        assert len(held) == 2
+        expect(link).to_have_count(0)
+
+
+@pytest.mark.parametrize("why", ["gone", "moved"])
+def test_what_is_gone_stays_gone_while_nobody_knows(
+    base_url: str, tmp_path_factory: pytest.TempPathFactory, why: str
+) -> None:
+    from playwright.sync_api import expect
+
+    work, other = tmp_path_factory.mktemp("work"), tmp_path_factory.mktemp("other")
+    with open_app(base_url) as page:
+        pane, link, url = preview_of_a_note(page, base_url, work)
+        if why == "gone":
+            (work / "notes.txt").unlink()
+        else:
+            httpx.patch(url, json={"work_dir": str(other)}).raise_for_status()
+        said = "it shows here again" if why == "gone" else "works in another folder now"
+        expect(pane).to_contain_text(said)
+        failed: list[Any] = []
+
+        def fail(route: Any) -> None:
+            failed.append(route)
+            if len(failed) % 2:
+                route.fulfill(status=503, json={"detail": "Busy"})
+            else:
+                route.abort()
+
+        page.route(CHECKS, fail)
+        for n in range(1, 4):
+            until(page, lambda n=n: len(failed) > n)
+            page.wait_for_timeout(100)
+            expect(link).to_have_count(0)
+            expect(pane).to_contain_text(said)
+            expect(pane).not_to_contain_text(re.compile(r"note \d"))
+        page.unroute(CHECKS)
+        if why == "gone":
+            (work / "notes.txt").write_text("other words")
+        else:
+            httpx.patch(url, json={"work_dir": str(work)}).raise_for_status()
+        expect(pane).to_contain_text("other words" if why == "gone" else re.compile(r"note \d"))
+        expect(link).to_be_visible()
+
+
+@pytest.mark.parametrize("kind", ["text", "picture"])
+def test_content_that_fails_once_is_loaded_again(
+    base_url: str, tmp_path_factory: pytest.TempPathFactory, kind: str
+) -> None:
+    from playwright.sync_api import expect
+
+    work = tmp_path_factory.mktemp("work")
+    Image.new("RGB", (30, 20), "red").save(work / "tea.png")
+    with open_app(base_url) as page:
+        pane, _, _ = preview_of_a_note(page, base_url, work)
+        asked: list[Any] = []
+
+        def twice(route: Any) -> None:
+            asked.append(route)
+            if len(asked) < 3:
+                route.fulfill(status=503, body="Busy")
+            else:
+                route.continue_()
+
+        page.route(TEXTS, twice)
+        page.route("**/preview/*/*/tea.png*", twice)
+        if kind == "text":
+            (work / "notes.txt").write_text("other words")
+        else:
+            page.get_by_role("button", name="Open a file in the preview").click()
+            page.get_by_role("option", name="tea.png").click()
+        expect(pane).to_contain_text("can't be loaded right now. Trying again")
+        if kind == "text":
+            expect(pane).to_contain_text("other words", timeout=10_000)
+        else:
+            picture = pane.get_by_role("img", name="tea.png")
+            expect(picture).to_have_js_property("naturalWidth", 30, timeout=10_000)
+        expect(pane).not_to_contain_text("Trying again")
+        assert len(asked) == 3
+
+
+@pytest.mark.parametrize("kind", ["text", "picture"])
+def test_a_file_that_comes_back_the_same_size_and_time_is_new(
+    base_url: str, tmp_path_factory: pytest.TempPathFactory, kind: str
+) -> None:
+    from playwright.sync_api import expect
+
+    def picture(color: str) -> bytes:
+        data = io.BytesIO()
+        Image.new("RGB", (30, 20), color).save(data, "BMP")  # each colour is as long
+        return data.getvalue()
+
+    work = tmp_path_factory.mktemp("work")
+    path = work / ("notes.txt" if kind == "text" else "tea.bmp")
+    if kind == "picture":
+        path.write_bytes(picture("red"))
+    with open_app(base_url) as page:
+        pane, _, _ = preview_of_a_note(page, base_url, work)
+        shown = pane.get_by_role("img", name="tea.bmp")
+        pixel = """img => {
+            const c = document.createElement("canvas").getContext("2d");
+            c.drawImage(img, 0, 0);
+            return [...c.getImageData(5, 5, 1, 1).data].slice(0, 3);
+        }"""
+        if kind == "picture":
+            page.get_by_role("button", name="Open a file in the preview").click()
+            page.get_by_role("option", name="tea.bmp").click()
+            expect(shown).to_have_js_property("naturalWidth", 30)
+            assert shown.evaluate(pixel) == [255, 0, 0]
+        old, times = path.read_bytes(), path.stat()
+        path.unlink()
+        expect(pane).to_contain_text("it shows here again")
+        asked: list[Any] = []
+
+        def fail(route: Any) -> None:
+            asked.append(route)
+            route.fulfill(status=503, body="Busy")
+
+        files = f"**/preview/*/*/{path.name}*"
+        page.route(files, fail)
+        # What the user can see of the old one, at any time from here on.
+        page.evaluate(
+            """() => {
+                window.seen = [];
+                const pane = document.querySelector('[aria-label="Preview"]');
+                const look = () => {
+                    if (/note \\d/.test(pane.textContent)) window.seen.push("text");
+                    if (pane.querySelector("img")) window.seen.push("picture");
+                };
+                new MutationObserver(look).observe(
+                    pane, { childList: true, subtree: true, characterData: true });
+            }"""
+        )
+        new = b"x" * len(old) if kind == "text" else picture("blue")
+        made = work / "made"
+        made.write_bytes(new)
+        os.utime(made, ns=(times.st_atime_ns, times.st_mtime_ns))
+        made.rename(path)
+        assert (path.stat().st_size, path.stat().st_mtime_ns) == (len(old), times.st_mtime_ns)
+        until(page, lambda: len(asked) >= 3)
+        expect(pane).to_contain_text("Trying again")
+        assert page.evaluate("window.seen") == []
+        page.unroute(files)
+        if kind == "text":
+            expect(pane).to_contain_text(new.decode(), timeout=10_000)
+            assert page.evaluate("window.seen") == []
+        else:
+            expect(shown).to_have_js_property("naturalWidth", 30, timeout=10_000)
+            assert shown.evaluate(pixel) == [0, 0, 255]
+
+
+@pytest.mark.parametrize("then", ["wait", "switch"])
+def test_a_picture_that_hangs_is_asked_for_again(
+    base_url: str, tmp_path_factory: pytest.TempPathFactory, then: str
+) -> None:
+    from playwright.sync_api import expect
+
+    work = tmp_path_factory.mktemp("work")
+    Image.new("RGB", (30, 20), "red").save(work / "tea.png")
+    (work / "bad.png").write_bytes(b"not a picture")
+    with open_app(base_url) as page:
+        pane, _, _ = preview_of_a_note(page, base_url, work)
+        held: list[Any] = []
+        given_up: list[str] = []
+        page.on("requestfailed", lambda r: given_up.append(r.url))
+        page.route("**/preview/*/*/tea.png*", lambda r: r.continue_() if held else held.append(r))
+
+        def pick(name: str) -> None:
+            page.get_by_role("button", name="Open a file in the preview").click()
+            page.get_by_role("option", name=name).click()
+
+        pick("tea.png")
+        until(page, lambda: held)
+        assert not given_up
+        if then == "switch":
+            pick("notes.txt")
+            expect(pane).to_contain_text(re.compile(r"note \d"))
+            until(page, lambda: given_up)
+            pick("bad.png")
+            expect(pane).to_contain_text("bad.png can't be shown")
+            Image.new("RGB", (9, 9)).save(work / "bad.png")
+            shown = pane.get_by_role("img", name="bad.png")
+            expect(shown).to_have_js_property("naturalWidth", 9)
+            return
+        shown = pane.get_by_role("img", name="tea.png")
+        expect(shown).to_have_js_property("naturalWidth", 30, timeout=30_000)
+        assert len(given_up) == 1 and "tea.png" in given_up[0]
+
+
+def test_a_file_that_goes_on_changing_is_seen(
+    base_url: str, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    from playwright.sync_api import expect
+
+    work = tmp_path_factory.mktemp("work")
+    (work / "tea.html").write_text("<h1>page 0</h1>")
+    with open_app(base_url) as page:
+        pane, _, _ = preview_of_a_note(page, base_url, work)
+        slow = """async () => {
+            const real = window.fetch;
+            window.running = window.most = window.asked = 0;
+            window.fetch = async (url, init) => {
+                if (!String(url).endsWith("notes.txt")) return real(url, init);
+                window.asked++;
+                window.most = Math.max(window.most, ++window.running);
+                try {
+                    await new Promise((yes, no) => {
+                        setTimeout(yes, 2600);
+                        init.signal.addEventListener("abort", () => no(init.signal.reason));
+                    });
+                    return await real(url, init);
+                } finally { window.running--; }
+            };
+        }"""
+        page.evaluate(slow)
+        seen: set[str] = set()
+        end, n = time.monotonic() + 10, 0
+        while time.monotonic() < end:
+            n += 1
+            (work / "notes.txt").write_text(f"edit {n}.")
+            page.wait_for_timeout(700)
+            seen.update(re.findall(r"edit \d+\.", pane.inner_text()))
+        assert len(seen) >= 2, seen
+        expect(pane.get_by_role("status")).to_contain_text("Updating")
+        expect(pane).to_contain_text(f"edit {n}.", timeout=10_000)
+        expect(pane.get_by_role("status")).to_have_count(0)
+        assert page.evaluate("window.most") == 1  # one at a time
+        asked = page.evaluate("window.asked")
+        page.wait_for_timeout(3500)  # it is still checked, but not loaded for nothing
+        assert page.evaluate("window.asked") == asked
+        # Another file is shown at once, also in the middle of a read.
+        (work / "notes.txt").write_text("last")
+        until(page, lambda: page.evaluate("window.running") == 1)
+        page.get_by_role("button", name="Open a file in the preview").click()
+        page.get_by_role("option", name="tea.html").click()
+        frame = page.frame_locator("iframe[data-preview]")
+        expect(frame.get_by_role("heading", name="page 0")).to_be_visible()
+        until(page, lambda: page.evaluate("window.running") == 0)
+        # A page in a frame that goes on changing.
+        page.route(
+            "**/preview/*/*/tea.html", lambda r: (page.wait_for_timeout(1000), r.continue_())
+        )
+        pages: set[str] = set()
+        for n in range(1, 13):
+            (work / "tea.html").write_text(f"<h1>page {n}</h1>")
+            page.wait_for_timeout(700)
+            for f in page.frames[1:]:
+                pages.update(re.findall(r"page \d+", f.locator("body").inner_text()))
+        assert len(pages) >= 2, pages
+        expect(frame.get_by_role("heading", name="page 12")).to_be_visible(timeout=15_000)
+
+
+def test_another_file_in_its_place_is_seen(
+    base_url: str, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    from playwright.sync_api import expect
+
+    work = tmp_path_factory.mktemp("work")
+    with open_app(base_url) as page:
+        pane, link, _ = preview_of_a_note(page, base_url, work)
+        asked: list[str] = []
+        page.on("request", lambda r: asked.append(r.url) if r.url.endswith("notes.txt") else None)
+        checks: list[int] = []
+        page.on(
+            "response", lambda r: checks.append(r.status) if "/preview?path=" in r.url else None
+        )
+        until(page, lambda: len(checks) >= 3)
+        bodies = [u for u in asked if "/preview?path=" not in u]
+        assert not bodies  # nothing changed, so it isn't loaded again
+        path, other = work / "notes.txt", work / "other"
+        at = path.stat()
+        other.write_bytes(b"Z" * at.st_size)
+        os.utime(other, ns=(at.st_atime_ns, at.st_mtime_ns))
+        other.replace(path)
+        assert (path.stat().st_size, path.stat().st_mtime_ns) == (at.st_size, at.st_mtime_ns)
+        expect(pane).to_contain_text("Z" * at.st_size)
+        expect(link).to_be_visible()
+        assert set(checks) == {200}
+        assert len([u for u in asked if "/preview?path=" not in u]) == 1
+
+
+def test_a_message_with_too_many_files_waits_until_some_are_removed(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    def texts(start: int, many: int) -> list[Any]:
+        names = [f"f{i:02}.txt" for i in range(start, start + many)]
+        return [{"name": n, "mimeType": "text/plain", "buffer": n.encode()} for n in names]
+
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        box = page.get_by_role("textbox", name="Message")
+        held: list[Any] = []
+        uploads: list[str] = []
+
+        def hold(route: Any) -> None:
+            if route.request.method == "POST":
+                held.append(route)
+            else:
+                route.continue_()
+
+        page.route(re.compile(r"/api/chats$"), hold)
+        page.on("request", lambda r: r.url.endswith("/attachments") and uploads.append(r.url))
+        files = page.locator("input[type=file]")
+        send = page.get_by_role("button", name="Send", exact=True)
+        files.set_input_files(texts(0, 10))
+        box.fill("Read these")
+        expect(send).to_be_enabled()
+        send.click()
+        until(page, lambda: held)
+        files.set_input_files(texts(10, 2))
+        chips = page.get_by_role("list", name="Attached files").get_by_role("listitem")
+        expect(chips).to_have_count(2)
+        page.get_by_role("button", name="Stop generating").click()
+        expect(chips).to_have_count(12)
+        expect(page.get_by_text("12 files, but a message can have 10. Remove 2")).to_be_visible()
+        expect(send).to_be_disabled()
+        box.press("Enter")
+        page.wait_for_timeout(300)
+        expect(box).to_have_value("Read these")
+        for route in held:
+            route.continue_()
+        page.unroute(re.compile(r"/api/chats$"))
+        page.get_by_role("button", name="Remove f00.txt").click()
+        expect(send).to_be_disabled()
+        page.get_by_role("button", name="Remove f11.txt").click()
+        assert not uploads
+        send.click()
+        expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+        [chat] = httpx.get(f"{base_url}/api/chats").json()
+        message = httpx.get(f"{base_url}/api/chats/{chat['id']}").json()["messages"][0]
+        names = [p["name"] for p in message["content"] if p["type"] == "attachment"]
+        assert names == [f"f{i:02}.txt" for i in range(1, 11)] and len(uploads) == 10
 
 
 def test_a_late_permission_for_a_question_asked_again_stays_listed(

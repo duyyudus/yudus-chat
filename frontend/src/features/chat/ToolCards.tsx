@@ -364,6 +364,11 @@ function ApprovalBar({
   const answer = useThisChat((s) => s.answerTool);
   const sent = useThisChat((s) => s.answers[call.approvalId ?? ""]);
   const again = call.meta?.asked_again === true;
+  // The folder this reply works in, which may not be the one the chat has now.
+  const links = useFileLink();
+  const inFolder =
+    call.name in FILE_TOOLS || ["run_python", "run_command", "browser_save"].includes(call.name);
+  const where = inFolder ? links?.folder : undefined;
   // Asked again: a second click meant for the question before must not answer this one.
   const [ready, setReady] = useState<string | undefined>();
   const [checked, setChecked] = useState(false);
@@ -417,6 +422,14 @@ function ApprovalBar({
       {sent?.error && (
         <p role="alert" className="w-full text-[12.5px] text-danger">
           {sent.error}
+        </p>
+      )}
+      {where !== undefined && (
+        <p className="w-full text-[12.5px] break-all text-text-muted">
+          In {where || "the chat's own folder"}
+          {links?.moved && (
+            <span className="text-danger">. The chat works in another folder now.</span>
+          )}
         </p>
       )}
       <span className="mr-auto text-[12.5px] text-text-muted">
@@ -768,7 +781,7 @@ export function FileToolCard({ call }: { call: ToolCall }) {
   // A diff starts closed, also while waiting: the header's counts say how big it is.
   const open = opened ?? (waiting && diff === undefined);
   const { label, verb, Icon } = FILE_TOOLS[call.name]!;
-  const showFile = useFileLink();
+  const links = useFileLink();
   const title = waiting
     ? `Wants to ${verb}`
     : call.status === "queued"
@@ -872,7 +885,7 @@ export function FileToolCard({ call }: { call: ToolCall }) {
           : undefined;
   // A file it read or wrote can be opened in the preview pane (saved chats).
   const canShow =
-    !!showFile &&
+    !!links &&
     (call.name === "read_file" || FILE_WRITERS.includes(call.name)) &&
     call.status === "done" &&
     call.ok !== false &&
@@ -912,9 +925,10 @@ export function FileToolCard({ call }: { call: ToolCall }) {
           <button
             type="button"
             aria-label={`Preview ${path}`}
-            title="Preview"
-            onClick={() => showFile(path)}
-            className="mr-2 flex size-7 shrink-0 items-center justify-center rounded-md text-text-muted hover:bg-surface-2 hover:text-text"
+            title={links.moved ?? "Preview"}
+            disabled={!!links.moved}
+            onClick={() => links.open(path)}
+            className="mr-2 flex size-7 shrink-0 items-center justify-center rounded-md text-text-muted hover:bg-surface-2 hover:text-text disabled:pointer-events-auto disabled:opacity-40"
           >
             <EyeIcon size={15} />
           </button>

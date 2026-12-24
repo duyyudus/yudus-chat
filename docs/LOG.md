@@ -4,6 +4,74 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-24: Reliability, twenty-eighth round
+
+[A twenty-eighth review](AGENT_RELIABILITY_REVIEW_28.md) found four bugs. All held and are fixed; its last section says how.
+
+- **Browser, saving files:** a file from another tab could be saved under the name that was approved for a button's file. Now only a file from the tab that was clicked, or a tab it opened, counts. If more than one comes, none is saved and the model is told.
+- **Browser, clicks:** if other files kept taking the name, the button was clicked again, up to five times. Now it is clicked once, and the file waits to be saved.
+- **Preview:** a file that changed all the time could look unchanged, and another file put in its place could go unnoticed. Now each load ends before the next begins, and the version includes which file it is.
+- **New:** `browser_save` takes `offer`, the name of a file that waits. A test plays downloads, pop-ups, clicks, the user's saves and taken names in random orders: 300 with the other tests, 3,000 more once. It fails if the tab isn't looked at, if older pop-ups count, or if the call starts over.
+- **Limits:** two downloads from the same tab can't be told apart, so an unrelated one that the page itself starts just after the click can be taken if it comes alone. A file written over in place with its old size and time put back isn't noticed; nor is a CSS or script file beside a page that is replaced by one with the same time.
+- **Not tested:** a live model, public websites, macOS and Linux, and more than one window of the app.
+
+## 2026-12-24: Reliability, twenty-seventh round
+
+[A twenty-seventh review](AGENT_RELIABILITY_REVIEW_27.md) found three bugs. All held and are fixed; its last section says how.
+
+- **Browser, saving files:** if a folder was renamed or made while the user was asked about `browser_save`, the file could go somewhere the card hadn't said. Now the approval also holds for the place. If that changes, it asks again, or saves nothing and says so. The card shows whether the place is a folder or a file.
+- **Preview, text:** a deleted file's text came back if a new file had the same size and time, and couldn't be loaded. Now the text is forgotten when it leaves the screen.
+- **Preview, pictures:** a picture whose request hung was never asked for again. Now pictures load the same way as text, with the same time limit and retries. A damaged one is named as such at once.
+- **Limits:** a picture or text that takes over 20 seconds to load can't be shown. A web page, PDF or Office file that fails to load still needs Reload.
+- **Not tested:** a live model, macOS and Linux, and more than one tab. The review tested the preview and chat list with the browser offline, which the last round hadn't.
+
+## 2026-12-24: Reliability, twenty-sixth round
+
+[A twenty-sixth review](AGENT_RELIABILITY_REVIEW_26.md) found three bugs. All held and are fixed; its last section says how.
+
+- **Preview:** it stopped checking when one request hung, showed the link of a deleted file again after an error, and never asked again for text that failed once. Now requests have a time limit, the last clear answer holds, and text and pictures are asked for again.
+- **Browser pane:** if another file took the name just before a file was saved, the pane lost its connection without a word. Now the file gets the next free name. The same goes for the model's `browser_save`, unless it gave the name.
+- **Model:** it didn't hear that the user had saved a file it already knew of. Now it does, with the name and folder. It also hears when the user didn't want one.
+- **Found on the way:** without an internet connection the app stopped asking its own backend in places like the preview and the chat list. Now it doesn't matter.
+- **Limits:** a web page, PDF or Office file in the preview that fails to load needs Reload, as the frame doesn't say that it failed.
+- **Not tested:** the change for no internet connection, a live model, macOS and Linux, and more than one tab.
+
+## 2026-12-24: Reliability, twenty-fifth round
+
+[A twenty-fifth review](AGENT_RELIABILITY_REVIEW_25.md) found three bugs. All held and are fixed; its last section says how.
+
+- **Browser pane:** Save could put a file in the old folder while the header showed the new one. Now it waits until the new one is saved, and the note afterwards says which folder has the file. The model is told that too.
+- **Preview:** a file deleted by Undo stayed in the open preview. Now it goes, and is shown again if it comes back. If the app can't be reached, the preview stays, marked as maybe out of date.
+- **Files:** pressing Stop could bring back more files than a message can have, and sending them failed for good. Now the message box says how many to remove, and Send waits.
+- **Test of orders:** it now also picks 10 files at once, so that too many can come together.
+- **Not tested:** a real download from a website saved by hand (the offered file was put there by the test), a live model, macOS and Linux, and more than one tab.
+
+## 2026-12-24: Reliability, twenty-fourth round
+
+[A twenty-fourth review](AGENT_RELIABILITY_REVIEW_24.md) found four bugs. All held and are fixed; its last section says how.
+
+- **Temporary chat:** a late check of a folder could turn it off, so the next message was saved. Now the check only shows whether the folder can be used.
+- **Folder:** a message sent while a new folder was being checked worked in the old one, and of two folders the older could win. Now a folder counts at once, and messages wait until it is saved, as for other settings.
+- **Run and Preview:** if the chat got another folder meanwhile, Run wrote in the old one and Preview showed the file of the same name in the new one. Now each reply keeps its folder, the question names it, and Preview is off while the chat works elsewhere. The same goes for file names in the text, files made, and an open preview.
+- **Files:** those picked separately were sent in the order they were read. Now it is the order they were picked.
+- **Found on the way:** opening the browser pane while a reply was written gave the reply's browser the chat's new folder. Now the reply keeps its own. A file saved from the pane goes to the folder the chat has at that moment.
+- **Test of orders:** it has folders now, good and bad, their checks, and the folder each reply worked in, and it compares the order of files.
+- **Limits:** replies from before this don't say where they worked, so their files open in the chat's folder now. A file of an earlier folder can't be previewed until the chat works there again.
+- **Not tested:** the desktop window's folder dialog, folders on a network, the change to the browser pane, a live model, macOS and Linux, and more than one tab.
+
+## 2026-12-24: Reliability, twenty-third round
+
+[A twenty-third review](AGENT_RELIABILITY_REVIEW_23.md) found four bugs. All held and are fixed; its last section says how.
+
+- **Web search:** a message could be sent before a change of the chat's settings was saved, so a reply could search the web although the switch was off. Now every message, edit and regenerated reply waits for the settings. If they can't be saved, it isn't sent.
+- **System prompt:** a change that got there late could undo a newer one, and one that was saved could replace text that was being typed. Now changes go one after the other and are numbered, and text being typed stays. The same goes for sampling, skills, tools and the folder.
+- **Files:** one that was stuck being read held up the others after it was taken out. Reading is now cancelled then, and after 2 minutes.
+- **Memory:** a file whose upload was stopped was kept until the chat was left.
+- **Found on the way:** settings changed while a chat was made were lost if the chat was left before it was there. On the new-chat screen the settings panel covered the Retry button, so the line is in the panel too.
+- **Test of orders:** it now notes the settings each reply was really written with, and compares them with what the user had chosen. It has a tool switch, overlapping changes, late ones and going back to what is saved.
+- **Limits:** a change made while a message is already on its way may or may not count for that reply. The app's own settings (Settings) are saved as before: a message doesn't wait for them.
+- **Not tested:** with a live model, macOS and Linux, and more than one tab. Regenerating is tested directly, not in the test of orders.
+
 ## 2026-12-24: Reliability, twenty-second round
 
 [A twenty-second review](AGENT_RELIABILITY_REVIEW_22.md) found three bugs. All held and are fixed; its last section says how.

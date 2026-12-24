@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -141,13 +142,28 @@ def test_with_a_token_the_key_is_enough(site: Path) -> None:
 
 def test_a_page_changes_when_its_files_do(client: TestClient, site: Path) -> None:
     cid = _chat(client, site)
-    before = _info(client, cid, "index.html").json()["mtime"]
+
+    def version(name: str) -> str:
+        said = _info(client, cid, name).json()["version"]
+        assert isinstance(said, str)
+        return said
+
+    before, notes = version("index.html"), version("notes.md")
+    assert version("index.html") == before
     css = site / "css" / "style.css"
-    later = before + 5_000_000_000
+    later = time.time_ns() + 5_000_000_000
     os.utime(css, ns=(later, later))
-    assert _info(client, cid, "index.html").json()["mtime"] == later
+    assert version("index.html") != before
     # Other files only for themselves.
-    assert _info(client, cid, "notes.md").json()["mtime"] < later
+    assert version("notes.md") == notes
+    # Another file in its place, as programs save: also with the same size and time.
+    at = (site / "notes.md").stat()
+    other = site / "other"
+    other.write_bytes(b"z" * at.st_size)
+    os.utime(other, ns=(at.st_atime_ns, at.st_mtime_ns))
+    other.replace(site / "notes.md")
+    assert (site / "notes.md").stat().st_mtime_ns == at.st_mtime_ns
+    assert version("notes.md") != notes
 
 
 def test_newest_stops_early(tmp_path: Path) -> None:
@@ -193,3 +209,25 @@ def test_the_size_check_comes_before_the_pages_scripts() -> None:
         (b"\xef\xbb\xbf", b"<p>x"),
     ):
         assert preview._with_scripts(start + rest).startswith(start + check + rest)
+
+
+def test_a_file_of_the_folder_before_is_never_another_one(
+    client: TestClient, site: Path, tmp_path: Path
+) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "index.html").write_text("another")
+    cid = _chat(client, site)
+    url = f"/api/chats/{cid}/preview"
+    in_site = {"path": "index.html", "folder": client.get(f"/api/chats/{cid}").json()["work_dir"]}
+    info = client.get(url, params=in_site).json()
+    assert client.get(info["url"]).status_code == 200
+    client.patch(f"/api/chats/{cid}", json={"work_dir": str(other)})
+    refused = client.get(url, params=in_site)
+    assert refused.status_code == 409 and str(site) in refused.json()["detail"]
+    files = f"/api/chats/{cid}/files"
+    assert client.get(files, params={"folder": in_site["folder"]}).status_code == 409
+    assert client.get(info["url"]).status_code == 404  # a page that is still open
+    own = client.get(url, params={"path": "index.html", "folder": ""})
+    assert own.status_code == 409 and "the chat's own folder" in own.json()["detail"]
+    assert client.get(url, params={"path": "index.html"}).json()["path"] == "index.html"

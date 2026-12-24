@@ -15,12 +15,13 @@ import type { ThinkMode } from "@/lib/api";
 import {
   fileTokens,
   formatBytes,
+  MAX_FILES,
   SCAN_PAGES,
   TEXT_FILE_LIMIT,
   type PendingFile,
 } from "@/lib/files";
 import { formatTokens } from "@/lib/models";
-import { attach, isReady, nothing, type Typed } from "./attach";
+import { attach, isReady, nothing, takeFile, tooMany, type Typed } from "./attach";
 import { matchSkills, slashQuery, type SlashSkill } from "./slash";
 
 export interface ComposerTool {
@@ -306,12 +307,7 @@ export function Composer({
   const pickRef = useRef<HTMLInputElement>(null);
 
   const addFiles = (list: FileList) => void attach([...list], onType, vision);
-  const removeFile = (key: string) =>
-    onType((cur) => ({
-      ...cur,
-      files: cur.files.filter((f) => f.key !== key),
-      reading: cur.reading.filter((r) => r.key !== key),
-    }));
+  const removeFile = (key: string) => takeFile(typed, key, onType);
 
   useEffect(() => {
     if (!unsent) return;
@@ -345,6 +341,7 @@ export function Composer({
     el.scrollTop = el.scrollHeight;
   }, [autoFocus]);
 
+  const extra = tooMany(typed);
   const canSend = !disabled && !streaming && isReady(typed);
   const tokens = files.reduce((n, f) => n + fileTokens(f), 0);
   const cut = files.filter((f) => (f.chars ?? 0) > TEXT_FILE_LIMIT).map((f) => f.name);
@@ -517,9 +514,11 @@ export function Composer({
           {formatTokens(contextFree)} tokens of context left.
         </p>
       )}
-      {fileErr && (
+      {(extra > 0 || fileErr) && (
         <p role="alert" className="mb-1 text-[12.5px] text-danger">
-          {fileErr}
+          {extra > 0
+            ? `${files.length + reading.length} files, but a message can have ${MAX_FILES}. Remove ${extra} to send it.`
+            : fileErr}
         </p>
       )}
       <div className="mt-1.5 flex flex-wrap items-center gap-1.5">

@@ -19,6 +19,7 @@ from ..browser.cdp import CdpError
 from ..browser.session import BrowserError, Browsers, DialogOpenError, Viewer, find_browser
 from ..tools.browser import put
 from ..tools.files import FileToolError, Folder
+from ..tools.registry import PlanChangedError
 from ..work_dir import folder_of
 
 router = APIRouter()
@@ -42,24 +43,39 @@ async def clear_browser(request: Request) -> Response:
     return Response(status_code=204)
 
 
-async def _file(viewer: Viewer, m: dict[str, Any], work_dir: str | None, data: Path | None) -> None:
-    """The user saves a file that the page offered, or doesn't want it."""
+async def _file(
+    viewer: Viewer, m: dict[str, Any], work_dir: str | None, data: Path | None, chosen: str = ""
+) -> None:
+    """The user saves a file that the page offered, or doesn't want it. `chosen`: the folder the
+    chat works in, "" for its own. It is saved only if that is the one the user saw (`folder`)."""
     chat = viewer.chat
     d = next((d for d in chat.downloads if d.id == m["id"]), None)
     if d is None:
         return
     if m["type"] == "save_file":
-        if not d.ready or not work_dir:
+        if not d.ready:
             return
+        if not work_dir:
+            raise BrowserError(f"{d.name} wasn't saved: the chat's folder can't be used")
+        if m.get("folder") != chosen:
+            where = chosen or "its own folder"
+            raise BrowserError(f"{d.name} wasn't saved: the chat works in {where} now")
         try:
             folder = Folder.at(work_dir, data)
             path = await asyncio.to_thread(put, d, folder, "")
         except (FileToolError, OSError) as exc:
             raise BrowserError(f"{d.name} couldn't be saved: {exc}") from exc
+        except PlanChangedError:
+            taken = "its name was taken meanwhile. Save it again"
+            raise BrowserError(f"{d.name} couldn't be saved: {taken}") from None
         rel = folder.rel(path)
-        viewer.reply({"type": "saved", "path": rel})
-        if not d.told:
-            chat.notes.append(f"The user saved {rel} from the page into the chat's folder.")
+        viewer.reply({"type": "saved", "path": rel, "folder": chosen})
+        # Also if the model knows of the offer: it was told to save the file itself.
+        where = chosen or "the chat's folder"
+        name = "" if rel == d.name else f", as {rel}"
+        chat.notes.append(f"The user saved {d.name} from the page into {where}{name}.")
+    elif d.told:
+        chat.notes.append(f"The user didn't want {d.name}: the page doesn't offer it any more.")
     await chat.drop(d)
 
 
@@ -72,14 +88,15 @@ async def browser_pane(ws: WebSocket, chat_id: str) -> None:
         return
     chat = ws.app.state.browsers.of(chat_id, private=found[1].temporary)
     folder = await asyncio.to_thread(folder_of, found[1], ws.app.state.chats.files)
-    work_dir = str(folder) if folder else None
     files = ws.app.state.chats.files
-    chat.use_folder(
-        folder,
-        files.uploads(chat_id) if folder and files else None,
-        ws.app.state.data_dir,
-        (ws.scope.get("server") or (None, None))[1],
-    )
+    # A reply that is being written keeps the folder it began with.
+    if not chat.has_folder or ws.app.state.generations.get(chat_id) is None:
+        chat.use_folder(
+            folder,
+            files.uploads(chat_id) if folder and files else None,
+            ws.app.state.data_dir,
+            (ws.scope.get("server") or (None, None))[1],
+        )
 
     async def send(message: dict[str, Any] | bytes) -> None:
         if isinstance(message, bytes):
@@ -105,7 +122,15 @@ async def browser_pane(ws: WebSocket, chat_id: str) -> None:
             try:
                 m = json.loads(raw)
                 if m.get("type") in ("save_file", "drop_file"):
-                    await _file(viewer, m, work_dir, ws.app.state.data_dir)
+                    # The chat may work in another folder by now.
+                    now = await ws.app.state.chats.find(chat_id)
+                    try:
+                        folder = now and await asyncio.to_thread(folder_of, now[1], files)
+                    except OSError:
+                        folder = None
+                    work_dir = str(folder) if folder else None
+                    chosen = (now[1].work_dir if now else None) or ""
+                    await _file(viewer, m, work_dir, ws.app.state.data_dir, chosen)
                 else:
                     await viewer.handle(raw)
             except DialogOpenError:

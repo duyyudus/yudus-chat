@@ -90,7 +90,11 @@ async function scaleDown(file: File): Promise<Blob> {
 
 /** Read a file for upload. Throws FileError with a message for the user. `vision`: whether the
  *  model sees images, if that's known. */
-export async function prepareFile(file: File, vision?: boolean | null): Promise<PendingFile> {
+export async function prepareFile(
+  file: File,
+  vision?: boolean | null,
+  signal?: AbortSignal,
+): Promise<PendingFile> {
   const key = crypto.randomUUID();
   const name = file.name || (file.type.startsWith("image/") ? "pasted-image.png" : "file.txt");
   if (file.type.startsWith("image/")) {
@@ -120,7 +124,7 @@ export async function prepareFile(file: File, vision?: boolean | null): Promise<
     const data = toBase64(new Uint8Array(await file.arrayBuffer()));
     let read: { text: string; scan?: boolean };
     try {
-      read = await documentText(full, data);
+      read = await documentText(full, data, signal);
     } catch (e) {
       throw e instanceof ApiError ? new FileError(`${name}: ${e.message}`) : e;
     }

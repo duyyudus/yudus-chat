@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FileError, type PendingFile } from "@/lib/files";
-import { attach, isReady, nothing, type Typed } from "./attach";
+import { attach, isReady, nothing, takeFile, tooMany, type Typed } from "./attach";
 
 /** A message box, and files that are read when the test says so. */
 function setUp() {
@@ -65,6 +65,37 @@ describe("attach", () => {
     expect(reads.b).toBeUndefined(); // not even read
   });
 
+  it("one that is stuck is no obstacle once it is taken out", async () => {
+    const { pick, reads, change, typed } = setUp();
+    const done = pick(["a", "b"]);
+    takeFile(typed(), typed().reading[0]!.key, change);
+    await tick();
+    reads.b!.ok();
+    await done;
+    expect(names(typed().files)).toEqual(["b"]);
+    expect(isReady(typed())).toBe(true);
+    // Whatever becomes of it.
+    reads.a!.fail(new FileError("a: it is damaged"));
+    await tick();
+    expect(typed()).toMatchObject({ reading: [], fileErr: null });
+    expect(names(typed().files)).toEqual(["b"]);
+  });
+
+  it("gives up one that takes too long", async () => {
+    vi.useFakeTimers();
+    try {
+      const { pick, reads, typed } = setUp();
+      const done = pick(["a", "b"]);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(typed().fileErr).toBe("a: reading it took too long");
+      reads.b!.ok();
+      await done;
+      expect(names(typed().files)).toEqual(["b"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does nothing to the box of another chat", async () => {
     const { pick, reads, typed, leave } = setUp();
     const done = pick(["a"]);
@@ -81,5 +112,42 @@ describe("attach", () => {
     void pick(["x", "y"]);
     expect(typed().reading).toHaveLength(9);
     expect(typed().fileErr).toBe("Up to 10 files per message");
+  });
+
+  it("keeps the order they were picked in, whichever is read first", async () => {
+    const { pick, reads, change, typed } = setUp();
+    const back = { key: "z", name: "back", mime: "", size: 1, data: "", isImage: false };
+    const all = [pick(["a", "b"]), pick(["bad"]), pick(["c"]), pick(["out"]), pick(["d"])];
+    reads.d!.ok();
+    reads.c!.ok();
+    reads.bad!.fail(new FileError("bad: it is damaged"));
+    await tick();
+    expect(names(typed().files)).toEqual(["c", "d"]);
+    // A message that couldn't be sent comes back meanwhile.
+    change((t) => ({ ...t, files: [back, ...t.files] }));
+    takeFile(typed(), typed().reading.find((r) => r.name === "out")!.key, change);
+    reads.a!.ok();
+    await tick();
+    reads.b!.ok();
+    await Promise.all(all);
+    expect(names(typed().files)).toEqual(["back", "a", "b", "c", "d"]);
+  });
+
+  it.each([10, 20])("can't be sent with more files than fit (%i and one)", async (n) => {
+    const { pick, reads, change, typed } = setUp();
+    const file = (i: number) => {
+      const name = `back${i}`;
+      return { key: name, name, mime: "", size: 1, data: "", isImage: false };
+    };
+    const back = Array.from({ length: n }, (_, i) => file(i));
+    const done = pick(["new"]);
+    change((t) => ({ ...t, files: [...back, ...t.files] }));
+    expect(tooMany(typed())).toBe(n - 9); // the one being read counts
+    reads.new!.ok();
+    await done;
+    expect(isReady(typed())).toBe(false);
+    for (let i = 0; tooMany(typed()); i++) takeFile(typed(), `back${i}`, change);
+    expect(isReady(typed())).toBe(true);
+    expect(names(typed().files)).toEqual([...names(back).slice(n - 9), "new"]);
   });
 });

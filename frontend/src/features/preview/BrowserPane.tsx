@@ -13,6 +13,7 @@ import {
   RefreshIcon,
   XIcon,
 } from "@/components/icons";
+import { useThisChat } from "@/features/chat/store";
 import { formatBytes } from "@/lib/files";
 import { iconButton, Note, PaneShell } from "./PaneShell";
 import { modifiersOf, SENT_KEYS, toAddress } from "./browserInput";
@@ -62,7 +63,10 @@ export function BrowserPane({ chatId }: { chatId: string }) {
   const [page, setPage] = useState<PageState | null>(null);
   const [choices, setChoices] = useState<Choices | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState<string | null>(null);
+  const [saved, setSaved] = useState<{ path: string; folder: string } | null>(null);
+  // Where a file is saved: the folder the user sees, once the backend has it too.
+  const folder = useThisChat((s) => s.chat?.work_dir ?? "");
+  const pending = useThisChat((s) => !!s.unsaved?.folder);
   const socket = useRef<WebSocket | null>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -112,7 +116,7 @@ export function BrowserPane({ chatId }: { chatId: string }) {
       else if (m.type === "error") setError(String(m.message));
       else if (m.type === "saved") {
         setError(null);
-        setSaved(String(m.path));
+        setSaved({ path: String(m.path), folder: String(m.folder) });
       } else if (m.type === "copied") {
         const text = String(m.text);
         if (text) {
@@ -342,9 +346,16 @@ export function BrowserPane({ chatId }: { chatId: string }) {
             </span>
             <button
               type="button"
-              disabled={!f.ready}
-              title="Save it in the working folder"
-              onClick={() => send({ type: "save_file", id: f.id })}
+              disabled={!f.ready || pending}
+              title={
+                pending
+                  ? "The chat's new folder isn't saved yet"
+                  : `Save it in ${folder || "the chat's own folder"}`
+              }
+              onClick={() => {
+                setSaved(null);
+                send({ type: "save_file", id: f.id, folder });
+              }}
               className="ml-auto shrink-0 rounded-md px-2 py-1 text-accent hover:bg-surface-2 disabled:opacity-50"
             >
               Save
@@ -365,7 +376,9 @@ export function BrowserPane({ chatId }: { chatId: string }) {
             role="status"
             className="flex shrink-0 items-center gap-2 bg-surface px-4 py-1.5 text-[12.5px] text-text-soft"
           >
-            <span className="min-w-0 truncate">Saved {saved} in the working folder</span>
+            <span className="min-w-0 break-words">
+              Saved {saved.path} in {saved.folder || "the chat's own folder"}
+            </span>
             <button
               type="button"
               aria-label="Close this note"

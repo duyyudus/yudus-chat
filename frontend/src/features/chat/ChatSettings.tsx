@@ -3,7 +3,9 @@ import { XIcon } from "@/components/icons";
 import type { Params } from "@/lib/api";
 import { useSettings } from "./actions";
 import { useThisChat } from "./store";
+import { useTyped } from "./useTyped";
 import { ChatSkills } from "./ChatSkills";
+import { UnsavedSettings } from "./UnsavedSettings";
 import { FolderField } from "./WorkFolder";
 
 type SamplingKey = Exclude<keyof Params, "think">;
@@ -29,69 +31,60 @@ interface SamplingProps {
   onChange: (params: Params) => void;
 }
 
-export function SamplingFields(props: SamplingProps) {
-  // Remount when the saved values change, so the inputs show them.
-  return <SamplingInputs key={JSON.stringify(props.value)} {...props} />;
-}
-
-function SamplingInputs({ value, placeholders, onChange }: SamplingProps) {
-  const [text, setText] = useState<Record<string, string>>(() =>
-    Object.fromEntries(
-      FIELDS.map((f) => [f.key, value[f.key] == null ? "" : String(value[f.key])]),
-    ),
-  );
-
-  const commit = (key: SamplingKey) => {
-    const raw = (text[key] ?? "").trim();
-    const num = raw === "" ? null : Number(raw);
+export function SamplingFields({ value, placeholders, onChange }: SamplingProps) {
+  const commit = (key: SamplingKey, text: string) => {
+    const num = text.trim() === "" ? null : Number(text);
     if (num !== null && !Number.isFinite(num)) return;
-    if ((value[key] ?? null) === num) return;
     const next: Params = { ...value };
     if (num === null) delete next[key];
     else next[key] = num;
     onChange(next);
   };
-
   return (
     <div className="grid grid-cols-2 gap-x-3 gap-y-2.5">
       {FIELDS.map((f) => (
-        <label key={f.key} className="flex flex-col gap-1 text-[12.5px] text-text-muted">
-          {f.label}
-          <input
-            type="number"
-            inputMode="decimal"
-            step={f.step}
-            min={f.min}
-            max={f.max}
-            value={text[f.key] ?? ""}
-            placeholder={
-              placeholders?.[f.key] != null ? String(placeholders[f.key]) : "server default"
-            }
-            onChange={(e) => setText((t) => ({ ...t, [f.key]: e.target.value }))}
-            onBlur={() => commit(f.key)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") e.currentTarget.blur();
-            }}
-            className={fieldInput}
-          />
-        </label>
+        <SamplingField
+          key={f.key}
+          field={f}
+          value={value[f.key] == null ? "" : String(value[f.key])}
+          placeholder={
+            placeholders?.[f.key] != null ? String(placeholders[f.key]) : "server default"
+          }
+          onCommit={(text) => commit(f.key, text)}
+        />
       ))}
     </div>
   );
 }
 
-/** A textarea that reports its text on blur, and resets when the saved `value` changes. */
-export function CommitTextarea(props: {
-  id?: string;
+function SamplingField(props: {
+  field: (typeof FIELDS)[number];
   value: string;
+  placeholder: string;
   onCommit: (text: string) => void;
-  placeholder?: string;
-  className?: string;
 }) {
-  return <CommitTextareaInner key={props.value} {...props} />;
+  const { label, step, min, max } = props.field;
+  const { props: typed } = useTyped(props.value, props.onCommit);
+  return (
+    <label className="flex flex-col gap-1 text-[12.5px] text-text-muted">
+      {label}
+      <input
+        type="number"
+        inputMode="decimal"
+        {...{ step, min, max }}
+        {...typed}
+        placeholder={props.placeholder}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+        }}
+        className={fieldInput}
+      />
+    </label>
+  );
 }
 
-function CommitTextareaInner({
+/** A textarea that reports its text on blur. */
+export function CommitTextarea({
   id,
   value,
   onCommit,
@@ -104,18 +97,8 @@ function CommitTextareaInner({
   placeholder?: string;
   className?: string;
 }) {
-  const [text, setText] = useState(value);
-  return (
-    <textarea
-      id={id}
-      rows={5}
-      value={text}
-      onChange={(e) => setText(e.target.value)}
-      onBlur={() => text !== value && onCommit(text)}
-      placeholder={placeholder}
-      className={className}
-    />
-  );
+  const { props: typed } = useTyped(value, onCommit);
+  return <textarea id={id} rows={5} {...typed} placeholder={placeholder} className={className} />;
 }
 
 /** Per-chat system prompt and sampling. Before the chat exists, edits the draft. */
@@ -129,6 +112,7 @@ export function ChatSettingsPanel({ onClose }: { onClose: () => void }) {
   const params = chat ? chat.params : draft.params;
   const [err, setErr] = useState<string | null>(null);
   const promptId = useId();
+  const place = useThisChat((s) => s.place);
   const allowed = chat?.allow_tools ?? [];
   const unsure = maybeAllowed.filter((t) => !allowed.includes(t));
 
@@ -169,7 +153,9 @@ export function ChatSettingsPanel({ onClose }: { onClose: () => void }) {
         For this chat only. Empty fields use the defaults from Settings.
       </p>
 
-      <FolderField />
+      {/* Also here, as this panel may cover the one at the message box. */}
+      <UnsavedSettings className="mt-3" />
+      <FolderField key={`folder ${place}`} />
 
       <div className="mt-4 flex flex-col gap-1.5 text-[12.5px] text-text-muted">
         <span className="flex items-center justify-between">
@@ -186,6 +172,7 @@ export function ChatSettingsPanel({ onClose }: { onClose: () => void }) {
           )}
         </span>
         <CommitTextarea
+          key={place} // another chat's is another text
           id={promptId}
           value={system ?? ""}
           onCommit={commitPrompt}
@@ -206,6 +193,7 @@ export function ChatSettingsPanel({ onClose }: { onClose: () => void }) {
 
       <h3 className="mt-4 mb-2 text-[12.5px] text-text-muted">Sampling</h3>
       <SamplingFields
+        key={place}
         value={params}
         placeholders={settings?.params}
         onChange={(p) => void save({ params: p })}

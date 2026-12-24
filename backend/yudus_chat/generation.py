@@ -1000,6 +1000,8 @@ async def run_reply(
         if state.summary is not None:
             stats["compaction"] = {"summary": state.summary, "rounds": state.compacted}
         if ended:
+            if "folder" in (reply.stats or {}):
+                stats["folder"] = reply.stats["folder"]
             stats |= {
                 **{k: v for k, v in state.usage.items() if v is not None},
                 "status": status,
@@ -1233,7 +1235,9 @@ async def run_reply(
             await gen.emit("title", {"chat_id": chat.id, "title": title})
 
 
-def new_reply(chat_id: str, parent_id: str, model: str) -> Message:
+def new_reply(chat_id: str, parent_id: str, model: str, folder: str | None = None) -> Message:
+    """`folder`: the picked folder it works in, "" for the chat's own, None if it has none. It is
+    kept with the reply, as the chat may work in another one later."""
     return Message(
         id=new_id(),
         chat_id=chat_id,
@@ -1242,7 +1246,7 @@ def new_reply(chat_id: str, parent_id: str, model: str) -> Message:
         content="",
         created_at=now(),
         model_id=model,
-        stats={"status": "streaming"},
+        stats={"status": "streaming", **({} if folder is None else {"folder": folder})},
     )
 
 

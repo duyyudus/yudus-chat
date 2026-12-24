@@ -8,16 +8,22 @@
  * (BrowserPane.tsx), which takes its place while it is open.
  */
 
-import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState, type ReactNode } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Markdown } from "@/components/Markdown";
 import { EyeIcon, ExternalIcon, RefreshIcon, SearchIcon, XIcon } from "@/components/icons";
 import { BrowserPane } from "./BrowserPane";
 import { iconButton, Note, PaneShell } from "./PaneShell";
-import { getPreview, languageOf, usePreview, type PreviewInfo } from "./store";
+import { checkFile, getPicture, getText, languageOf, usePreview, type PreviewInfo } from "./store";
 
 const POLL_MS = 1500;
 const HIGHLIGHT_MAX = 300_000; // characters; past this, text shows plain
+/** How long to wait before the content of a file is asked for again, after so many failures. */
+const again = (failures: number) => Math.min(1000 * 2 ** failures, 15_000);
+/** How long a frame may load before a newer version takes its place. */
+const FRAME_LIMIT = 20_000;
+/** How long what is shown may be old before the pane says so. */
+const LATE_MS = 1500;
 const SANDBOX = "allow-scripts allow-forms allow-modals";
 
 function fenced(code: string, lang: string): string {
@@ -53,16 +59,22 @@ export function SidePane({
 function PreviewPane({ chatId }: { chatId: string | null }) {
   const target = usePreview((s) => s.target);
   if (!chatId || !target || target.chatId !== chatId) return null;
-  return <OpenPane chatId={chatId} path={target.path} />;
+  return <OpenPane chatId={chatId} path={target.path} folder={target.folder} />;
 }
 
-function OpenPane({ chatId, path }: { chatId: string; path: string }) {
+function OpenPane({ chatId, path, folder }: { chatId: string; path: string; folder?: string }) {
   const visible = useVisible();
   const setPicker = usePreview((s) => s.setPicker);
   const [nonce, setNonce] = useState(0);
-  const { data, error, isFetching, refetch } = useQuery({
-    queryKey: ["preview", chatId, path],
-    queryFn: () => getPreview(chatId, path),
+  const {
+    data: last,
+    error,
+    errorUpdateCount: failed,
+    isFetching,
+    refetch,
+  } = useQuery({
+    queryKey: ["preview", chatId, path, folder],
+    queryFn: ({ signal }) => checkFile(chatId, path, folder, signal),
     refetchInterval: visible ? POLL_MS : false,
     retry: false,
   });
@@ -77,8 +89,9 @@ function OpenPane({ chatId, path }: { chatId: string; path: string }) {
     window.addEventListener("message", on);
     return () => window.removeEventListener("message", on);
   }, [chatId, setPicker]);
-  // Changes when the file does, or on Reload: what the body keys its content on.
-  const version = data ? `${data.mtime}:${data.size}:${nonce}` : String(nonce);
+  // The last clear answer holds: with an error nobody knows, so what was there stays, marked as old,
+  // and what was gone stays gone. It asks on, so either way it recovers.
+  const data = last?.info;
   return (
     <PaneFrame
       title={data?.path ?? path}
@@ -91,9 +104,23 @@ function OpenPane({ chatId, path }: { chatId: string; path: string }) {
       }}
     >
       {data ? (
-        <PreviewBody info={data} version={version} />
-      ) : error ? (
-        <Note>{error instanceof Error ? error.message : String(error)}</Note>
+        <div className="flex size-full flex-col">
+          {error && (
+            <p role="alert" className="shrink-0 bg-surface px-4 py-2 text-[12.5px] text-danger">
+              This may be out of date: the file can&apos;t be checked right now.
+            </p>
+          )}
+          <div className="min-h-0 flex-1">
+            <PreviewBody info={data} nonce={nonce} />
+          </div>
+        </div>
+      ) : last && !last.info ? (
+        <Note>
+          {last.refused}
+          {last.gone && ". If it comes back, it shows here again."}
+        </Note>
+      ) : failed > 0 ? (
+        <Note>This file can&apos;t be loaded right now. Trying again…</Note>
       ) : (
         <Note>Loading…</Note>
       )}
@@ -176,48 +203,21 @@ function PaneFrame({
   );
 }
 
+interface BodyProps {
+  info: PreviewInfo;
+  /** How often the user pressed Reload. */
+  nonce: number;
+}
+
 /** What the pane shows for a file, by its kind. */
-function PreviewBody({ info, version }: { info: PreviewInfo; version: string }) {
-  if (info.kind === "html") {
-    return (
-      <iframe
-        data-preview
-        key={version}
-        title={info.path}
-        src={info.url}
-        sandbox={SANDBOX}
-        referrerPolicy="no-referrer"
-        className="size-full border-0 bg-white"
-      />
-    );
-  }
-  if (info.kind === "document") {
-    // A page the backend makes from the PDF or Office file. Its policy allows one script, ours.
-    return (
-      <iframe
-        data-preview
-        key={version}
-        title={info.path}
-        src={`${info.url}?view=1`}
-        sandbox="allow-scripts"
-        referrerPolicy="no-referrer"
-        className="size-full border-0 bg-white"
-      />
-    );
-  }
+function PreviewBody({ info, nonce }: BodyProps) {
+  if (info.kind === "html" || info.kind === "document")
+    return <FrameBody key={info.url} info={info} nonce={nonce} />;
   if (info.kind === "image") {
-    return (
-      <div className="flex size-full items-center justify-center overflow-auto p-6">
-        <img
-          src={`${info.url}?v=${encodeURIComponent(version)}`}
-          alt={info.path}
-          className="max-h-full max-w-full rounded-md object-contain shadow-sm [background:repeating-conic-gradient(#8881_0_25%,transparent_0_50%)_0_0/16px_16px]"
-        />
-      </div>
-    );
+    return <ImageBody key={info.url} info={info} nonce={nonce} />;
   }
   if (info.kind === "markdown" || info.kind === "text") {
-    return <TextBody info={info} version={version} />;
+    return <TextBody key={info.url} info={info} nonce={nonce} />;
   }
   return (
     <Note>
@@ -230,19 +230,127 @@ function PreviewBody({ info, version }: { info: PreviewInfo; version: string }) 
   );
 }
 
-function TextBody({ info, version }: { info: PreviewInfo; version: string }) {
-  const { data, error } = useQuery({
-    queryKey: ["preview-text", info.url, version],
-    queryFn: async () => {
-      const res = await fetch(info.url, { cache: "no-store" });
-      if (!res.ok) throw new Error(`Couldn't load ${info.path} (${res.status})`);
-      return res.text();
-    },
-    retry: false,
-    // Keep showing the old text while the new one loads, so the pane doesn't flash.
-    placeholderData: (prev) => prev,
+const CantLoad = ({ info }: { info: PreviewInfo }) => (
+  <Note>{info.path} can&apos;t be loaded right now. Trying again…</Note>
+);
+
+/** A page in a frame of its own. While it loads, a newer version waits, so that a file which goes on
+ *  changing is seen too; then it stays for as long as it took. */
+function FrameBody({ info, nonce }: BodyProps) {
+  const [asking, setAsking] = useState({ version: info.version, nonce });
+  const [free, setFree] = useState(false);
+  const start = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  if (asking.nonce !== nonce || (free && asking.version !== info.version)) {
+    setAsking({ version: info.version, nonce });
+    setFree(false);
+  }
+  useEffect(() => {
+    start.current = Date.now();
+    timer.current = setTimeout(() => setFree(true), FRAME_LIMIT); // it doesn't say if it fails
+    return () => clearTimeout(timer.current);
+  }, [asking]);
+  const document_ = info.kind === "document";
+  return (
+    <iframe
+      data-preview
+      key={`${asking.version}:${asking.nonce}`}
+      title={info.path}
+      // For a document, a page the backend makes from it. Its policy allows one script, ours.
+      src={document_ ? `${info.url}?view=1` : info.url}
+      sandbox={document_ ? "allow-scripts" : SANDBOX}
+      referrerPolicy="no-referrer"
+      onLoad={() => {
+        clearTimeout(timer.current);
+        const took = Math.min(Date.now() - start.current, FRAME_LIMIT);
+        timer.current = setTimeout(() => setFree(true), took);
+      }}
+      className="size-full border-0 bg-white"
+    />
+  );
+}
+
+/** The content of a file, asked for until it is there. One request ends before the next begins, also
+ *  if the file changes meanwhile: else one that goes on changing would never be seen. `failing`: what
+ *  there is (if anything) is old, and the new one can't be loaded now. `late`: it is old for a while. */
+function useContent<T extends string | Blob>(
+  info: PreviewInfo,
+  nonce: number,
+  load: (info: PreviewInfo, stop: AbortSignal) => Promise<T>,
+) {
+  const [asking, setAsking] = useState({ version: info.version, nonce });
+  const { data, failureCount, isPlaceholderData, fetchStatus } = useQuery({
+    queryKey: ["preview-content", info.url, asking.version, asking.nonce],
+    queryFn: ({ signal }) => load(info, signal),
+    // Only while the window can be seen.
+    retry: true,
+    retryDelay: again,
+    // Keep showing the old one while the new one loads, so the pane doesn't flash.
+    placeholderData: keepPreviousData,
+    // But not after it was gone from the screen: a file that comes back can be another one, also
+    // with the same size and time.
+    gcTime: 0,
   });
-  if (error) return <Note>{error.message}</Note>;
+  const changed = asking.version !== info.version;
+  if (asking.nonce !== nonce || (changed && fetchStatus === "idle")) {
+    setAsking({ version: info.version, nonce });
+  }
+  const old = data !== undefined && (changed || isPlaceholderData);
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    if (!old) return;
+    const t = setTimeout(() => setLate(true), LATE_MS);
+    return () => {
+      clearTimeout(t);
+      setLate(false);
+    };
+  }, [old]);
+  const failing = failureCount > 0 && (data === undefined || isPlaceholderData);
+  return { data, failing, late: old && late };
+}
+
+const Updating = () => (
+  <p
+    role="status"
+    className="pointer-events-none absolute right-4 bottom-3 rounded-md bg-surface px-2.5 py-1 text-[12px] text-text-soft shadow-sm"
+  >
+    The file has changed. Updating…
+  </p>
+);
+
+function ImageBody({ info, nonce }: BodyProps) {
+  const { data, failing, late } = useContent(info, nonce, getPicture);
+  const [damaged, setDamaged] = useState<Blob | null>(null);
+  const show = useCallback(
+    (img: HTMLImageElement | null) => {
+      if (!img || !data) return;
+      const url = URL.createObjectURL(data);
+      img.src = url;
+      return () => URL.revokeObjectURL(url);
+    },
+    [data],
+  );
+  if (failing) return <CantLoad info={info} />;
+  if (data === undefined) return <Note>Loading…</Note>;
+  if (damaged === data) return <Note>{info.path} can&apos;t be shown: it may be damaged.</Note>;
+  return (
+    <div className="relative size-full">
+      <div className="flex size-full items-center justify-center overflow-auto p-6">
+        <img
+          ref={show}
+          alt={info.path}
+          onError={() => setDamaged(data)}
+          className="max-h-full max-w-full rounded-md object-contain shadow-sm [background:repeating-conic-gradient(#8881_0_25%,transparent_0_50%)_0_0/16px_16px]"
+        />
+      </div>
+      {late && <Updating />}
+    </div>
+  );
+}
+
+function TextBody({ info, nonce }: BodyProps) {
+  const { data, failing, late } = useContent(info, nonce, getText);
+  if (failing) return <CantLoad info={info} />;
   if (data === undefined) return <Note>Loading…</Note>;
   let body: ReactNode;
   if (info.kind === "markdown") body = <Markdown>{data}</Markdown>;
@@ -250,10 +358,13 @@ function TextBody({ info, version }: { info: PreviewInfo; version: string }) {
     body = <pre className="font-mono text-[12px] whitespace-pre-wrap">{data}</pre>;
   else body = <Markdown>{fenced(data, languageOf(info.path))}</Markdown>;
   return (
-    <div
-      className={`size-full overflow-auto px-6 py-5 ${info.kind === "text" ? "preview-text" : "reply"}`}
-    >
-      {body}
+    <div className="relative size-full">
+      <div
+        className={`size-full overflow-auto px-6 py-5 ${info.kind === "text" ? "preview-text" : "reply"}`}
+      >
+        {body}
+      </div>
+      {late && <Updating />}
     </div>
   );
 }

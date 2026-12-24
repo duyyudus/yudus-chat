@@ -98,8 +98,11 @@ MAX_TEXT = 2_000_000  # bytes the pane shows as text or Markdown
 MAX_PICKER = 20_000  # files the picker is given
 
 
-def key(secret: str, chat_id: str) -> str:
-    return hmac.new(secret.encode(), chat_id.encode(), hashlib.sha256).hexdigest()[:32]
+def key(secret: str, chat_id: str, work_dir: str) -> str:
+    """Opens the files of a chat's folder, for as long as the chat works in it: after that, the same
+    path would be another file."""
+    what = f"{chat_id}\n{work_dir}"
+    return hmac.new(secret.encode(), what.encode(), hashlib.sha256).hexdigest()[:32]
 
 
 def _secret(request: Request) -> str:
@@ -167,12 +170,13 @@ def newest(folder: Path, depth: int = NEAR_DEPTH, budget: list[int] | None = Non
     return latest
 
 
-def _info(path: Path) -> tuple[str, int, int]:
-    """Kind, size and the time that says it changed."""
+def _info(path: Path) -> tuple[str, int, str]:
+    """Kind, size, and a text that is another one when the file is. Its time and size can stay the
+    same when another file takes its place, but it is a file of its own on the disk then."""
     st = path.stat()
     k = kind(path, st.st_size)
     mtime = max(st.st_mtime_ns, newest(path.parent)) if k == "html" else st.st_mtime_ns
-    return k, st.st_size, mtime
+    return k, st.st_size, f"{mtime}-{st.st_size}-{st.st_dev}-{st.st_ino}"
 
 
 @dataclass(slots=True)
@@ -205,7 +209,9 @@ def _resolve(work_dir: str, data_dir: Path | None, raw: str) -> Found:
     return Found(folder, path)
 
 
-async def _work_dir(request: Request, chat_id: str) -> str:
+async def _work_dir(request: Request, chat_id: str, wanted: str | None = None) -> str:
+    """The folder the chat works in. `wanted`: the one asked about (as `stats.folder` of a reply
+    says it); it is an error if that is another one."""
     found = await request.app.state.chats.find(chat_id)
     if found is None:
         raise HTTPException(404, "Chat not found")
@@ -216,11 +222,13 @@ async def _work_dir(request: Request, chat_id: str) -> str:
         raise HTTPException(404, f"The chat's folder can't be used: {exc}") from None
     if folder is None:
         raise HTTPException(404, "This chat has no folder")
+    if wanted is not None and wanted != (chat.work_dir or ""):
+        where = wanted or "the chat's own folder"
+        raise HTTPException(409, f"This file is in {where}. The chat works in another folder now.")
     return str(folder)
 
 
-async def _locate(request: Request, chat_id: str, raw: str) -> Found:
-    work_dir = await _work_dir(request, chat_id)
+async def _locate(request: Request, work_dir: str, raw: str) -> Found:
     return await asyncio.to_thread(_resolve, work_dir, request.app.state.data_dir, raw)
 
 
@@ -240,24 +248,28 @@ def list_files(work_dir: str, data_dir: Path | None, limit: int) -> dict[str, An
 
 
 @router.get("/api/chats/{chat_id}/files")
-async def folder_files(request: Request, chat_id: str) -> dict[str, Any]:
+async def folder_files(request: Request, chat_id: str, folder: str | None = None) -> dict[str, Any]:
     """Every file of the chat's folder the picker can offer (up to MAX_PICKER)."""
-    work_dir = await _work_dir(request, chat_id)
+    work_dir = await _work_dir(request, chat_id, folder)
     return await asyncio.to_thread(list_files, work_dir, request.app.state.data_dir, MAX_PICKER)
 
 
 @router.get("/api/chats/{chat_id}/preview")
-async def preview_info(request: Request, chat_id: str, path: str) -> dict[str, Any]:
-    """What a file in the chat's folder is, and where the pane loads it from."""
-    found = await _locate(request, chat_id, path)
-    k, size, mtime = await asyncio.to_thread(_info, found.path)
+async def preview_info(
+    request: Request, chat_id: str, path: str, folder: str | None = None
+) -> dict[str, Any]:
+    """What a file in the chat's folder is, and where the pane loads it from. `folder`: the one
+    the file is in; 409 if the chat works in another one."""
+    work_dir = await _work_dir(request, chat_id, folder)
+    found = await _locate(request, work_dir, path)
+    k, size, version = await asyncio.to_thread(_info, found.path)
     rel = found.folder.rel(found.path)
     return {
         "path": rel,
-        "url": f"{PREFIX}{chat_id}/{key(_secret(request), chat_id)}/{quote(rel)}",
+        "url": f"{PREFIX}{chat_id}/{key(_secret(request), chat_id, work_dir)}/{quote(rel)}",
         "kind": k,
         "size": size,
-        "mtime": mtime,
+        "version": version,
     }
 
 
@@ -272,9 +284,10 @@ async def preview_file(
 ) -> Response:
     """A file as it is; or with `view`, a document as a page; or `page`, a PDF's page as a
     picture."""
-    if not hmac.compare_digest(token, key(_secret(request), chat_id)):
+    work_dir = await _work_dir(request, chat_id)
+    if not hmac.compare_digest(token, key(_secret(request), chat_id, work_dir)):
         raise HTTPException(404, "Not found")
-    found = await _locate(request, chat_id, path or ".")
+    found = await _locate(request, work_dir, path or ".")
     if view or page is not None:
         if kind(found.path, found.path.stat().st_size) != "document":
             raise HTTPException(404, "Not a document")

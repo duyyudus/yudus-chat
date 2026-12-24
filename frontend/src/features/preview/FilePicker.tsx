@@ -8,21 +8,22 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { PageIcon, SearchIcon } from "@/components/icons";
 import { getFolderFiles, rankFiles, usePreview } from "./store";
 
-export function FilePicker({ chatId }: { chatId: string | null }) {
+/** `folder`: the one the chat works in, "" for its own. */
+export function FilePicker({ chatId, folder }: { chatId: string | null; folder: string }) {
   const picker = usePreview((s) => s.picker);
   if (!chatId || picker !== chatId) return null;
-  return <Picker chatId={chatId} />;
+  return <Picker chatId={chatId} folder={folder} />;
 }
 
-function Picker({ chatId }: { chatId: string }) {
+function Picker({ chatId, folder }: { chatId: string; folder: string }) {
   const { setPicker, show } = usePreview();
   const close = () => setPicker(null);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const list = useRef<HTMLUListElement>(null);
   const { data, error, isLoading } = useQuery({
-    queryKey: ["folder-files", chatId],
-    queryFn: () => getFolderFiles(chatId),
+    queryKey: ["folder-files", chatId, folder],
+    queryFn: () => getFolderFiles(chatId, folder),
     // Asked again each time the picker opens: the model may have made files since.
     staleTime: 0,
     retry: false,
@@ -35,7 +36,7 @@ function Picker({ chatId }: { chatId: string }) {
 
   const open = (path: string | undefined) => {
     if (!path) return;
-    show(chatId, path);
+    show(chatId, path, folder);
     close();
   };
 

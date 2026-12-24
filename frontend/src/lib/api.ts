@@ -249,6 +249,8 @@ export interface MessageStats {
   /** The older part of the conversation (and the reply's first `rounds`) as the model sees it from
    * this reply on: a summary, because all of it didn't fit. */
   compaction?: { summary: string; rounds: number };
+  /** The picked folder the reply worked in, "" for the chat's own; not known for older ones. */
+  folder?: string;
   /** The user undid this reply's file changes: when, and which files it had changed. */
   undone?: { at: string; files: string[] };
 }
@@ -338,6 +340,8 @@ export interface ChatFull extends ChatMeta {
 }
 
 export interface ChatPatch {
+  /** Numbers a client's changes: the backend leaves out one that comes after a later one. */
+  edit?: { by: string; n: number };
   title?: string;
   endpoint_id?: string;
   model_id?: string;
@@ -493,7 +497,8 @@ export const createChat = (
   signal?: AbortSignal,
 ) => apiPost<ChatFull>("/chats", input, { signal });
 /** The folder as a chat would store it (full, resolved path); fails saying why it can't be one. */
-export const checkFolder = (path: string) => apiPost<{ path: string }>("/folders/check", { path });
+export const checkFolder = (path: string, signal?: AbortSignal) =>
+  apiPost<{ path: string }>("/folders/check", { path }, { signal });
 export const getChat = (id: string) => apiGet<ChatFull>(`/chats/${id}`);
 export const updateChat = (id: string, patch: ChatPatch, signal?: AbortSignal) =>
   apiPatch<ChatMeta>(`/chats/${id}`, patch, { signal });
@@ -722,8 +727,8 @@ export const madeFile = async (chatId: string, path: string): Promise<Blob> => {
 export const attachmentUrl = (chatId: string, id: string) =>
   `/api/chats/${chatId}/attachments/${id}`;
 /** The text of a PDF or Office file (none for a scan); `data` is the file in base64. */
-export const documentText = (name: string, data: string) =>
-  apiPost<{ text: string; scan?: boolean }>("/document-text", { name, data });
+export const documentText = (name: string, data: string, signal?: AbortSignal) =>
+  apiPost<{ text: string; scan?: boolean }>("/document-text", { name, data }, { signal });
 export const uploadAttachment = (
   chatId: string,
   file: { name: string; mime: string; data: string },

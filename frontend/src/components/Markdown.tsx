@@ -45,12 +45,13 @@ function Image({ src, alt, title }: ImgHTMLAttributes<HTMLImageElement>) {
 
 /** Inline code; a file name (`site/index.html`) in a chat with a folder opens in the preview. */
 function InlineCode({ className, children }: HTMLAttributes<HTMLElement>) {
-  const open = useFileLink();
+  const links = useFileLink();
   const style = `rounded bg-muted px-1.5 py-0.5 font-mono text-sm ${className ?? ""}`;
   const text = typeof children === "string" ? children : "";
-  if (!open || !looksLikeFile(text)) {
+  if (!links || links.moved || !looksLikeFile(text)) {
+    const moved = links?.moved && looksLikeFile(text) ? links.moved : undefined;
     return (
-      <code className={style} data-streamdown="inline-code">
+      <code className={style} title={moved} data-streamdown="inline-code">
         {children}
       </code>
     );
@@ -60,9 +61,9 @@ function InlineCode({ className, children }: HTMLAttributes<HTMLElement>) {
       role="link"
       tabIndex={0}
       title={`Preview ${text}`}
-      onClick={() => open(text.trim())}
+      onClick={() => links.open(text.trim())}
       onKeyDown={(e) => {
-        if (e.key === "Enter") open(text.trim());
+        if (e.key === "Enter") links.open(text.trim());
       }}
       className={`${style} cursor-pointer underline decoration-text-faint decoration-dotted underline-offset-4 hover:text-link hover:decoration-current`}
       data-streamdown="inline-code"

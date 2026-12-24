@@ -55,3 +55,14 @@ The new [selection and read events](../frontend/src/features/chat/delivery.test.
 - The backend recorded 829 passes, 6 skips and 45 deselections. The only warning concerned optional PySocks support.
 - Four temporary Edge cases each reproduced twice using the built app, isolated backend data, a fake model and controlled request timing. The stopped-file lifetime was checked separately in Vitest. I removed the probes and left application and permanent test files unchanged.
 - I did not repeat the author's mutation tests, test multiple tabs, use a live model or test other operating systems.
+
+## Status
+
+All four held and are fixed. [LOG.md](LOG.md) has the summary, [BRIEF.md](BRIEF.md) the rules (7 to 9).
+
+1. **Web search.** Sending, editing and regenerating wait until the backend has confirmed all changed settings, before the upload of files and again right before the message. If saving fails or is stopped, the message goes back to the message box and nothing is sent. A change that gets no answer is sent once more by itself.
+2. **System prompt.** All settings of a chat have one writer, not only those changed while it is made. Each request has a number, and the backend refuses one that comes after a later one; Discard sends a number too. A field keeps what is being typed, whatever is saved meanwhile.
+3. **Stuck file.** Taking a file out cancels its reading, and so does leaving the chat. There is a limit of 2 minutes. Files stay in the order they were picked.
+4. **Stopped upload.** The entry goes when the text and files are given back. Tests check that the file can be collected after it is taken out, and after it is sent again.
+
+The model was extended as advised: the backend in it notes the settings each reply begins with, and they must be what the user had chosen when they sent the message, or later. Changes may overlap, and may be refused, lost or late. It also has the cancelling of reads. With the waiting, the numbers or the cancelling undone it fails with the default 500 orders. It found one more bug (see the log). The new Edge tests fail with the last commit: Web search in a new and an existing chat, with a late, refused and lost answer, both orders of prompt edits, and the stuck file.

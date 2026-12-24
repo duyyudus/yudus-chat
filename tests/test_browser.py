@@ -21,6 +21,7 @@ from yudus_chat.browser.session import BrowserError, Viewer, file_name, key_even
 from yudus_chat.checkpoints import Checkpoint, plan_undo, undo_file
 from yudus_chat.routes.browser import _file
 from yudus_chat.tools import browser as tool
+from yudus_chat.tools import files as ft
 from yudus_chat.tools.registry import CallRunner, PlanChangedError, ToolContext
 
 pytestmark = pytest.mark.skipif(find_browser() is None, reason="no Chrome or Edge here")
@@ -609,6 +610,98 @@ async def test_saving_is_only_what_the_user_was_shown(
     assert len(asked) == 1 and outcome.result.meta["path"] == "data.csv"
 
 
+def _all_in(folder: Path) -> list[str]:
+    return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*"))
+
+
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("case", ["renamed", "folder", "file", "same", "slash"])
+async def test_a_place_means_what_the_user_was_shown(
+    ctx: ToolContext,
+    site: str,
+    saving: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    late: bool,
+) -> None:
+    """What is at the path changes while the user is asked, or (`late`) just before the write."""
+    text = (await tool.browser_open({"url": site + "/files"}, ctx)).text
+    reports, exact = saving / "reports", saving / "exact.csv"
+    if case in ("renamed", "slash"):
+        reports.mkdir()
+    path = {"renamed": "reports", "slash": "reports/"}.get(case, "exact.csv")
+
+    def change() -> None:
+        if case in ("renamed", "slash"):
+            reports.rename(saving / "archive")
+        elif case == "folder":
+            exact.mkdir()
+        elif case == "file":
+            exact.write_text("mine")
+
+    async def meanwhile() -> None:
+        if not late:
+            change()
+
+    real, tries = ft.put_in_place, []
+
+    def write(*args: Any, **kw: Any) -> None:
+        tries.append(args)
+        if late and len(tries) == 1:
+            change()
+        real(*args, **kw)
+
+    monkeypatch.setattr(ft, "put_in_place", write)
+    args = {"ref": ref(text, "Data"), "path": path}
+    outcome, asked = await approving(ctx, "browser_save", args, meanwhile)
+    result = outcome.result
+    there = _all_in(saving)
+    shown = [a["into"] for a in asked]
+    if case == "same":
+        assert result.ok and there == ["exact.csv"] and shown == ["exact.csv"]
+    elif case == "slash" or (case == "renamed" and late):  # it goes where it was said
+        assert result.ok and there == ["archive", "reports", "reports/data.csv"]
+        assert shown == ["reports/"]
+    elif case == "file":
+        assert not result.ok and "there already" in result.text
+        assert there == ["exact.csv"] and exact.read_text() == "mine"
+    elif late:
+        assert not result.ok and "Nothing was saved" in result.text
+        assert there == ["exact.csv"] and exact.is_dir() and shown == ["exact.csv"]
+    elif case == "renamed":  # asked anew, about what it means now
+        assert shown == ["reports/", "reports (with the file's ending added)"]
+        assert there == ["archive", "reports.csv"]
+    else:
+        assert shown == ["exact.csv", "exact.csv/"]
+        assert there == ["exact.csv", "exact.csv/data.csv"]
+
+
+async def test_a_place_that_changes_during_the_download(
+    ctx: ToolContext, site: str, saving: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chat = ctx.browser
+    assert chat is not None
+    (saving / "reports").mkdir()
+    fetch = chat.fetch
+
+    async def slow(url: str) -> Any:
+        got = await fetch(url)
+        (saving / "reports").rename(saving / "archive")
+        return got
+
+    monkeypatch.setattr(chat, "fetch", slow)
+    args = {"url": site + "/file", "path": "reports"}
+    for asks in (True, False):  # also if it runs without asking
+        if asks:
+            outcome, asked = await approving(ctx, "browser_save", args)
+            assert len(asked) == 1 and "was to be a folder" in outcome.result.text
+        else:
+            (saving / "archive").rename(saving / "reports")
+            with pytest.raises(BrowserError, match="was to be a folder"):
+                await tool.browser_save(args, ctx)
+        assert os.listdir(saving) == ["archive"] and not os.listdir(saving / "archive")
+
+
 async def test_waiting_covering_searching_and_files(ctx: ToolContext, site: str) -> None:
     assert "Prices: 42" in (await tool.browser_open({"url": site + "/late"}, ctx)).text
     text = (await tool.browser_open({"url": site + "/cover"}, ctx)).text
@@ -1015,10 +1108,210 @@ async def test_the_user_saves_a_file_from_the_pane(
         offered = chat.state()["files"][0]
         assert offered["name"] == "data.csv" and offered["size"] == 4 and offered["ready"]
         kind = "save_file" if save else "drop_file"
-        await _file(viewer, {"type": kind, "id": offered["id"]}, str(saving), None)
+        what = {"type": kind, "id": offered["id"], "folder": "a"}
+        if save:  # it was meant for another folder
+            with pytest.raises(BrowserError, match="wasn't saved: the chat works in b"):
+                await _file(viewer, what, str(saving), None, "b")
+            assert chat.state()["files"] and not os.listdir(saving)
+        await _file(viewer, what, str(saving), None, "a")
         assert not chat.state()["files"]
     assert os.listdir(saving) == ["data.csv"]
-    assert "The user saved data.csv" in (await tool.browser_read({}, ctx)).text
+    assert (
+        "The user saved data.csv from the page into a." in (await tool.browser_read({}, ctx)).text
+    )
+
+
+async def _offer(ctx: ToolContext, site: str) -> tuple[Any, Viewer, dict[str, Any]]:
+    """data.csv waits: the chat's browser, its viewer and what the pane sends to save it."""
+    text = (await tool.browser_open({"url": site + "/files"}, ctx)).text
+    chat = ctx.browser
+    assert chat is not None and chat.tab is not None
+
+    async def send(message: Any) -> None:
+        pass
+
+    await chat.click(chat.tab, **await _middle(chat, ref(text, "Data")))
+    for _ in range(100):
+        if chat.downloads and chat.downloads[0].ready:
+            break
+        await asyncio.sleep(0.05)
+    what = {"type": "save_file", "id": chat.state()["files"][0]["id"], "folder": "a"}
+    return chat, Viewer(chat, send), what
+
+
+@pytest.mark.parametrize("told", [True, False])
+@pytest.mark.parametrize("then", ["save", "rename", "drop"])
+async def test_the_model_hears_once_what_the_user_did_with_a_file(
+    ctx: ToolContext, site: str, saving: Path, told: bool, then: str
+) -> None:
+    _, viewer, what = await _offer(ctx, site)
+    if then == "rename":
+        (saving / "data.csv").write_text("mine")
+    if told:
+        assert "call browser_save" in (await tool.browser_read({}, ctx)).text
+    with pytest.raises(BrowserError, match="wasn't saved"):
+        await _file(viewer, what, str(saving), None, "b")
+    said = "The user "
+    assert said not in (await tool.browser_read({}, ctx)).text  # nothing was saved
+    if not told:
+        viewer.chat.downloads[0].told = False
+    await _file(
+        viewer, what | ({"type": "drop_file"} if then == "drop" else {}), str(saving), None, "a"
+    )
+    expected = {
+        "save": "The user saved data.csv from the page into a.",
+        "rename": "The user saved data.csv from the page into a, as data (1).csv.",
+        "drop": "The user didn't want data.csv" if told else None,
+    }[then]
+    text = (await tool.browser_read({}, ctx)).text
+    assert (expected in text) if expected else (said not in text)
+    assert said not in (await tool.browser_read({}, ctx)).text
+
+
+@pytest.mark.parametrize("times", [1, 100])
+async def test_a_name_taken_at_the_last_moment_is_left_alone(
+    ctx: ToolContext, site: str, saving: Path, monkeypatch: pytest.MonkeyPatch, times: int
+) -> None:
+    chat, viewer, what = await _offer(ctx, site)
+    real, taken = ft.put_in_place, []
+
+    def late(path: Path, *args: Any, **kw: Any) -> None:
+        if len(taken) < times:
+            path.write_text("mine")
+            taken.append(path)
+        real(path, *args, **kw)
+
+    monkeypatch.setattr(ft, "put_in_place", late)
+    if times == 1:
+        await _file(viewer, what, str(saving), None, "a")
+        assert sorted(os.listdir(saving)) == ["data (1).csv", "data.csv"]
+        assert (saving / "data (1).csv").read_text() != "mine"
+        assert "as data (1).csv" in (await tool.browser_read({}, ctx)).text
+    else:
+        with pytest.raises(BrowserError, match="its name was taken"):
+            await _file(viewer, what, str(saving), None, "a")
+        assert chat.state()["files"][0]["ready"]  # it can be tried again
+    assert all(p.read_text() == "mine" for p in taken)
+
+
+SLOW_EXPORT = """(() => {
+  const b = [...document.querySelectorAll('button')].find(b => b.textContent == 'Export');
+  const real = b.onclick;
+  window.clicks = 0;
+  b.onclick = () => { window.clicks++; WHAT };
+})()"""
+
+
+async def _two_tabs(ctx: ToolContext, site: str, what: str) -> tuple[Any, str]:
+    """The Files page in two tabs. In the one shown, Export does `what`."""
+    text = (await tool.browser_open({"url": site + "/files"}, ctx)).text
+    chat = ctx.browser
+    assert chat is not None
+    first = chat.tab
+    await tool.browser_open({"url": site + "/files", "new_tab": True}, ctx)
+    await chat.pick(first)
+    await _script(chat, chat.tab, SLOW_EXPORT.replace("WHAT", what))
+    return chat, text
+
+
+async def _script(chat: Any, tab: Any, code: str) -> Any:
+    said = await chat.send(tab, "Runtime.evaluate", expression=code)
+    return said["result"].get("value")
+
+
+async def _until(check: Any) -> None:
+    for _ in range(100):
+        if await check():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("It never came")
+
+
+@pytest.mark.parametrize(
+    ("case", "what"),
+    [
+        ("other first", "setTimeout(() => real.call(b), 1200)"),
+        ("own first", "real.call(b)"),
+        ("popup", "setTimeout(() => window.open('/file2'), 600)"),
+        ("only other", ""),
+        ("two", "real.call(b); setTimeout(() => { location = '/file' }, 60)"),
+    ],
+)
+async def test_a_click_saves_the_file_of_its_own_tab(
+    ctx: ToolContext, site: str, saving: Path, case: str, what: str
+) -> None:
+    chat, text = await _two_tabs(ctx, site, what)
+    shown, other = chat.tabs
+    elsewhere = "[...document.links].find(a => a.textContent == 'Data').click()"
+
+    async def in_the_other_tab() -> None:
+        async def clicked() -> bool:
+            return bool(await _script(chat, shown, "window.clicks"))
+
+        await _until(clicked)
+        if case != "two":
+            await _script(chat, other, elsewhere)
+
+    race = asyncio.create_task(in_the_other_tab())
+    args = {"ref": ref(text, "Export"), "path": "report.csv"}
+    outcome, asked = await approving(ctx, "browser_save", args)
+    await race
+    said = outcome.result
+    assert len(asked) == 1 and await _script(chat, shown, "window.clicks") == 1
+
+    async def offered() -> bool:
+        return len(chat.downloads) == (2 if case == "two" else 1) and chat.downloads[0].ready
+
+    await _until(offered)
+    waiting = sorted(d.name for d in chat.downloads)
+    if case in ("only other", "two"):
+        assert not said.ok and not os.listdir(saving)
+    else:
+        assert said.ok, said.text
+        saved = (saving / "report.csv").read_text()
+        assert saved == ("data" if case == "popup" else "a,b")
+    if case == "two":
+        assert "2 files came" in said.text and waiting == ["data.csv", "made.csv"]
+        with pytest.raises(BrowserError, match="Several files wait"):
+            await tool.browser_save({}, ctx)
+        assert (await tool.browser_save({"offer": "made.csv"}, ctx)).meta["path"] == "made.csv"
+        assert (saving / "made.csv").read_text() == "a,b"
+        return
+    assert waiting == ["data.csv"]
+    if case == "only other":
+        assert "no file came" in said.text
+    else:
+        said = await tool.browser_read({}, ctx)
+    assert "Tab 2 offers the file 'data.csv'" in said.text
+
+
+@pytest.mark.parametrize("times", [1, 20, 100])
+async def test_names_that_are_taken_do_not_click_again(
+    ctx: ToolContext, site: str, saving: Path, monkeypatch: pytest.MonkeyPatch, times: int
+) -> None:
+    chat, text = await _two_tabs(ctx, site, "real.call(b)")
+    real, taken = ft.put_in_place, []
+
+    def late(path: Path, *args: Any, **kw: Any) -> None:
+        if len(taken) < times:
+            path.write_text("mine")
+            taken.append(path)
+        real(path, *args, **kw)
+
+    monkeypatch.setattr(ft, "put_in_place", late)
+    outcome, asked = await approving(ctx, "browser_save", {"ref": ref(text, "Export")})
+    said = outcome.result
+    assert await _script(chat, chat.tab, "window.clicks") == 1 and len(asked) == 1
+    if times == 1:
+        assert said.ok and said.meta["path"] == "made (1).csv" and not chat.downloads
+    else:
+        assert not said.ok and "Clicked button “Export”" in said.text
+        assert "still waits in the browser" in said.text and "made.csv" in said.text
+        assert [d.name for d in chat.downloads] == ["made.csv"] and chat.downloads[0].ready
+        monkeypatch.setattr(ft, "put_in_place", real)
+        outcome, _ = await approving(ctx, "browser_save", {"offer": "made.csv", "path": "ok.csv"})
+        assert outcome.result.ok and (saving / "ok.csv").read_text() == "a,b"
+    assert all(p.read_text() == "mine" for p in taken)
 
 
 async def _middle(chat: Any, number: int) -> dict[str, float]:

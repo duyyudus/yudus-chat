@@ -1,7 +1,8 @@
-import { createContext, useContext } from "react";
+import { createContext, useContext, useMemo } from "react";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { apiGet } from "@/lib/api";
+import { ApiError, apiGet } from "@/lib/api";
+import { within } from "@/lib/within";
 
 /** The pane beside the chat: which file of which chat's folder it shows, or whose browser, and
  * how wide it is. */
@@ -15,27 +16,76 @@ export interface PreviewInfo {
   url: string;
   kind: PreviewKind;
   size: number;
-  /** Nanoseconds; for an HTML page, the newest file beside it (its CSS and scripts). */
-  mtime: number;
+  /** Another text when the file is another one or changed; for an HTML page, also when a file beside
+   *  it did (its CSS and scripts). */
+  version: string;
 }
 
-export const getPreview = (chatId: string, path: string) =>
-  apiGet<PreviewInfo>(`/chats/${chatId}/preview?path=${encodeURIComponent(path)}`);
+/** What the backend says about a file: what it is, or why it can't be shown (`gone`: it isn't
+ *  there). Either holds until the backend says something else. */
+export type Checked = { info: PreviewInfo } | { info: null; refused: string; gone: boolean };
 
-export const getFolderFiles = (chatId: string) =>
-  apiGet<{ files: string[]; truncated: boolean }>(`/chats/${chatId}/files`);
+/** How long the backend may take to say what a file is, and to send its content. */
+const CHECK_LIMIT = 10_000;
+const CONTENT_LIMIT = 20_000;
+
+/** Ask about a file. It fails only if there is no clear answer. `folder`: the one the file is in (as
+ *  `folder` of a reply), refused if the chat works in another one by now. */
+export async function checkFile(
+  chatId: string,
+  path: string,
+  folder?: string,
+  stop?: AbortSignal,
+): Promise<Checked> {
+  const url =
+    `/chats/${chatId}/preview?path=${encodeURIComponent(path)}` +
+    (folder === undefined ? "" : `&folder=${encodeURIComponent(folder)}`);
+  try {
+    const ask = (signal: AbortSignal) => apiGet<PreviewInfo>(url, { signal });
+    return { info: await within(CHECK_LIMIT, ask, stop) };
+  } catch (e) {
+    if (!(e instanceof ApiError) || e.status < 400 || e.status >= 500) throw e;
+    return { info: null, refused: e.message, gone: e.status === 404 };
+  }
+}
+
+const getContent = <T>(
+  info: PreviewInfo,
+  read: (res: Response) => Promise<T>,
+  stop?: AbortSignal,
+) =>
+  within(
+    CONTENT_LIMIT,
+    async (signal) => {
+      const res = await fetch(info.url, { cache: "no-store", signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return read(res);
+    },
+    stop,
+  );
+
+/** The content of a file, or an error that says why not. */
+export const getText = (info: PreviewInfo, stop?: AbortSignal) =>
+  getContent(info, (res) => res.text(), stop);
+export const getPicture = (info: PreviewInfo, stop?: AbortSignal) =>
+  getContent(info, (res) => res.blob(), stop);
+
+export const getFolderFiles = (chatId: string, folder: string) =>
+  apiGet<{ files: string[]; truncated: boolean }>(
+    `/chats/${chatId}/files?folder=${encodeURIComponent(folder)}`,
+  );
 
 export const PANE_WIDTH = { min: 320, default: 560 };
 
 interface PreviewState {
-  target: { chatId: string; path: string } | null;
+  target: { chatId: string; path: string; folder?: string } | null;
   /** The chat whose browser the pane shows, in place of a file. */
   browser: string | null;
   width: number;
   /** The file picker (any file of the folder), open for this chat. */
   picker: string | null;
   setPicker: (chatId: string | null) => void;
-  show: (chatId: string, path: string) => void;
+  show: (chatId: string, path: string, folder?: string) => void;
   close: () => void;
   /** Only when the user asks: the model's browser works in the background. */
   showBrowser: (chatId: string) => void;
@@ -51,7 +101,7 @@ export const usePreview = create<PreviewState>()(
       width: PANE_WIDTH.default,
       picker: null,
       setPicker: (chatId) => set({ picker: chatId }),
-      show: (chatId, path) => set({ target: { chatId, path }, browser: null }),
+      show: (chatId, path, folder) => set({ target: { chatId, path, folder }, browser: null }),
       close: () => set({ target: null }),
       showBrowser: (chatId) => set({ browser: chatId }),
       closeBrowser: () => set({ browser: null }),
@@ -61,9 +111,33 @@ export const usePreview = create<PreviewState>()(
   ),
 );
 
-/** Opens a file of this chat's folder in the pane; null where there's no folder. */
-export const FileLinkContext = createContext<((path: string) => void) | null>(null);
+/** How files named here are opened. */
+export interface FileLinks {
+  /** Opens a file of the folder in the pane. */
+  open: (path: string, folder?: string) => void;
+  /** The folder the chat works in now, "" for its own. */
+  current: string;
+  /** The one the files are in, if that is known. */
+  folder?: string;
+  /** Why they can't be opened: the chat works in another folder now, where the same path is
+   *  another file. */
+  moved: string | null;
+}
+/** Null where there's no folder. */
+export const FileLinkContext = createContext<FileLinks | null>(null);
 export const useFileLink = () => useContext(FileLinkContext);
+
+/** The links of a reply that worked in `folder`. */
+export function useLinksIn(folder: string | undefined): FileLinks | null {
+  const links = useContext(FileLinkContext);
+  return useMemo(() => {
+    if (!links || folder === undefined) return links;
+    const where = folder || "the chat's own folder";
+    const moved =
+      folder === links.current ? null : `In ${where}. The chat works in another folder now.`;
+    return { ...links, folder, moved, open: (path) => links.open(path, folder) };
+  }, [links, folder]);
+}
 
 // Extensions worth a link: what the pane shows well.
 const SHOWN =
