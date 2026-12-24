@@ -430,4 +430,17 @@ Source Serif 4 for replies (or sans, a setting), Inter for the interface, JetBra
 - **Opt-in:** `-m e2e` (the built frontend in Edge) and `-m live` (real search engines).
 - **By hand before a release:** llama.cpp, LM Studio and Ollama, each with a tool-capable and a vision model.
 
+**Event-order tests** are for bugs that come from things happening in an unlucky order, such as Stop just as a reply begins. The app's own code runs against a small stand-in for the backend or the browser. Events (clicks, answers that come late or never, files, leaving a chat) are played in random orders, and rules that must hold in any order are checked, not one expected result.
+
+| Test | What it covers | Its rules |
+|---|---|---|
+| `frontend/src/features/chat/permissions.test.ts` | Tools that run without asking, and answers to questions | Section 7, Approval |
+| `frontend/src/features/chat/delivery.test.ts` | Sending, Stop, edits, files, settings, folders, keeping a chat | Section 7, Approval |
+| `tests/test_download_orders.py` | Downloads, pop-ups, saves by the model and the user, other chats in the same folder | Section 8, Browser: Files |
+
+- **Seeds.** Each order comes from a number, which a failure names with the list of what happened. To play order 123 again: `VITE_ORDERS_FROM=123 VITE_ORDERS=1 npx vitest run delivery` (or `permissions`) in `frontend/`, or `DOWNLOAD_SEEDS=123-124 uv run pytest tests/test_download_orders.py`. A wider range looks for new failures, which is worth it after a change in that area.
+- **A new feature or a bug in one of these areas:** add its events and rules to the test, and a single-order test for the exact case.
+- **Does it catch the bug?** Put the bug back, and the test has to fail. If it doesn't, an event, a rule or the right timing is missing.
+- **They don't replace single-order tests,** which name what broke, always check their case, and often use a real browser, real files and the real backend. The stand-ins are written by hand, so these tests only find what goes wrong among the events and rules they have.
+
 Commands are in the [README](../README.md#checks).
