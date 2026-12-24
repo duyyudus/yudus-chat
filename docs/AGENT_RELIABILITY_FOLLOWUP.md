@@ -1,6 +1,6 @@
 # Agent reliability follow-up
 
-Reviewed the working tree based on `f4b9395`, including uncommitted files. This follows the [original review and implementation notes](AGENT_RELIABILITY_REVIEW.md#7-status).
+Reviewed the working tree based on `f4b9395`, including uncommitted files. This follows the original review and its implementation notes (`git show f64d91f:docs/AGENT_RELIABILITY_REVIEW.md`).
 
 ## Assessment
 

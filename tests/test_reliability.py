@@ -1,4 +1,4 @@
-"""Races, stops and failures (docs/AGENT_RELIABILITY_REVIEW.md): a stale preview never allows a
+"""Races, stops and failures (docs/LOG.md, Reliability): a stale preview never allows a
 different change, and a reply that is stopped has nothing left running."""
 
 import asyncio

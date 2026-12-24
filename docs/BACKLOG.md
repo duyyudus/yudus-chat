@@ -38,7 +38,7 @@ Built and covered by tests, with no record of a try against the real thing:
 
 ## To decide
 
-- **Background and resumable tasks**: the last step of the [reliability review](AGENT_RELIABILITY_REVIEW.md). After a crash the model knows what each call did, and the user can say "go on". Open: whether the app should go on by itself, what it may do then without anyone to ask, and where such tasks are shown.
+- **Background and resumable tasks**: the last step of the first reliability review (LOG.md). After a crash the model knows what each call did, and the user can say "go on". Open: whether the app should go on by itself, what it may do then without anyone to ask, and where such tasks are shown.
 - **Connect to an MCP server from the chat** (wanted, for later): the user pastes a server's URL, and a tool lets the model connect to it, instead of adding it in Settings first. A card asks "Connect to mcp.exa.ai?", always, and the server's tools are then there in that chat, each call asking as usual. Only addresses the user typed: a page the model reads must not be able to talk it into connecting somewhere. Open: whether the server is kept for other chats (added to Settings), servers that need a key or a sign-in, and that new tools change the prompt in the middle of a chat.
 - **Left from the reliability review**: MCP servers that reconnect by themselves, browser tabs that survive a browser crash, a time limit and Stop per helper, the skill version a reply used, a hint when a branch and the folder's files no longer match, and saying that a call waits for another chat's command (it shows as running).
 - **The summary for "Continue in a new chat" misses the work**: it reads the text only, not which files were changed, which commands ran, or the task list.

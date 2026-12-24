@@ -2,11 +2,13 @@
 
 Notable changes, newest first: what was delivered, surprises, and what wasn't tested. Every change is in `git log`; this is for what the commits don't show well. Old entries are history and aren't rewritten: for how the app works now, see [BRIEF.md](BRIEF.md).
 
+The reports of the 32 reliability reviews aren't kept as files. Each is in git: `git show f64d91f:docs/AGENT_RELIABILITY_REVIEW_32.md` (the first has no number; the second is still here, as [AGENT_RELIABILITY_FOLLOWUP.md](AGENT_RELIABILITY_FOLLOWUP.md)).
+
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
 ## 2026-12-24: Reliability, thirty-second round
 
-[A thirty-second review](AGENT_RELIABILITY_REVIEW_32.md) found four bugs and one order of events in which the download test failed. All held and are fixed; its last section says how.
+A thirty-second review found four bugs and one order of events in which the download test failed. All held and are fixed.
 
 - **Browser, asking before a save:** with "Always allow", a path in two kinds of quotes (`'"AGENTS.md"'`, `'".env"'`) was saved without the question that these names always bring. All file tools now read a path in the same way.
 - **Browser, stopping when idle:** a download of more than 20 minutes could be lost right after it had finished. It now has another 20 minutes to be saved.
@@ -18,7 +20,7 @@ M0 to M6 were the milestones of the original implementation plan, and `§` numbe
 
 ## 2026-12-24: Reliability, thirty-first round
 
-[A thirty-first review](AGENT_RELIABILITY_REVIEW_31.md) found three bugs and a stray comma. All held and are fixed; its last section says how.
+A thirty-first review found three bugs and a stray comma. All held and are fixed.
 
 - **Browser, programs:** `browser_save` could save a file as a program or script if its path had spaces, quotes or a dot at the end. Now the path that is really written is looked at. Two more ways, found on the way, are closed too: `evil.bat::$DATA`, and `AGENTS` for a file that ends in `.md`, which became `AGENTS.md` without asking.
 - **Browser, stopping when idle:** it could be stopped in the middle of the model's call or of a download, and ten newer files pushed out the one that was being saved.
@@ -28,7 +30,7 @@ M0 to M6 were the milestones of the original implementation plan, and `§` numbe
 
 ## 2026-12-24: Reliability, thirtieth round
 
-[A thirtieth review](AGENT_RELIABILITY_REVIEW_30.md) found four bugs. All held and are fixed; its last section says how.
+A thirtieth review found four bugs. All held and are fixed.
 
 - **Browser, saving in the pane:** a picture that the user saved while Python ran in the same folder counted as made by Python, also in another chat, and could go to that chat's model. Now the save waits until the folder is free.
 - **Browser, waiting for a file:** if a second file came while the call waited for the folder, it still saved the first. Now it asks which one, as after a click.
@@ -40,7 +42,7 @@ M0 to M6 were the milestones of the original implementation plan, and `§` numbe
 
 ## 2026-12-24: Reliability, twenty-ninth round
 
-[A twenty-ninth review](AGENT_RELIABILITY_REVIEW_29.md) found five bugs. All held and are fixed; its last section says how.
+A twenty-ninth review found five bugs. All held and are fixed.
 
 - **Browser, waiting for a file:** a pop-up that was already open could supply the file for a call that waits for the page's own. Now only the page, or a tab it opens after that, counts.
 - **Browser, two at once:** the model and the user could both save the same file, or one remove what the other was saving. Now the first one has it until that is done.
@@ -54,7 +56,7 @@ M0 to M6 were the milestones of the original implementation plan, and `§` numbe
 
 ## 2026-12-24: Reliability, twenty-eighth round
 
-[A twenty-eighth review](AGENT_RELIABILITY_REVIEW_28.md) found four bugs. All held and are fixed; its last section says how.
+A twenty-eighth review found four bugs. All held and are fixed.
 
 - **Browser, saving files:** a file from another tab could be saved under the name that was approved for a button's file. Now only a file from the tab that was clicked, or a tab it opened, counts. If more than one comes, none is saved and the model is told.
 - **Browser, clicks:** if other files kept taking the name, the button was clicked again, up to five times. Now it is clicked once, and the file waits to be saved.
@@ -65,7 +67,7 @@ M0 to M6 were the milestones of the original implementation plan, and `§` numbe
 
 ## 2026-12-24: Reliability, twenty-seventh round
 
-[A twenty-seventh review](AGENT_RELIABILITY_REVIEW_27.md) found three bugs. All held and are fixed; its last section says how.
+A twenty-seventh review found three bugs. All held and are fixed.
 
 - **Browser, saving files:** if a folder was renamed or made while the user was asked about `browser_save`, the file could go somewhere the card hadn't said. Now the approval also holds for the place. If that changes, it asks again, or saves nothing and says so. The card shows whether the place is a folder or a file.
 - **Preview, text:** a deleted file's text came back if a new file had the same size and time, and couldn't be loaded. Now the text is forgotten when it leaves the screen.
@@ -75,7 +77,7 @@ M0 to M6 were the milestones of the original implementation plan, and `§` numbe
 
 ## 2026-12-24: Reliability, twenty-sixth round
 
-[A twenty-sixth review](AGENT_RELIABILITY_REVIEW_26.md) found three bugs. All held and are fixed; its last section says how.
+A twenty-sixth review found three bugs. All held and are fixed.
 
 - **Preview:** it stopped checking when one request hung, showed the link of a deleted file again after an error, and never asked again for text that failed once. Now requests have a time limit, the last clear answer holds, and text and pictures are asked for again.
 - **Browser pane:** if another file took the name just before a file was saved, the pane lost its connection without a word. Now the file gets the next free name. The same goes for the model's `browser_save`, unless it gave the name.
@@ -86,7 +88,7 @@ M0 to M6 were the milestones of the original implementation plan, and `§` numbe
 
 ## 2026-12-24: Reliability, twenty-fifth round
 
-[A twenty-fifth review](AGENT_RELIABILITY_REVIEW_25.md) found three bugs. All held and are fixed; its last section says how.
+A twenty-fifth review found three bugs. All held and are fixed.
 
 - **Browser pane:** Save could put a file in the old folder while the header showed the new one. Now it waits until the new one is saved, and the note afterwards says which folder has the file. The model is told that too.
 - **Preview:** a file deleted by Undo stayed in the open preview. Now it goes, and is shown again if it comes back. If the app can't be reached, the preview stays, marked as maybe out of date.
@@ -96,7 +98,7 @@ M0 to M6 were the milestones of the original implementation plan, and `§` numbe
 
 ## 2026-12-24: Reliability, twenty-fourth round
 
-[A twenty-fourth review](AGENT_RELIABILITY_REVIEW_24.md) found four bugs. All held and are fixed; its last section says how.
+A twenty-fourth review found four bugs. All held and are fixed.
 
 - **Temporary chat:** a late check of a folder could turn it off, so the next message was saved. Now the check only shows whether the folder can be used.
 - **Folder:** a message sent while a new folder was being checked worked in the old one, and of two folders the older could win. Now a folder counts at once, and messages wait until it is saved, as for other settings.
@@ -109,7 +111,7 @@ M0 to M6 were the milestones of the original implementation plan, and `§` numbe
 
 ## 2026-12-24: Reliability, twenty-third round
 
-[A twenty-third review](AGENT_RELIABILITY_REVIEW_23.md) found four bugs. All held and are fixed; its last section says how.
+A twenty-third review found four bugs. All held and are fixed.
 
 - **Web search:** a message could be sent before a change of the chat's settings was saved, so a reply could search the web although the switch was off. Now every message, edit and regenerated reply waits for the settings. If they can't be saved, it isn't sent.
 - **System prompt:** a change that got there late could undo a newer one, and one that was saved could replace text that was being typed. Now changes go one after the other and are numbered, and text being typed stays. The same goes for sampling, skills, tools and the folder.
@@ -122,7 +124,7 @@ M0 to M6 were the milestones of the original implementation plan, and `§` numbe
 
 ## 2026-12-24: Reliability, twenty-second round
 
-[A twenty-second review](AGENT_RELIABILITY_REVIEW_22.md) found three bugs. All held and are fixed; its last section says how.
+A twenty-second review found three bugs. All held and are fixed.
 
 - **Files being read:** after Stop, the message could be sent without a file that was still being read, which then got into the next message. Now Send waits for it, and it can be taken out while it is read.
 - **Settings:** those changed while a chat was made were gone without a word if saving them failed. Now they stay in sight, with Retry and Discard.
@@ -134,7 +136,7 @@ M0 to M6 were the milestones of the original implementation plan, and `§` numbe
 
 ## 2026-12-23: Reliability, twenty-first round
 
-[A twenty-first review](AGENT_RELIABILITY_REVIEW_21.md) found four bugs that the test of orders couldn't see. All held and are fixed; its last section says how.
+A twenty-first review found four bugs that the test of orders couldn't see. All held and are fixed.
 
 - **Temporary or saved:** after Stop while a chat was made, switching to a temporary chat could still save the next message, or the other way round. The first came with the round before.
 - **Lost text:** the message box was emptied when the chat came late. It was also emptied by the switch to a temporary chat. Its text and files now stay.
@@ -147,7 +149,7 @@ M0 to M6 were the milestones of the original implementation plan, and `§` numbe
 
 ## 2026-12-23: Sending and keeping chats, tested in any order
 
-The test of orders that the [twentieth review](AGENT_RELIABILITY_REVIEW_20.md) advised, now also for its other two rows: `delivery.test.ts`. The rules are in BRIEF.md, Approval. It and the tests written with it found six bugs, all fixed:
+The test of orders that the twentieth review advised, now also for its other two rows: `delivery.test.ts`. The rules are in BRIEF.md, Approval. It and the tests written with it found six bugs, all fixed:
 
 - A message on screen as not sent was gone once the user went to another chat. Now its text is in the message box when they are back.
 - While a new chat was being made, Stop did nothing, and if that request hung, the text never came back. Now Stop gives it back at once. The chat is still made, and the next message goes to it.
@@ -161,27 +163,32 @@ The test of orders that the [twentieth review](AGENT_RELIABILITY_REVIEW_20.md) a
 
 ## 2026-12-23: Reliability, twentieth round
 
-[A twentieth review](AGENT_RELIABILITY_REVIEW_20.md) found three more gaps, all in permissions, and advised to test orders of events rather than single cases. All held and are fixed; its last section says how.
+A twentieth review found three more gaps, all in permissions, and advised to test orders of events rather than single cases. All held and are fixed.
 
+- **Fixed:** an answer to an old question could hide a later permission. Run and Skip could leave the card stuck. A late answer to taking a permission back could hide a newer one for a moment.
 - **Changed at the root:** the tab used to work out what is allowed from the order in which answers and events came, with a rule added in each round. Now the backend says when each answer was so and which questions were open, and the tab goes by that only (BRIEF.md, Approval). That replaced the rules of rounds 15 to 19 in `store.ts`.
 - **Test of orders:** `permissions.test.ts` plays random but repeatable orders against the real store and checks the rules after each step.
 - **Found on the way, by that test:** "Ask before running" and other chat settings had no time limit, so a request that hung looked as if nothing had been clicked; now 15 seconds.
 - **Changed for users:** after Run, Skip or an answer to a question the card says "Sending your answer…" instead of showing the call as running or skipped at once. If that gets no answer, the buttons come back after a look at what the backend has.
 - **API:** `as_of` and `asking` in `GET` and `PATCH /chats/{id}` and `POST /chats/{id}/keep`; `POST …/tool-approval` with `always` answers with `chat`, the settings as they are then.
+- **Limits:** a revocation that was given up on and gets there later leaves the tool listed, though it asks again, until the chat is loaded anew.
 - **Not tested:** this round with a live model, macOS and Linux.
 
 ## 2026-12-23: Reliability, nineteenth round
 
-[A nineteenth review](AGENT_RELIABILITY_REVIEW_19.md) found four more gaps. All held and are fixed; its last section says how.
+A nineteenth review found four more gaps. All held and are fixed.
 
+- **Fixed:** "Keep this chat" could say "Not saved" after it was saved, or return an empty chat to one that read it just then. A late "Always allow" could undo a later "ask again". Leaving a chat before an answer failed could hide a permission that did count.
 - **Found on the way:** saving a chat's settings could also fail after they were saved, in reading them back; now that takes the change back. A file added, or settings changed, just when a temporary chat was being kept could be lost or answered with 404. A chat deleted between reading its settings and its messages came back empty. An "Always allow" that never got an answer was waited for without end; now for 15 seconds.
 - **API:** status 507 means that nothing was saved, for `POST /chats/{id}/keep` and for "Always allow" (both were 500). `tool_status` has `always_id` once a tool was set to ask again while a call of it waits; `POST …/tool-approval` with `always` has to name it then, or gets 409.
+- **Limits:** an older client that doesn't know `always_id` can't use "Always allow" for a call that waited when its tool was set to ask again; Run works.
 - **Not tested:** this round with a live model, a real disk failure (simulated), macOS and Linux.
 
 ## 2026-12-23: Reliability, eighteenth round
 
-[An eighteenth review](AGENT_RELIABILITY_REVIEW_18.md) found four more gaps. All held and are fixed; its last section says how.
+An eighteenth review found four more gaps. All held and are fixed.
 
+- **Fixed:** "Delete and leave" could leave a chat saved, with later messages. If the answer to "Always allow" was lost, a permission could count without being listed. A reply being prepared wasn't seen if it was sent for without an id. A message sent twice could come back as unsent although it was there.
 - **Found on the way:** while a temporary chat was being kept, asking for it gave 404, and asking to keep it again gave 404 or 409, as if that had failed. A look at the settings that failed after a failed change wasn't tried again. The error of a failed "Keep this chat" was only in the button's tooltip.
 - **Changed for users:** if the answer to "Keep this chat" is lost, the app says that the chat may have been saved and goes on trying. Until it knows, nothing is sent there, and leaving doesn't offer "Delete and leave" and deletes nothing. If it can't be saved, the header says "Not saved". A tool whose "Always allow" got no answer is listed as "maybe".
 - **API:** `GET /chats/{id}` waits for a permission being saved and for a chat being kept. Messages sent without `new_id` count for `preparing` too. A repeated `new_id` gets "This was sent already" also while another reply is prepared or written.
@@ -189,126 +196,155 @@ The test of orders that the [twentieth review](AGENT_RELIABILITY_REVIEW_20.md) a
 
 ## 2026-12-23: Reliability, seventeenth round
 
-[A seventeenth review](AGENT_RELIABILITY_REVIEW_17.md) found three more gaps. All held and are fixed; its last section says how.
+A seventeenth review found three more gaps. All held and are fixed.
 
+- **Fixed:** a message could still skip a reply that was being prepared. An old look at the settings could hide a permission just given. A late refusal could give the same text back twice.
 - **Found on the way:** a follow-up could also skip a reply being prepared after a reload, or from a second window. A chat loaded with settings from before a change could hide a tool just allowed, not only the look after a failed change. A message the backend had already, sent to it a second time, was taken for refused.
 - **API:** `GET /chats/{id}` has `preparing`: a reply is about to be written, so `messages` may lack it. Sending the same `new_id` again while its reply is prepared or written gets 409 "This was sent already", as it did afterwards, not the 409 for another reply.
 - **Not tested:** this round with a live model, macOS and Linux.
 
 ## 2026-12-23: Reliability, sixteenth round
 
-[A sixteenth review](AGENT_RELIABILITY_REVIEW_16.md) found four more gaps. All held and are fixed; its last section says how. Only the frontend changed.
+A sixteenth review found four more gaps. All held and are fixed. Only the frontend changed.
 
+- **Fixed:** after a chat was opened again, a message could skip the one before it. A permission that couldn't be taken back disappeared from the list, and taking one back in one chat could hide it in another. Two messages given back at once could overwrite each other, files included.
 - **Found on the way:** the wrong branch was also possible while a message was still uploading or being sent from before the chat was left, and with an edited message or a new version of a reply. If loading what had come to a chat failed, it was never tried again. An old answer could also hide a tool that "Always allow" had just been given.
 - **Changed for users:** a message written while the one before it is unresolved stays in the message box, which says "Not sent yet: still checking on your last message here". A tool stays listed under "Runs without asking in this chat" until taking it back is confirmed.
+- **Limits:** another window doesn't know of this one's unresolved messages, and can still write on another branch.
 - **Not tested:** this round with a live model, macOS and Linux.
 
 ## 2026-12-23: Reliability, fifteenth round
 
-[A fifteenth review](AGENT_RELIABILITY_REVIEW_15.md) found three more gaps. All held and are fixed; its last section says how.
+A fifteenth review found three more gaps. All held and are fixed.
 
+- **Fixed:** taking back two permissions could restore the first. After a reconnection, Stop could end a newer version of the reply. Leaving before "Check again" lost a stopped message.
 - **Found on the way:** a message that nobody knew the fate of was lost on leaving its chat also if Stop wasn't pressed. When two permissions were taken back quickly, an answer that came late could show one of them again.
 - **Changed for users:** such a message, with its files, comes back to the message box when its chat is opened again, once it is certain that it wasn't sent.
 - **API:** `PATCH /chats/{id}` takes `ask_tools`, the tools to take off `allow_tools`. `GET /chats/{id}` has `generating_for`, the `new_id` the reply being written was sent for.
+- **Limits:** `PATCH /chats/{id}` still takes a whole `allow_tools` list for other clients, and one that is out of date can allow a tool again.
 - **Not tested:** these timings in a real browser, this round with a live model, macOS and Linux.
 
 ## 2026-12-23: Reliability, fourteenth round
 
-[A fourteenth review](AGENT_RELIABILITY_REVIEW_14.md) found five more gaps. All held and are fixed; its last section says how.
+A fourteenth review found five more gaps. All held and are fixed.
 
+- **Fixed:** leaving a chat right after "Keep this chat" could delete it. An "Always allow" that was refused could still count for later replies, and allowing one tool could bring back another that had been taken back. A Stop that failed while the connection came back said nothing. "Check again" could lose the text of a stopped message.
 - **Found on the way:** the same revoked tool could also come back through the chat settings, which still list it when taking it back failed. "Check again" on a stopped message could have replaced text written meanwhile; now both come back.
 - **Changed for users:** leaving a chat right after "Keep this chat" keeps it. If keeping fails after the chat was left, it is tried up to three more times. A Stop pressed while the connection is coming back says so if it fails.
 - **API:** `DELETE /chats/{id}/temporary`, which never deletes a saved chat. The app uses it when a temporary chat is left; `DELETE /chats/{id}` is only for the user deleting one.
+- **Limits:** if a permission taken back can't be saved, the running reply asks, but the next one doesn't; the app shows it as allowed.
 - **Not tested:** real disk and database errors (they were simulated), these timings in a real browser, this round with a live model, macOS and Linux.
 
 ## 2026-12-23: Reliability, thirteenth round
 
-[A thirteenth review](AGENT_RELIABILITY_REVIEW_13.md) found six more gaps. All held and are fixed; its last section says how.
+A thirteenth review found six more gaps. All held and are fixed.
 
+- **Fixed:** a permission taken back could still count for a reply being prepared, and one that couldn't be saved still let tools run. Keeping a temporary chat could forget which messages were withdrawn. A stopped request could run if it was sent again. A Stop without an answer hung for good, and an early one could leave the text on an error.
 - **Found on the way:** a permission given while another was being saved could take that one back. Keeping a temporary chat goes on if the request is given up, so the chat is never in neither place or in both.
 - **Changed for users:** if "Always allow" can't be saved, the call isn't run, and its card says why. A Stop nobody confirms says so after a while instead of spinning. Text and files of a message stopped before it was sent always go back to the message box.
+- **Limits:** what tools ask in Settings holds from the next reply on. A side chat has its own copy of the permissions, made when it is opened.
 - **Not tested:** real disk and database errors (they were simulated), this round with a live model or on real sites, macOS and Linux.
 
 ## 2026-12-23: Reliability, twelfth round
 
-[A twelfth review](AGENT_RELIABILITY_REVIEW_12.md) found five more gaps. All held and are fixed; its last section says how.
+A twelfth review found five more gaps. All held and are fixed.
 
+- **Fixed:** Stop could miss a reply that was just beginning, or wait for its first event. A reply could use settings that were then taken back. The next message could go to the wrong branch. That a message was withdrawn was forgotten after a while.
 - **Found on the way:** endpoints, models and MCP servers could be read before they were saved, too. A temporary chat was lost if keeping it failed.
 - **Changed for users:** Stop works before the reply has begun, and doesn't wait for a stream that is held up. A message stopped that early goes back to the message box.
 - **Changed for the database:** a table `withdrawn`, with the ids of what must not begin any more.
+- **Limits:** a temporary chat and its withdrawn ids are gone after a restart.
 - **Not tested:** real disk and database errors (they were simulated), this round with a live model or on real sites, macOS and Linux.
 
 ## 2026-12-23: Reliability, eleventh round
 
-[An eleventh review](AGENT_RELIABILITY_REVIEW_11.md) found five more gaps. All held and are fixed; its last section says how.
+An eleventh review found five more gaps. All held and are fixed.
 
+- **Fixed:** a message that failed to save could be saved by something unrelated. A message that was accepted could come back as unsent, or be given up on while it was still starting. A Stop could be lost when the chat was left. An id used in another chat gave a server error.
 - **Found on the way:** settings, endpoints, models and MCP servers were saved over the same database connection without waiting for others, so saving a setting could commit half a message, and a message that failed could take back a setting. The text of a message whose chat was left before any answer was lost if it never got there; it comes back now.
 - **Changed for the API:** `POST /chats/{id}/withdraw` says what became of something sent; `POST …/stop` also takes the `new_id` of what was sent.
+- **Limits:** text that waits to be given back is only in the window's memory, and a Stop that can't be delivered within its tries is given up.
 - **Not tested:** real disk and database errors (they were simulated), this round with a live model or on real sites, macOS and Linux.
 
 ## 2026-12-23: Reliability, tenth round
 
-[A tenth review](AGENT_RELIABILITY_REVIEW_10.md) found six more gaps. All held and are fixed; its last section says how.
+A tenth review found six more gaps. All held and are fixed.
 
+- **Fixed:** after a crash, undo could delete the only copy of a user's version, and a locked record could make it change files again. If the start of a reply was lost, the next message couldn't be sent. A reader could see half of an undo. Slow connections were tried without end. A replay hid text that was there already.
 - **Found on the way:** the message after one the backend had refused was sent with a parent the backend doesn't know, too. A message that was saved but got no reply doesn't hold up the next one.
 - **Changed for users:** when it can't be found out what became of a reply, its error has "Check again".
 - **Changed for the API:** sending and regenerating take `new_id`, the id the new message or reply gets. One that is there already gets 409.
+- **Limits:** if the app ends between making undo's copies and noting that, the copies stay in the folder.
 - **Not tested:** real disk, lock and database errors (they were simulated), this round with a live model or on real sites, macOS and Linux.
 
 ## 2026-12-23: Reliability, ninth round
 
-[A ninth review](AGENT_RELIABILITY_REVIEW_9.md) found five more gaps. All held and are fixed; its last section says how.
+A ninth review found five more gaps. All held and are fixed.
 
+- **Fixed:** undo could delete an edit made right after a copy, and putting a file back could overwrite a save made after a failed write. A database failure could make undo change files again. A stream that broke off after its first event wasn't followed up. A missing entry in an undo record wasn't noticed.
 - **Found on the way:** a reply just sent for was also given up on when its connection broke, though it was still being written; it is followed again now. If the app ended in the middle of an undo, nobody was told; now the chat notes which files are back, the next time it is opened.
+- **Limits:** replies from before these versions have undo records in which a missing entry isn't noticed.
 - **Not tested:** real disk and database errors (they were simulated), this round with a live model or on real sites, macOS and Linux.
 
 ## 2026-12-23: Reliability, eighth round
 
-[An eighth review](AGENT_RELIABILITY_REVIEW_8.md) found six more gaps. All held and are fixed; its last section says how.
+An eighth review found six more gaps. All held and are fixed.
 
+- **Fixed:** a failed write on Windows could lose the copy of the original. While the connection came back, Stop could end another reply, and a reply that had just ended stayed as it was. Choices of a branch could be saved in the wrong order. An incomplete undo record wasn't noticed, and a second try at an undo made the model forget the first.
 - **Found on the way:** after a failed undo only the reply it was asked for was noted, not the later ones it took in. A file that couldn't be read made the undo dialog fail with a server error.
 - **Changed for users:** undo is also offered for a file change whose outcome is unknown. A reply that ended just while the chat was being opened shows its end at once.
 - **Changed for the API:** a chat has `generating_id`; `GET …/stream` takes `message_id`; `PATCH /chats/{id}` takes `newest_id`.
+- **Limits:** if the app or the computer stops in the middle of writing over an open file on Windows, it can stay half written.
 - **Not tested:** real disk errors (they were simulated), this round with a live model or on real sites, macOS and Linux.
 
 ## 2026-12-23: Reliability, seventh round
 
-[A seventh review](AGENT_RELIABILITY_REVIEW_7.md) found six more gaps, four of them in undo. All held and are fixed; its last section says how.
+A seventh review found six more gaps, four of them in undo. All held and are fixed.
 
+- **Fixed:** "Keep a copy" could lose the only version of an edit, and a failed undo could delete new work in a kept copy. A damaged record split an undo without a word. After a failed undo the model could be told wrong things about the files. Leaving a chat could drop a Stop, and a refresh could undo a change of branch.
 - **Found on the way:** what the user wrote between two changes of one reply wasn't kept anywhere; it is now. A chat opened again right after going to another version of a message could show the old one.
 - **Changed for users:** undo keeps every version from outside the chat, not only the last, and is refused if the records it needs can't be read. When it fails, the copies it had made stay. While a reply is written on another branch than the one shown, the user can go between them.
+- **Limits:** a damaged undo record blocks undo for that reply and all before it in the chat, and can't be repaired in the app.
 - **Not tested:** this round with a live model or on real sites, macOS and Linux.
 
 ## 2026-12-23: Reliability, sixth round
 
-[A sixth review](AGENT_RELIABILITY_REVIEW_6.md) found six more gaps, and a test that failed once for no clear reason. All held and are fixed; its last section says how.
+A sixth review found six more gaps, and a test that failed once for no clear reason. All held and are fixed.
 
+- **Fixed:** undo could delete the copy it had promised to keep, and one that failed half way was reported as if nothing had changed. Browser steps went on after the page's address changed. A late Stop could end a newer reply, and one that wasn't delivered was shown as done. An old refresh could replace a newer message.
 - **The test that failed once** was a bug in the app, on Windows: while one edit put a file in place, `os.path.realpath` could give another call that file's path with `\\?\` in front, which looked like a place outside the chat's folder. The edit was refused, with an error the model saw; nothing was overwritten. Found by running the test some 650 times under load with each call's result written down (3 failures).
 - **Found on the way:** the browser's address of a freshly loaded page lacked what follows the `#`.
 - **Changed for users:** undo changes all files or none. A Stop that didn't get through says so and can be pressed again. A message sent while the chat turns out to be busy goes back to the message box.
+- **Limits:** a site that shows another record without changing its address is only noticed if the thing to click, or its item, reads differently.
 - **Not tested:** this round with a live model or on real sites, macOS and Linux.
 
 ## 2026-12-23: Reliability, fifth round
 
-[A fifth review](AGENT_RELIABILITY_REVIEW_5.md) found six more gaps, two of them in undo. All held and are fixed; its last section says how.
+A fifth review found six more gaps, two of them in undo. All held and are fixed.
 
+- **Fixed:** undo missed what the user changed between two replies, and could put back a damaged copy. A list could get another option than the one approved. An unrelated click settled an unknown browser step. A Stop that failed could cut off another chat, and several failed messages overwrote each other.
 - **Changed for users:** undo can keep files that were also changed outside the chat, as "name (before undo)", and does so unless told not to. It refuses if a copy it needs is damaged. After a browser step with an unknown outcome, cards name it until it is done again or the user ticks "I've checked".
+- **Limits:** one damaged copy stops the whole undo, also for files whose copies are fine.
 - **Not tested:** this round with a live model or on real sites, macOS and Linux.
 
 ## 2026-12-23: Reliability, fourth round
 
-[A fourth review](AGENT_RELIABILITY_REVIEW_4.md) found six more gaps. All held and are fixed; its last section says how.
+A fourth review found six more gaps. All held and are fixed.
 
+- **Fixed:** a failed first copy could make undo delete the user's data. A later step could act on another item of a list. A click whose confirmation was lost could be made again. A message sent before a chat was left could take over the next chat. A copied file could have other content than was approved. A new tab was called ready while the text was still the old page's.
 - **Found on the way:** opening two chats quickly could show the first one, if it loaded last. A page that couldn't be read after a click made the click look failed. Undo said nothing when it would lose what the user wrote between two changes of one reply. A damaged list of undo copies was taken for an empty one.
 - **Changed for users:** the card names the item a button belongs to. Two clicks in one call on an item whose text changes with the first (a counter in a list) stop after the first. A message that fails to send after its chat was left is back in that chat's message box, until the app is reloaded.
+- **Limits:** two items with the same text, or a button with no text near it, can't be told apart.
 - **Not tested:** this round with a live model or on real sites, macOS and Linux.
 
 ## 2026-12-23: Reliability, third round
 
-[A third review](AGENT_RELIABILITY_REVIEW_3.md) found seven more gaps. All held and are fixed; its last section says how.
+A third review found seven more gaps. All held and are fixed.
 
+- **Fixed:** an approved edit could land in another part of a file, and an approved click on another tab's button. A saved edit could look failed and be made twice; identical calls in one round skipped the question about an unknown one. Stop during an upload still sent the message. Results of MCP tools that change something were reused. Skipped calls count towards the limit of calls, and the model is told so.
 - **Found on the way:** numbers on a page start again not only in each tab but on every page, so an approved click could also land on another page in the same tab. In a call with several steps, the later ones weren't checked at all after the first led elsewhere.
 - **Changed for users:** an approved edit asks again whenever the file was changed by anyone else meanwhile, also far from the edit (before, it held). Stop while files are uploading puts the message back in the box. An unknown call from before this version may ask once more.
+- **Limits:** a page can still change in the few milliseconds between the last check and the click.
 - **Not tested:** this round with a live model, a real MCP server, macOS and Linux.
 
 ## 2026-12-23: Reliability, second round
@@ -322,7 +358,7 @@ The test of orders that the [twentieth review](AGENT_RELIABILITY_REVIEW_20.md) a
 
 ## 2026-12-23: Reliability: stale previews, Stop, crashes, long jobs
 
-From [a review](AGENT_RELIABILITY_REVIEW.md), whose findings all held; its section 7 says what was done about each. In short: an approval or an undo only does what was shown, a reply that says it is stopped has nothing left running, only one reply is written per chat, after a crash the model knows which calls are done and which are uncertain, and a conversation that is too long is summed up. How it works now is in BRIEF.md.
+From a review, whose findings all held and are fixed. In short: an approval or an undo only does what was shown, a reply that says it is stopped has nothing left running, only one reply is written per chat, after a crash the model knows which calls are done and which are uncertain, and a conversation that is too long is summed up. How it works now is in BRIEF.md.
 
 - **Found on the way:** a tool call cut off by the token limit was mended and run, which could write half a file. A program that was just starting when Stop came was never killed. When one call of a round was cancelled, the others went on. A write that failed left a copy for undo, which could later overwrite the user's own work.
 - **Windows can't replace a file that a program has open**, even just for reading. Such a file is written over in place, as before, so for it a crash in the middle can still damage it.
