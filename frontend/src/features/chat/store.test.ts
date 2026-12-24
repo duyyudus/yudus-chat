@@ -1,4 +1,8 @@
+/// <reference types="node" />
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { nothing } from "@/features/composer/attach";
 import { useUi } from "@/app/ui";
 import type { ChatFull, ServerMessage } from "@/lib/api";
 import { guardLeave } from "./actions";
@@ -1701,6 +1705,342 @@ describe("chat store", () => {
     expect(calls.filter((c) => c.url.endsWith("/messages"))).toHaveLength(1);
     expect(state()).toMatchObject({ held: true });
     expect(state().takeUnsent()).toMatchObject({ text: "two" });
+  });
+
+  describe("after Stop while the chat is made", () => {
+    const tick = () => new Promise((r) => setTimeout(r, 20));
+    type Made = { new_id: string; temporary: boolean; system_prompt?: string };
+    /** Chats whose making is answered by `answer`. */
+    function setUp() {
+      const made: { body: Made; answer: () => void }[] = [];
+      const calls = mockFetch({
+        "POST /api/chats": (body) =>
+          new Promise<Response>((r) => {
+            const { new_id: id, temporary } = body as Made;
+            const answer = () => r(Response.json(meta({ id, temporary }), { status: 201 }));
+            made.push({ body: body as Made, answer });
+          }),
+        "GET /api/chats": () => Response.json([]),
+      });
+      const messages = () => calls.filter((c) => c.url.endsWith("/messages")).map((c) => c.url);
+      return { made, calls, messages };
+    }
+    const stopped = async (text: string) => {
+      const sent = state().send(text, sel);
+      await tick();
+      state().stop();
+      await sent;
+      expect(state().takeUnsent()).toMatchObject({ text });
+    };
+
+    it.each([true, false])("the next message goes where it should (temporary: %s)", async (now) => {
+      const { made, messages } = setUp();
+      state().setTemporary(!now);
+      await stopped("a");
+      state().setTemporary(now);
+      void state().send("b", sel);
+      await tick();
+      made[0]!.answer(); // late, and not wanted any more
+      await tick();
+      expect(state().chat).toBeNull();
+      expect(messages()).toEqual([]);
+      expect(made.map((m) => m.body.temporary)).toEqual([!now, now]);
+      made[1]!.answer();
+      await vi.waitFor(() => expect(messages()).toHaveLength(1));
+      expect(messages()[0]).toBe(`/api/chats/${made[1]!.body.new_id}/messages`);
+      expect(state().chat).toMatchObject({ id: made[1]!.body.new_id, temporary: now });
+    });
+
+    it("a late chat is only opened if it is still wanted", async () => {
+      const { made } = setUp();
+      await stopped("a");
+      state().setTemporary(true);
+      made[0]!.answer();
+      await tick();
+      expect(state()).toMatchObject({ chat: null, temporary: true });
+    });
+
+    it("the text stays in the message box when the chat is there", async () => {
+      const { made } = setUp();
+      await stopped("a");
+      const { place, type } = state();
+      const files = [{ key: "k", name: "a.txt" }] as never;
+      type(place, () => ({ ...nothing("a, and more"), files }));
+      made[0]!.answer();
+      await vi.waitFor(() => expect(state().chat).not.toBeNull());
+      expect(state()).toMatchObject({ place, typed: { text: "a, and more", files } });
+      // Another chat has its own.
+      state().newChat();
+      expect(state().typed).toEqual(nothing());
+      type(place, () => nothing("late")); // such as a file that is read by now
+      expect(state().typed.text).toBe("");
+    });
+
+    /** A chat whose prompt is changed while it is made; `patch` answers saving that. */
+    type Patch = (body: object, save: () => Response) => Response | Promise<Response>;
+    async function changed(patch: Patch, look?: Promise<void>) {
+      const has = { system_prompt: null as string | null };
+      let make!: () => void;
+      let id = "";
+      const chat = () => meta({ id, ...has });
+      const patches: Record<string, unknown>[] = [];
+      const answers = async (url: string, init: RequestInit = {}) => {
+        const body = init.body ? JSON.parse(init.body as string) : {};
+        if (url === "/api/chats" && init.method === "POST") {
+          id = body.new_id;
+          await new Promise<void>((r) => (make = r));
+          return Response.json(chat(), { status: 201 });
+        }
+        if (init.method === "PATCH") {
+          patches.push(body);
+          return patch(body, () => {
+            Object.assign(has, body);
+            return Response.json(chat());
+          });
+        }
+        if (url === `/api/chats/${id}`) {
+          await look;
+          return Response.json({ ...chat(), messages: [] });
+        }
+        if (url.endsWith("/messages")) return new Promise<Response>(() => {});
+        return Response.json([]);
+      };
+      vi.stubGlobal("fetch", answers);
+      void state().send("a", sel);
+      await tick();
+      await state().update({ system_prompt: "Be brief" });
+      make();
+      await vi.waitFor(() => expect(patches).toHaveLength(1));
+      return { patches, has };
+    }
+    const shown = () => state().chat!.system_prompt;
+
+    it("settings changed while the chat is made are saved", async () => {
+      const { patches } = await changed((_, save) => save());
+      expect(patches).toEqual([{ system_prompt: "Be brief" }]); // only what changed
+      await vi.waitFor(() => expect(state().unsaved).toBeNull());
+      expect(shown()).toBe("Be brief");
+    });
+
+    it("those that are refused stay in sight, and can be saved again", async () => {
+      let refuse = true;
+      const { patches, has } = await changed((_, save) =>
+        refuse ? Response.json({ detail: "Oops" }, { status: 500 }) : save(),
+      );
+      await vi.waitFor(() => expect(state().unsaved).toEqual({ saving: false, error: "Oops" }));
+      await tick(); // the look at what the backend has
+      expect(shown()).toBe("Be brief");
+      // A newer one counts instead of it.
+      await state().update({ system_prompt: "Be kind" });
+      expect([shown(), state().unsaved?.error]).toEqual(["Be kind", "Oops"]);
+      refuse = false;
+      state().retrySettings();
+      await vi.waitFor(() => expect(state().unsaved).toBeNull());
+      expect(patches.at(-1)).toEqual({ system_prompt: "Be kind" });
+      expect([shown(), has.system_prompt]).toEqual(["Be kind", "Be kind"]);
+    });
+
+    it("those that were saved though the answer was lost are known to be", async () => {
+      await changed((_, save) => {
+        save();
+        return Promise.reject(new TypeError("Failed to fetch"));
+      });
+      await vi.waitFor(() => expect(state().unsaved).toBeNull());
+      expect(shown()).toBe("Be brief");
+    });
+
+    it("a late answer leaves a newer change alone", async () => {
+      const answer: (() => void)[] = [];
+      const { patches, has } = await changed(
+        (_, save) => new Promise<Response>((r) => answer.push(() => r(save()))),
+      );
+      void state().update({ system_prompt: "Be kind" });
+      answer[0]!();
+      await vi.waitFor(() => expect(patches).toHaveLength(2));
+      expect(shown()).toBe("Be kind");
+      answer[1]!();
+      await vi.waitFor(() => expect(state().unsaved).toBeNull());
+      expect([shown(), has.system_prompt]).toEqual(["Be kind", "Be kind"]);
+    });
+
+    it("a retry that is on its way can't undo a newer change", async () => {
+      const late: (() => void)[] = [];
+      let first = true;
+      let see!: () => void;
+      const look = new Promise<void>((r) => (see = r));
+      const { patches, has } = await changed((_, save) => {
+        if (!first) return new Promise<Response>((r) => late.push(() => r(save())));
+        first = false;
+        save();
+        return Promise.reject(new TypeError("Failed to fetch"));
+      }, look);
+      await vi.waitFor(() => expect(state().unsaved?.error).toBe("No answer"));
+      state().retrySettings();
+      await tick();
+      see(); // that they were saved the first time
+      await tick();
+      void state().update({ system_prompt: "Be kind" });
+      await tick();
+      expect(patches).toHaveLength(2); // the newer one waits
+      late[0]!();
+      await vi.waitFor(() => expect(late).toHaveLength(2));
+      late[1]!();
+      await vi.waitFor(() => expect(state().unsaved).toBeNull());
+      expect([shown(), has.system_prompt]).toEqual(["Be kind", "Be kind"]);
+    });
+
+    it("the user can go back to what is saved", async () => {
+      await changed(() => Response.json({ detail: "Oops" }, { status: 500 }));
+      await vi.waitFor(() => expect(state().unsaved?.error).toBe("Oops"));
+      state().retrySettings(true);
+      await vi.waitFor(() => expect(shown()).toBeNull());
+      expect(state().unsaved).toBeNull();
+    });
+  });
+
+  describe("an edit whose chat is left", () => {
+    const q: ServerMessage = {
+      ...{ id: "u1", parent_id: null, role: "user", content: "old", reasoning: null },
+      ...{ model_id: null, created_at: "2026-01-01T00:00:00Z" },
+    } as never;
+    /** `state`: what the backend says of it. */
+    async function editAndLeave(said: string, text = "new") {
+      let lose!: () => void;
+      mockFetch({
+        "GET /api/chats/c8": () =>
+          Response.json({
+            ...meta({ id: "c8" }),
+            active_leaf_id: "u1",
+            messages: [q],
+            generating: false,
+          }),
+        "GET /api/chats": () => Response.json([]),
+        "POST /api/chats/c8/messages": () =>
+          new Promise<Response>((_, no) => (lose = () => no(new TypeError("Failed to fetch")))),
+        "POST /api/chats/c8/withdraw": () => Response.json({ state: said }),
+      });
+      await state().open("c8");
+      const sent = state().edit("u1", text, sel);
+      await vi.waitFor(() => expect(lose).toBeDefined());
+      state().newChat();
+      lose();
+      await sent;
+      await settled();
+      expect(state()).toMatchObject({ unsent: null, messages: {} });
+      await state().open("c8");
+    }
+
+    it("is there again, in its place, to be edited again", async () => {
+      await editAndLeave("withdrawn");
+      const [user, reply] = path();
+      expect(user).toMatchObject({ content: "new", parentId: null });
+      expect(reply).toMatchObject({ status: "error", error: expect.stringMatching("wasn't sent") });
+      expect(state().unsent).toBeNull();
+      // Also after going away once more, and once.
+      state().newChat();
+      await state().open("c8");
+      const users = Object.values(state().messages).filter((m) => m.role === "user");
+      expect(users.map((m) => m.content).sort()).toEqual(["new", "old"]);
+    });
+
+    it("isn't there again if the backend took it", async () => {
+      await editAndLeave("here");
+      const users = Object.values(state().messages).filter((m) => m.role === "user");
+      expect(users.map((m) => m.content)).toEqual(["old"]);
+      expect(state().unsent).toBeNull();
+    });
+  });
+
+  it("Stop goes back to what was on screen", async () => {
+    const made = { model_id: "m1", created_at: "2026-01-01T00:00:00Z", reasoning: null };
+    const messages = [
+      { ...made, id: "u1", parent_id: null, role: "user", content: "old" },
+      { ...made, id: "a1", parent_id: "u1", role: "assistant", content: "reply" },
+    ];
+    let uploading = false;
+    mockFetch({
+      "GET /api/chats/c9": () =>
+        Response.json({ ...meta({ id: "c9" }), active_leaf_id: "a1", messages }),
+      "GET /api/chats": () => Response.json([]),
+      "POST /api/chats/c9/messages": () => Response.json({ detail: "No" }, { status: 422 }),
+      "POST /api/chats/c9/attachments": () => {
+        uploading = true;
+        return new Promise<Response>(() => {});
+      },
+    });
+    await state().open("c9");
+    await state().edit("u1", "new", sel);
+    const before = path().map((m) => m.content);
+    expect(before).toEqual(["new", ""]);
+    const file = { key: "k", name: "a.txt", mime: "text/plain", size: 1, data: "eA==" };
+    const sent = state().send("next", sel, [file] as never);
+    await vi.waitFor(() => expect(uploading).toBe(true));
+    state().stop();
+    await sent;
+    expect(path().map((m) => m.content)).toEqual(before);
+  });
+
+  it("an edit uploads the files that weren't, and only those", async () => {
+    let fail = true;
+    const calls = mockFetch({
+      "POST /api/chats": () => Response.json(meta(), { status: 201 }),
+      "GET /api/chats": () => Response.json([]),
+      "POST /api/chats/c1/attachments": (body) => {
+        const { name } = body as { name: string };
+        if (name === "b.txt" && fail) return Response.json({ detail: "No" }, { status: 500 });
+        return Response.json({ type: "attachment", id: `id-${name}`, name });
+      },
+      "POST /api/chats/c1/messages": () =>
+        sse([
+          ["message_start", { message_id: "a1", parent_id: "u1", model: "m1" }],
+          ["done", { finish_reason: "stop" }],
+        ]),
+    });
+    const file = (name: string) => ({ key: name, name, mime: "text/plain", size: 1, data: "eA==" });
+    await state().send("a", sel, [file("a.txt"), file("b.txt"), file("c.txt")] as never);
+    const [user] = path();
+    expect(calls.filter((c) => c.url.endsWith("/messages"))).toEqual([]);
+    fail = false;
+    await state().edit(user!.id, "b", sel);
+    const uploads = calls.filter((c) => c.url.endsWith("/attachments"));
+    const names = uploads.map((c) => (c.body as { name: string }).name);
+    expect(names).toEqual(["a.txt", "b.txt", "b.txt", "c.txt"]);
+    const sent = calls.find((c) => c.url.endsWith("/messages"))!.body;
+    expect(sent).toMatchObject({ content: "b", attachments: ["id-a.txt", "id-b.txt", "id-c.txt"] });
+  });
+
+  it("lets go of a file once its message is there", async () => {
+    mockFetch({
+      "GET /api/chats/c7": () => Response.json(meta({ id: "c7" })),
+      "GET /api/chats": () => Response.json([]),
+      "POST /api/chats/c7/attachments": () => Response.json({ type: "attachment", id: "f1" }),
+      "POST /api/chats/c7/messages": (body) => {
+        const { new_id: id, content } = body as { new_id: string; content: string };
+        const user = { id, parent_id: null, role: "user", content, created_at: "2026-01-01" };
+        return sse([
+          ["user_message", user],
+          ["message_start", { message_id: "a7", parent_id: id, model: "m1" }],
+          ["done", { finish_reason: "stop" }],
+        ]);
+      },
+    });
+    await state().open("c7");
+    const file = () => ({ key: "k", name: "a.png", mime: "image/png", size: 1, data: "eA==" });
+    const send = async () => {
+      const f = file();
+      await state().send("look", sel, [f] as never);
+      return new WeakRef(f);
+    };
+    const ref = await send();
+    expect(path().map((m) => m.status)).toEqual(["done", "done"]);
+    await settled();
+    setFlagsFromString("--expose_gc");
+    const gc = runInNewContext("gc") as () => void;
+    vi.mocked(fetch).mockClear(); // it has every request
+    await vi.waitFor(() => {
+      gc();
+      expect(!ref.deref()).toBe(true); // a failed check would hold on to it too
+    });
   });
 
   it("a chat that was left while it was kept isn't in doubt once it is opened again", async () => {

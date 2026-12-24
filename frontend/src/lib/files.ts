@@ -24,8 +24,8 @@ export interface PendingFile {
   size: number;
   /** Base64, as the upload endpoint takes it. */
   data: string;
-  /** Object URL for image thumbnails. */
-  previewUrl?: string;
+  /** An image, to show it until it is stored. */
+  preview?: Blob;
   isImage: boolean;
   /** Length of a text file's or document's text, in characters. */
   chars?: number;
@@ -106,7 +106,7 @@ export async function prepareFile(file: File, vision?: boolean | null): Promise<
       mime: blob.type || file.type,
       size: bytes.length,
       data: toBase64(bytes),
-      previewUrl: URL.createObjectURL(blob),
+      preview: blob,
       isImage: true,
     };
   }

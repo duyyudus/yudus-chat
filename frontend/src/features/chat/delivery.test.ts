@@ -4,19 +4,24 @@
  *
  * 1. What the user sent is in a chat once, or it is back in the message box or on screen as not
  *    sent, once. Only what was in a temporary chat that was left may be gone.
- * 2. A message follows the one before it: a chat in which nobody edits has no branches.
+ * 2. A message follows the one before it, and an edit what the edited one followed.
  * 3. A chat that is saved is never shown as one that will be deleted, and nothing is sent in a
  *    chat while it isn't known whether it was saved.
  * 4. The user is never stuck.
+ * 5. A message is in a chat that is saved or not, as the user chose, with the files it had, and
+ *    it comes back only where it was written. What is typed meanwhile stays.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ServerMessage } from "@/lib/api";
+import { attach, nothing } from "@/features/composer/attach";
+import { FileError, type PendingFile } from "@/lib/files";
 import { calm, orders, playAll, random } from "./orders.testing";
 import { permissions } from "./permissions";
-import { useChat } from "./store";
+import { contentText, createChatStore, type Msg, selectPath } from "./store";
 
-const state = () => useChat.getState();
+let store = createChatStore();
+const state = () => store.getState();
 const sel = { endpointId: "ep1", modelId: "m1" };
 
 type Ev = [string, Record<string, unknown>];
@@ -42,12 +47,20 @@ interface Chat {
   preparing: { id: string; go: () => void } | null;
   /** The latest try to keep it. */
   attempt: number;
+  /** Uploaded files: their names by id. */
+  files: Map<string, string>;
+  /** Whether it was made as a temporary one. */
+  born: boolean;
+  prompt: string | null;
 }
 
 const no = (status: number, detail: string): Result => ({ status, body: { detail } });
 
 /** Does what the backend does with chats and messages. */
 class Backend {
+  wrong: string[] = [];
+  /** Called with each message that gets there. */
+  arrived: (c: Chat, m: ServerMessage, files: string[]) => void = () => {};
   chats = new Map<string, Chat>();
   private n = 0;
   private ids = 0;
@@ -65,11 +78,16 @@ class Backend {
   }
   add(id: string, temporary: boolean) {
     const chat = { id, temporary, messages: [], withdrawn: new Set<string>() };
-    this.chats.set(id, { ...chat, reply: null, preparing: null, attempt: 0 });
+    const more = {
+      files: new Map<string, string>(),
+      born: temporary,
+      prompt: null as string | null,
+    };
+    this.chats.set(id, { ...chat, ...more, reply: null, preparing: null, attempt: 0 });
   }
   private json(c: Chat) {
     return {
-      ...{ id: c.id, title: "T", endpoint_id: "ep1", model_id: "m1", system_prompt: null },
+      ...{ id: c.id, title: "T", endpoint_id: "ep1", model_id: "m1", system_prompt: c.prompt },
       ...{ params: {}, tools: null, skills: null, allow_tools: [], pinned: false, work_dir: null },
       ...{ active_leaf_id: c.messages.at(-1)?.id ?? null, temporary: c.temporary },
       ...{ created_at: "", updated_at: "", as_of: { run: "r", n: ++this.n }, asking: [] },
@@ -88,6 +106,7 @@ class Backend {
     if (what === "create") {
       const made = String(body.new_id);
       this.add(made, !!body.temporary);
+      this.chats.get(made)!.prompt = (body.system_prompt ?? null) as string | null;
       return done({ status: 201, body: this.json(this.chats.get(made)!) });
     }
     const c = this.chats.get(id);
@@ -118,11 +137,28 @@ class Backend {
         const last = c.messages.at(-1)?.id ?? null;
         const parent = body.parent_id === undefined ? last : (body.parent_id as string | null);
         if (parent && !c.messages.some((m) => m.id === parent)) return done(no(422, "No such"));
+        const files = (body.attachments ?? []) as string[];
+        const missing = files.some((f) => !c.files.has(f));
+        if (missing) this.wrong.push("a message was sent with a file that its chat doesn't have");
+        if (missing) return done(no(422, "Attachment not found in this chat"));
+        // Such as an endpoint that was deleted.
+        if (this.next() < 0.1) return done(no(404, "Endpoint not found"));
         const go = () => {
           c.preparing = null;
           const late = refuse();
           if (late) return done(late);
           const user = this.message(named, parent, "user", String(body.content));
+          this.arrived(
+            c,
+            user,
+            files.map((f) => c.files.get(f)!),
+          );
+          if (files.length) {
+            user.content = [
+              { type: "text", text: String(body.content) },
+              ...files.map((id) => ({ type: "attachment", id, name: c.files.get(id)! })),
+            ] as never;
+          }
           c.messages.push(user);
           const r = `r${++this.ids}`;
           const answer = this.message(r, named, "assistant", "");
@@ -161,6 +197,19 @@ class Backend {
         c.temporary = false;
         return done(luck < 0.4 ? no(500, "Oops") : { status: 200, body: this.json(c) });
       }
+      case "settings": {
+        const luck = this.next();
+        if (luck < 0.2) return done(no(500, "Oops"));
+        c.prompt = body.system_prompt as string | null;
+        return done(luck < 0.35 ? no(500, "Oops") : { status: 200, body: this.json(c) });
+      }
+      case "attachments": {
+        if (this.next() < 0.2) return done(no(413, "Too big"));
+        const file = `f${++this.ids}`;
+        c.files.set(file, String(body.name));
+        const meta = { type: "attachment", id: file, name: body.name, mime: body.mime, size: 1 };
+        return done({ status: 201, body: meta });
+      }
       case "discard":
         if (c.temporary) this.chats.delete(id);
         return done({ status: 204 });
@@ -198,17 +247,33 @@ interface Line {
   open: boolean;
 }
 
-const words = (text: string) => text.match(/m\d+/g) ?? [];
+const words = (text: ServerMessage["content"]): string[] => contentText(text).match(/m\d+/g) ?? [];
+const isTemp = (m: Msg) => m.id.startsWith("tmp-");
+
+/** What the user wants with a message, by its last word. */
+interface Wish {
+  /** In a chat that isn't saved. */
+  temporary: boolean;
+  /** The chat it was written in; null: a new one. */
+  chatId: string | null;
+  /** The view it was written in. */
+  place: number;
+  files: string[];
+  /** What it should follow; undefined: the newest message. */
+  parent?: string | null;
+}
 
 async function play(seed: number) {
   permissions.reset();
-  useChat.setState({ chat: null });
+  store = createChatStore();
   const next = random(seed);
   const pick = <T>(list: T[]): T => list[Math.floor(next() * list.length)]!;
   const log: string[] = [];
-  const wrong: string[] = [];
   const backend = new Backend(next);
+  const { wrong } = backend;
   let net: Request[] = [];
+  /** Chats that may get older settings later on. */
+  const late = new Set<string>();
   const lines: Line[] = [];
   let healed = false;
 
@@ -233,7 +298,8 @@ async function play(seed: number) {
     if (!url.startsWith("/api/chats") || (!id && method === "GET")) {
       return Promise.resolve(Response.json([]));
     }
-    const what = !id ? "create" : method === "DELETE" ? "discard" : rest || "load";
+    const plain = method === "PATCH" ? "settings" : "load";
+    const what = !id ? "create" : method === "DELETE" ? "discard" : rest || plain;
     const body = typeof init.body === "string" ? JSON.parse(init.body) : {};
     const { chat, keepState } = state();
     if (what === "messages" && chat?.id === id && chat.temporary && keepState) {
@@ -270,6 +336,7 @@ async function play(seed: number) {
           if (line) cut(line, e);
           if (r.heard) return;
           r.heard = true;
+          if (what === "settings" && !r.got) late.add(id);
           fail(e);
         },
       };
@@ -283,44 +350,148 @@ async function play(seed: number) {
 
   // --- the user -------------------------------------------------------------------------
 
-  /** What is in the message box. */
-  let box: string[] = [];
-  let typed = 0;
-  /** What was sent since the chat on screen was opened. */
-  let here: string[] = [];
+  /** What is in the message box: `words(typed().text)`. */
+  const typed = () => state().typed;
+  let sent = 0;
+  let madeFiles = 0;
+  const wishes = new Map<string, Wish>();
+  /** What the user left in a message box. */
+  const dropped: string[] = [];
   /** What may be gone. */
   const gone = new Set<string>();
   const chatHere = () => backend.chats.get(state().chat?.id ?? "");
+  const all = () => Object.values(state().messages);
+  const isFailed = (m: Msg) => all().some((r) => r.parentId === m.id && r.status === "error");
   /** Shown as not sent, for certain or not. */
-  const failed = () =>
-    Object.values(state().messages)
-      .filter((m) => m.role === "user" && m.id.startsWith("tmp-"))
-      .filter((m) =>
-        Object.values(state().messages).some((r) => r.parentId === m.id && r.status === "error"),
-      )
-      .flatMap((m) => words(m.content));
-  const onScreen = () =>
-    Object.values(state().messages)
-      .filter((m) => m.role === "user")
-      .flatMap((m) => words(m.content));
+  const failed = () => all().filter((m) => m.role === "user" && isTemp(m) && isFailed(m));
   const canSend = () => {
     const s = state();
     return !s.streaming && !s.loading && !s.loadError;
   };
-  const send = () => {
-    const text = [...box, `m${++typed}`].join("\n\n");
-    box = [];
-    here.push(...words(text));
-    log.push(`  (${words(text).join(" ")} in ${backend.name(state().chat?.id ?? "new")})`);
-    void state().send(text, sel);
+  const isRead = () => typed().reading.length === 0;
+  const isTemporary = () => {
+    const s = state();
+    return s.chat ? s.chat.temporary : s.temporary;
+  };
+  const note = (text: string, files: string[], more: Partial<Wish> = {}) => {
+    const { chat, place } = state();
+    const wish = { temporary: isTemporary(), chatId: chat?.id ?? null, place, files, ...more };
+    wishes.set(words(text).at(-1)!, wish);
+    const where = `${backend.name(chat?.id ?? "new")}${wish.temporary ? ", temporary" : ""}`;
+    log.push(`  (${words(text).join(" ")} in ${where}, files: ${files.join(" ")})`);
+  };
+  backend.arrived = (c, m, files) => {
+    const wish = wishes.get(words(m.content).at(-1)!)!;
+    if (wish.temporary ? !c.born : c.temporary) {
+      wrong.push(`${words(m.content)} is in a chat that is ${wish.temporary ? "" : "not "}saved`);
+    }
+    const known = wish.chatId === null ? !["a", "b"].includes(c.id) : wish.chatId === c.id;
+    if (!known) wrong.push(`${words(m.content)} is in another chat`);
+    if (files.join() !== wish.files.join()) wrong.push(`files ${files}, not ${wish.files}`);
+    const parent = wish.parent === undefined ? (c.messages.at(-1)?.id ?? null) : wish.parent;
+    if (m.parent_id !== parent) wrong.push(`${words(m.content)} is on another branch`);
+  };
+  /** What a message sent now follows, if that isn't the newest one. */
+  const after = (): Partial<Wish> => {
+    const { messages, leafId } = state();
+    const above = messages[messages[leafId ?? ""]?.parentId ?? ""];
+    const wish = above && isTemp(above) && wishes.get(words(above.content).at(-1)!);
+    return wish && wish.parent !== undefined ? { parent: wish.parent } : {};
+  };
+  const type = (more: string) => {
+    const { place, type } = state();
+    type(place, (t) => ({ ...t, text: [t.text, more].filter(Boolean).join("\n\n") }));
+  };
+  /** The files that belong in the message box on screen. */
+  let picked: string[] = [];
+  /** Files being read. */
+  let reads: { ok: () => void; fail: () => void }[] = [];
+  const pickFiles = () => {
+    const many = 1 + Math.floor(next() * 2);
+    const files = Array.from({ length: many }, () => new File(["x"], `file${++madeFiles}`));
+    if (typed().files.length + typed().reading.length + many > 10) return; // as many as there can be
+    picked.push(...files.map((f) => f.name));
+    const { place, type } = state();
+    const read = (f: File) =>
+      new Promise<PendingFile>((yes, no) => {
+        const r = {
+          ok: () => {
+            reads = reads.filter((x) => x !== r);
+            const { name } = f;
+            const more = { mime: "text/plain", size: 1, data: "eA==", isImage: false };
+            yes({ key: `key-${name}`, name, ...more });
+          },
+          fail: () => {
+            reads = reads.filter((x) => x !== r);
+            if (state().place === place) picked = picked.filter((n) => n !== f.name);
+            no(new FileError("Can't read it"));
+          },
+        };
+        reads.push(r);
+      });
+    void attach(files, (change) => type(place, change), null, read);
+  };
+  const takeOut = () => {
+    const name = pick([...typed().files, ...typed().reading]).name;
+    picked = picked.filter((n) => n !== name);
+    state().type(state().place, (t) => ({
+      ...t,
+      files: t.files.filter((f) => f.name !== name),
+      reading: t.reading.filter((r) => r.name !== name),
+    }));
+  };
+  /** The system prompt the user chose for what is on screen; undefined: not known. */
+  let prompt: { place: number; text: string | null } | undefined;
+  let prompts = 0;
+  let changing = false;
+  const changePrompt = async () => {
+    const { chat, unsaved, place } = state();
+    const text = `p${++prompts}`;
+    log.push(`  (${text})`);
+    // Shown at once, unless the chat is there already: then an error tells that it isn't saved.
+    const atOnce = !chat || unsaved;
+    prompt = atOnce ? { place, text } : undefined;
+    changing = !atOnce;
+    try {
+      await state().update({ system_prompt: text });
+      if (!atOnce && state().place === place) prompt = { place, text };
+    } catch {
+      if (state().place === place) prompt = undefined;
+    }
+    changing = false;
+  };
+  /** As the message box does: it is empty before the message is sent. */
+  const send = (more = `m${++sent}`) => {
+    type(more);
+    const { text, files } = typed();
+    state().type(state().place, () => nothing());
+    picked = [];
+    note(
+      text,
+      files.map((f) => f.name),
+      after(),
+    );
+    void state().send(text, sel, files);
+  };
+  const edit = (m: Msg) => {
+    const old = wishes.get(words(m.content).at(-1)!)!;
+    const fresh = isTemp(m) && old.parent === undefined;
+    if (isTemp(m)) words(m.content).forEach((w) => gone.add(w)); // this is instead of it
+    const text = `m${++sent}`;
+    note(text, old.files, fresh ? {} : { parent: isTemp(m) ? old.parent : m.parentId });
+    void state().edit(m.id, text, sel);
   };
   const leave = () => {
-    const s = state();
-    const temporary = s.chat ? s.chat.temporary : s.temporary;
+    dropped.push(...words(typed().text));
+    picked = [];
     // Its end. The user is told that, unless the chat is being kept: then it is lost only if it
     // isn't saved.
-    if (temporary) [...here, ...onScreen()].forEach((w) => gone.add(w));
-    here = [];
+    const { place, chat } = state();
+    for (const [w, wish] of wishes) {
+      const here = wish.place === place || (!!chat && wish.chatId === chat.id);
+      if (wish.temporary && here) gone.add(w);
+    }
+    if (isTemporary()) all().forEach((m) => words(m.content).forEach((w) => gone.add(w)));
   };
   const go = (id: string) => {
     if (state().chat?.id === id) return;
@@ -338,26 +509,44 @@ async function play(seed: number) {
   /** The message box takes what comes back. */
   const takeBack = () => {
     const back = state().unsent && state().takeUnsent();
-    if (back) box.unshift(back.text);
+    if (!back) return;
+    const { chat, place } = state();
+    picked.push(...back.files.map((f) => f.name));
+    for (const w of words(back.text)) {
+      const wish = wishes.get(w);
+      const home = !wish || wish.place === place || wish.chatId === (chat?.id ?? null);
+      if (!home && (wish.chatId || ["a", "b"].includes(chat?.id ?? ""))) {
+        wrong.push(`${w} came back in another chat`);
+      }
+    }
+    state().type(place, (cur) => ({
+      ...cur,
+      text: [back.text, cur.text].filter(Boolean).join("\n\n"),
+      files: [...back.files, ...cur.files],
+    }));
   };
 
   const why = () => `order ${seed}:\n${log.join("\n")}\n`;
   const inChats = () =>
     [...backend.chats.values()].flatMap((c) =>
-      c.messages.filter((m) => m.role === "user").flatMap((m) => words(String(m.content))),
+      c.messages.filter((m) => m.role === "user").flatMap((m) => words(m.content)),
     );
   const check = () => {
-    expect(wrong, `nothing goes to a chat in doubt, ${why()}`).toEqual([]);
-    const all = inChats();
-    expect(all.length, `sent once, ${why()}${all.join(" ")}\n`).toBe(new Set(all).size);
-    for (const c of backend.chats.values()) {
-      const parents = c.messages.map((m) => m.parent_id);
-      expect(parents, `no branches, ${why()}`).toEqual([
-        ...(parents.length ? [null] : []),
-        ...c.messages.slice(0, -1).map((m) => m.id),
-      ]);
-    }
+    if (wrong.length) expect.fail(`${wrong[0]!.replace(/m\d+,?/g, "m")}, ${why()}${wrong}`);
+    const there = inChats();
+    expect(there.length, `sent once, ${why()}${there.join(" ")}\n`).toBe(new Set(there).size);
     const s = state();
+    const inBox = [...s.typed.files, ...s.typed.reading].map((f) => f.name);
+    expect(inBox.sort(), `files stay where they were picked, ${why()}`).toEqual(picked.sort());
+    // Not if an older request can still get there, and undo a newer one.
+    if (prompt?.place === s.place && !late.has(s.chat?.id ?? "")) {
+      const shown = s.chat ? s.chat.system_prompt : s.draft.system_prompt;
+      expect(shown, `settings stay as chosen, ${why()}`).toBe(prompt.text);
+      const c = chatHere();
+      if (c && !s.unsaved) {
+        expect(c.prompt, `settings are saved, ${why()}`).toBe(prompt.text);
+      }
+    }
     if (!s.chat?.temporary) expect(s.keepState, `nothing to keep, ${why()}`).toBeNull();
     if (s.chat?.temporary && !s.keepState) {
       expect(chatHere()?.temporary, `known to be saved, ${why()}`).not.toBe(false);
@@ -368,7 +557,7 @@ async function play(seed: number) {
   const stays = seed % 3 === 0;
   state().newChat({ temporary: stays });
   await calm();
-  for (let step = 0; step < 60; step++) {
+  for (let step = 0; step < 90; step++) {
     const can: [string, () => unknown][] = [];
     const add = (name: string, act: () => unknown, weight = 1) => {
       for (let i = 0; i < weight; i++) can.push([name, act]);
@@ -393,7 +582,28 @@ async function play(seed: number) {
       }
     }
     const s = state();
-    if (canSend()) add("send", send, 4);
+    if (canSend() && isRead()) add("send", () => send(), 4);
+    for (const r of reads) {
+      add("a file is read", r.ok, 2);
+      add("a file can't be read", r.fail);
+    }
+    if (!s.loading && !s.loadError) {
+      add("pick files", pickFiles, 2);
+      if (picked.length) add("take a file out", takeOut);
+      if (!changing) add("change settings", () => void changePrompt());
+    }
+    if (s.unsaved?.error && !s.unsaved.saving) add("save them again", () => s.retrySettings(), 3);
+    if (canSend()) {
+      // One that is on screen; more often one that wasn't sent.
+      const path = selectPath(s).filter((m) => m.role === "user");
+      const bad = path.filter((m) => isTemp(m) && isFailed(m));
+      if (bad.length) add("edit what wasn't sent", () => edit(pick(bad)), 3);
+      if (path.length) add("edit", () => edit(pick(path)));
+      add("type", () => type(`m${++sent}`));
+    }
+    if (!s.chat && !s.loading && !s.loadError && !all().length) {
+      add("switch temporary", () => s.setTemporary(!s.temporary), s.typed.text ? 4 : 1);
+    }
     if (s.streaming && !s.stopping) add("stop", () => s.stop());
     if (Object.values(s.messages).some((m) => m.unsure)) add("ask again", () => s.reconnect());
     if (s.chat?.temporary && !s.streaming && !s.keepState) add("keep", () => void keep(), 4);
@@ -439,7 +649,9 @@ async function play(seed: number) {
       const s = state();
       if (s.streaming && i > 12) s.stop(); // a user would, in the end
       s.reconnect();
-      if (i > 14 && !s.streaming && !s.loading && !s.keepState) return;
+      reads.forEach((r) => r.ok());
+      if (s.unsaved?.error && !s.unsaved.saving) s.retrySettings();
+      if (i > 14 && !s.streaming && !s.loading && !s.keepState && !s.unsaved) return;
     }
     const { streaming, stopping, loading, keepState } = state();
     const now = JSON.stringify({ streaming, stopping, loading, keepState });
@@ -448,13 +660,19 @@ async function play(seed: number) {
   if (!state().loading) await settle();
   // Everything that has something to give back is visited.
   const saved = [...backend.chats.values()].filter((c) => !c.temporary).map((c) => c.id);
+  /** On screen as not sent, at the last look. */
+  const left = new Map<string, string[]>();
   for (const id of [...saved, "new", "a"]) {
     log.push(`-- see ${backend.name(id)}`);
     if (id === "new") goNew(false);
     else go(id);
     await settle();
+    left.set(
+      id,
+      failed().flatMap((m) => words(m.content)),
+    );
   }
-  const shown = Object.values(state().messages);
+  const shown = all();
   const sentHere = shown.filter((m) => m.role === "user" && !m.id.startsWith("tmp-"));
   expect(sentHere.map((m) => m.id).sort(), `all is shown, ${why()}`).toEqual(
     chatHere()!
@@ -463,17 +681,26 @@ async function play(seed: number) {
       .sort(),
   );
   const count = new Map<string, number>();
-  for (const w of [...inChats(), ...box.flatMap(words), ...failed()]) {
+  for (const w of [
+    ...inChats(),
+    ...dropped,
+    ...words(typed().text),
+    ...[...left.values()].flat(),
+  ]) {
     count.set(w, (count.get(w) ?? 0) + 1);
   }
-  for (let i = 1; i <= typed; i++) {
+  for (let i = 1; i <= sent; i++) {
     const w = `m${i}`;
     const n = count.get(w) ?? 0;
     if (n !== 1 && !(n === 0 && gone.has(w))) expect.fail(`${w} is there ${n} times, ${why()}`);
   }
-  send();
-  await settle();
-  expect(inChats(), `can go on, ${why()}`).toContain(`m${typed}`);
+  for (let i = 0; i < 9 && !inChats().includes("m0"); i++) {
+    const back = failed().find((m) => words(m.content).includes("m0"));
+    if (back) void state().edit(back.id, "m0", sel);
+    else send(words(typed().text).includes("m0") ? "" : "m0");
+    await settle();
+  }
+  expect(inChats(), `can go on, ${why()}`).toContain("m0");
   return log;
 }
 
@@ -491,10 +718,21 @@ describe("messages and keeping chats, in any order", () => {
     const seen = await playAll(which, play);
     // All of it came up.
     if (which.many < 500) return;
-    for (const s of ["stop", "ask again", "keep", "go to a chat", "it is prepared"]) {
+    const files = ["pick files", "a file is read", "a file can't be read", "change settings"];
+    const own = ["type", "edit", "edit what wasn't sent", "switch temporary", ...files];
+    for (const s of ["stop", "ask again", "keep", "go to a chat", "it is prepared", ...own]) {
       expect(seen).toContain(s);
     }
-    for (const s of ["create", "messages", "withdraw", "load", "stream", "keep", "stop"]) {
+    for (const s of [
+      "create",
+      "attachments",
+      "messages",
+      "withdraw",
+      "load",
+      "stream",
+      "keep",
+      "stop",
+    ]) {
       expect(seen).toContain(`${s} is lost`);
     }
   }, 60_000);

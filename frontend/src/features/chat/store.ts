@@ -9,6 +9,7 @@ import { createContext, useContext } from "react";
 import { create, createStore, useStore, type StateCreator, type StoreApi } from "zustand";
 import { persist } from "zustand/middleware";
 import { useUi } from "@/app/ui";
+import { nothing, type Typed } from "@/features/composer/attach";
 import {
   createChat,
   discardChat,
@@ -74,9 +75,9 @@ export interface ToolCall {
   cached?: boolean;
 }
 
-/** A file on a user message. `previewUrl` shows an image before its upload finishes. */
+/** A file on a user message. `preview` shows an image until it is stored. */
 export interface Attached extends AttachmentMeta {
-  previewUrl?: string;
+  preview?: Blob;
 }
 
 /** Text the model wrote before a batch of tool calls, and the calls. */
@@ -152,6 +153,10 @@ export interface ChatState {
   draft: Draft;
   /** Text the new chat's message box starts with ("Continue in a new chat"). */
   prefill: string | null;
+  /** What is in the message box. Kept here, as the box moves on the page once a chat begins. */
+  typed: Typed;
+  /** Another number after each move to another chat; not when a new chat is made on the backend. */
+  place: number;
   /** A message stopped before it was sent, for the message box to take back. */
   unsent: Unsent | null;
   /** A message wasn't sent, as it isn't known yet what became of one before it. */
@@ -160,6 +165,9 @@ export interface ChatState {
   keepState: "asked" | "unsure" | null;
   /** Tools that may run without asking: it isn't known (yet) what became of "Always allow". */
   maybeAllowed: string[];
+  /** Settings changed while the chat was made that the backend doesn't have (yet). `chat` has them
+   *  as the user chose. */
+  unsaved: { saving: boolean; error: string | null } | null;
   /** What became of the user's answers to tool calls, by question (`approvalId`). */
   answers: Record<string, Answer>;
 
@@ -167,6 +175,8 @@ export interface ChatState {
   newChat: (opts?: { temporary?: boolean; prefill?: string; draft?: Draft }) => void;
   setTemporary: (on: boolean) => void;
   send: (text: string, selection: Selection, files?: PendingFile[]) => Promise<void>;
+  /** Change what is in the message box, unless the user has left `place`. */
+  type: (place: number, change: (typed: Typed) => Typed) => void;
   /** `unsent`, once. */
   takeUnsent: () => Unsent | null;
   edit: (messageId: string, text: string, selection: Selection) => Promise<void>;
@@ -202,6 +212,8 @@ export interface ChatState {
       | "work_dir"
     >,
   ) => Promise<void>;
+  /** Try to save the `unsaved` settings again, or go back to what the backend has. */
+  retrySettings: (discard?: boolean) => void;
   keep: () => Promise<void>;
   /** Forget the open chat without touching the backend (it was deleted elsewhere). */
   dropIfOpen: (chatIds: string[]) => void;
@@ -210,7 +222,18 @@ export interface ChatState {
 export interface Unsent {
   text: string;
   files: PendingFile[];
+  /** It replaces a message that the backend has: what it follows, and that one's files. */
+  edit?: { parentId: string | null; attachments: Attached[] };
 }
+
+/** Settings that the user changed while their chat was made, until the backend has them. */
+interface Owed {
+  patch: Partial<Draft>;
+  saving: boolean;
+  error: string | null;
+}
+const isSetting = (key: string) =>
+  ["system_prompt", "params", "tools", "skills", "work_dir"].includes(key);
 
 const emptyDraft = (): Draft => ({ system_prompt: null, params: {}, tools: null });
 
@@ -226,6 +249,8 @@ const blank = () => ({
   loadError: null,
   draft: emptyDraft(),
   prefill: null,
+  typed: nothing(),
+  unsaved: null,
   unsent: null,
   held: false,
   keepState: null,
@@ -426,6 +451,8 @@ interface Returned {
 /** What was sent, with its number. */
 interface Sent extends Unsent {
   n: number;
+  /** The last message on screen before it. */
+  from?: string | null;
 }
 
 /** A chat without its messages and what is written in it. */
@@ -439,7 +466,7 @@ const settingsIn = (full: ChatFull): ChatMeta => {
   return chat;
 };
 
-const isEmpty = (m: Unsent) => !m.text.trim() && m.files.length === 0;
+const isEmpty = (m: Unsent) => !m.text.trim() && m.files.length === 0 && !m.edit;
 
 const asOne = (list: Returned[]): Unsent => ({
   text: list
@@ -470,7 +497,8 @@ const chatState =
     /** Stops the reply that is being followed. */
     let halt: (() => void) | null = null;
     /** Whether the stream being followed is of the reply `id`, or of what was sent as `id`. */
-    let follows: (id: string) => boolean = () => false;
+    const nobody = () => false;
+    let follows: (id: string) => boolean = nobody;
     /** Counts what the user does in a chat, so that a slow refresh can tell it is out of date. */
     let turn = 0;
     /** Chats with messages this view doesn't show yet. */
@@ -484,8 +512,36 @@ const chatState =
     /** What is on screen: another object after each move to another chat. Work that began in one
      *  view and ends in another must leave the new one alone. */
     let view = {};
-    /** The chat being made. Stop doesn't end that: the next message sent from there goes to it. */
-    let making: { id: string; from: object; chat: Promise<ChatMeta> } | null = null;
+    let places = 0;
+    /** The chat being made. Stop doesn't end that: the next message sent from there goes to it,
+     *  if it is to be a chat with the same `settings`. */
+    interface Making {
+      id: string;
+      from: object;
+      settings: string;
+      /** A message waits for it. */
+      wanted: boolean;
+      chat: Promise<ChatMeta>;
+    }
+    let making: Making | null = null;
+    /** What a chat made now would be like. */
+    const newSettings = () => {
+      const { temporary, draft } = get();
+      const about = passage?.();
+      return {
+        temporary,
+        ...(about
+          ? { side: { chat_id: about.chatId, message_id: about.messageId, quote: about.quote } }
+          : {}),
+        ...(draft.system_prompt !== null ? { system_prompt: draft.system_prompt } : {}),
+        ...(Object.keys(draft.params).length ? { params: draft.params } : {}),
+        ...(draft.tools ? { tools: draft.tools } : {}),
+        ...(draft.skills ? { skills: draft.skills } : {}),
+        ...(draft.work_dir && !temporary && !about ? { work_dir: draft.work_dir } : {}),
+      };
+    };
+    const alike = () =>
+      making?.from === view && making.settings === JSON.stringify(newSettings()) ? making : null;
     /** Messages on their way to the backend, by number: the view they were sent from, and their
      *  chat, which may be yet to be made. */
     const underway = new Map<number, { from: object; chatId: string }>();
@@ -493,7 +549,52 @@ const chatState =
     const publish = () => {
       const chatId = get().chat?.id;
       const maybeAllowed = chatId ? permissions.maybe(chatId) : [];
-      set({ answers: permissions.answers(), maybeAllowed });
+      const late = chatId ? owed.get(chatId) : undefined;
+      const unsaved = late ? { saving: late.saving, error: late.error } : null;
+      set({ answers: permissions.answers(), maybeAllowed, unsaved });
+    };
+    const owed = new Map<string, Owed>();
+    /** The chat with the settings that are still to be saved. What the backend has isn't. */
+    const asChosen = (chat: ChatMeta): ChatMeta => {
+      const late = owed.get(chat.id);
+      if (!late) return chat;
+      // One on its way may still change what the backend has.
+      if (!late.saving) {
+        const has = new Map(Object.entries(chat));
+        late.patch = Object.fromEntries(
+          Object.entries(late.patch).filter(
+            ([k, v]) => JSON.stringify(v) !== JSON.stringify(has.get(k) ?? null),
+          ),
+        );
+        if (!Object.keys(late.patch).length) owed.delete(chat.id);
+      }
+      return { ...chat, ...late.patch } as ChatMeta;
+    };
+    /** Save them, one request after the other. */
+    const saveOwed = async (chatId: string) => {
+      const late = owed.get(chatId);
+      if (!late || late.saving) return;
+      late.saving = true;
+      try {
+        while (owed.get(chatId) === late) {
+          publish();
+          const patch = { ...late.patch };
+          const asked = permissions.now();
+          const said = await within(15_000, (signal) => updateChat(chatId, patch, signal));
+          // Unless it was changed again meanwhile. The backend may write it another way.
+          const left = Object.entries(late.patch).filter(([k, v]) => v !== patch[k as keyof Draft]);
+          late.patch = Object.fromEntries(left);
+          if (!left.length) owed.delete(chatId);
+          late.error = null;
+          learn(said, asked);
+        }
+      } catch (e) {
+        late.error = e instanceof ApiError ? e.message : "No answer";
+        void look(chatId); // they may be saved all the same
+      } finally {
+        late.saving = false;
+        publish();
+      }
     };
     /** When each answer was asked for. */
     const readAt = new WeakMap<ChatFull, number>();
@@ -505,7 +606,7 @@ const chatState =
     };
     /** Take a chat's settings, asked for at `asked`. */
     const learn = (said: ChatMeta, asked: number): ChatMeta => {
-      const chat = permissions.learn(said, asked);
+      const chat = asChosen(permissions.learn(said, asked));
       // The title may have come with the reply since.
       if (isOpen(chat.id)) set((s) => ({ chat: { ...chat, title: s.chat?.title || chat.title } }));
       if (isOpen(chat.id) && !chat.temporary && get().keepState) set({ keepState: null });
@@ -608,8 +709,7 @@ const chatState =
         for (const m of Object.values(messages)) {
           const sent = m.role === "assistant" && m.status === "error" && written.get(m.parentId!);
           if (!sent || !messages[m.parentId!]) continue;
-          const { n, text, files } = sent;
-          queue({ n, chatId: chat?.id ?? "", message: { text, files } });
+          queue({ n: sent.n, chatId: chat?.id ?? "", message: sent });
         }
       }
       written = new Map();
@@ -620,18 +720,44 @@ const chatState =
       const chatId = get().chat?.id ?? "";
       const wait = !!chatId && pendingIn(chatId);
       return returned
-        .filter((r) => r.chatId === chatId && !r.unsure && (r.now || !wait))
+        .filter((r) => r.chatId === chatId && !r.unsure && !r.message.edit && (r.now || !wait))
         .sort((a, b) => a.n - b.n);
+    };
+    /** Show the edits that weren't sent where they were made, to be edited again. */
+    const restore = () => {
+      const chatId = get().chat?.id;
+      if (!chatId || get().streaming) return;
+      const back = returned.filter((r) => r.chatId === chatId && !r.unsure && r.message.edit);
+      returned = returned.filter((r) => !back.includes(r));
+      for (const { message } of back) {
+        const { parentId, attachments } = message.edit!;
+        const user: Msg = {
+          id: tempId(),
+          parentId: parentId && get().messages[parentId] ? parentId : null,
+          role: "user",
+          content: message.text.trim(),
+          reasoning: "",
+          model: null,
+          status: "done",
+          createdAt: nowIso(),
+          rounds: [],
+          attachments,
+        };
+        written.set(user.id, { ...message, n: ++sends, from: get().leafId });
+        const error = "This edit wasn't sent. Edit it to send it again.";
+        addMsgs(user, { ...placeholder(user.id, ""), status: "error", error });
+      }
     };
     /** Show the message box what it can take. It stays here until then. */
     const offer = () => {
+      restore();
       const back = ready();
       if (back.length || get().unsent) set({ unsent: back.length ? asOne(back) : null });
       if (get().held && !isBehindHere() && !isUnsettled()) set({ held: false });
     };
     /** Give back what was written in the open chat. */
-    const giveBack = (n: number, text: string, files: PendingFile[]) => {
-      queue({ n, chatId: get().chat?.id ?? "", message: { text, files }, now: true });
+    const giveBack = (n: number, message: Unsent) => {
+      queue({ n, chatId: get().chat?.id ?? "", message, now: true });
       offer();
     };
     /** A message whose chat was left is sent, or `failed` and comes back; not yet if that is
@@ -795,8 +921,8 @@ const chatState =
       // Stop was asked for, but didn't get there, or there was nothing to call the reply by.
       let stopOwed = false;
       let stopAsked = false;
-      // What nobody may lose sight of if the chat is left. An edited message or a new version of a
-      // reply has nothing to give back.
+      // What nobody may lose sight of if the chat is left. A new version of a reply has nothing to
+      // give back.
       const lasts = req.kind !== "attach" && !passage && !get().chat?.temporary;
       const back = lasts ? (draft ?? { n: ++sends, text: "", files: [] }) : undefined;
       let gone = false; // the chat was left before the backend said that it has the message
@@ -930,17 +1056,12 @@ const chatState =
               const real = fromServer(ev);
               if (!real) break;
               if (sent) sent = real.id;
+              if (ids.userId) written.delete(ids.userId); // with the data of its files
               if (ids.userId && get().messages[ids.userId]) {
-                const previews = new Map(
-                  (get().messages[ids.userId]?.attachments ?? []).map((a) => [a.id, a.previewUrl]),
-                );
                 rekey(chatId, ids.userId, real.id, {
                   createdAt: real.createdAt,
                   skill: real.skill,
-                  attachments: real.attachments.map((a) => ({
-                    ...a,
-                    ...(previews.get(a.id) ? { previewUrl: previews.get(a.id) } : {}),
-                  })),
+                  attachments: real.attachments,
                 });
               } else if (!get().messages[real.id]) {
                 set((s) => ({ messages: { ...s.messages, [real.id]: real } }));
@@ -1148,6 +1269,7 @@ const chatState =
         }
         if (controller === ctrl) {
           controller = letGo = halt = null;
+          follows = nobody; // else it would hold on to what was sent
           if (lost !== null) {
             // It is still "streaming" until it is known what became of it: nothing can be sent
             // on top of a message that may not be there.
@@ -1266,28 +1388,54 @@ const chatState =
       catchUp();
     }
 
+    /** Where the user is once what they sent is off the screen: where they were before (`from`),
+     *  or at the end of what follows `parentId`. */
+    const endOf = (
+      messages: Record<string, Msg>,
+      parentId: string | null,
+      from?: string | null,
+    ) => {
+      if (from && messages[from]) return from;
+      if (parentId && messages[parentId]) return newestLeaf(messages, parentId);
+      const first = Object.values(messages).filter((m) => !m.parentId);
+      if (!first.length) return null;
+      const newest = first.reduce((a, b) => (b.createdAt >= a.createdAt ? b : a));
+      return newestLeaf(messages, newest.id);
+    };
+
+    /** Take a message that wasn't sent off the screen, with the reply that says so. */
+    const takeAway = (id: string) =>
+      set((s) => {
+        const messages = Object.fromEntries(
+          Object.entries(s.messages).filter(([k, m]) => k !== id && m.parentId !== id),
+        );
+        const from = s.leafId && messages[s.leafId] ? s.leafId : written.get(id)?.from;
+        const leafId = endOf(messages, s.messages[id]!.parentId, from);
+        written.delete(id);
+        return { messages, leafId };
+      });
+
     /** As if what was sent as `id` never was: back to the message box. False if it isn't shown. */
     const takeBack = (id: string, draft: Sent): boolean => {
       const user = Object.values(get().messages).find((m) => isTemp(m.id) && realId(m.id) === id);
       if (!user) return false;
-      set((s) => ({
-        messages: Object.fromEntries(
+      set((s) => {
+        const messages = Object.fromEntries(
           Object.entries(s.messages).filter(([k, m]) => k !== user.id && m.parentId !== user.id),
-        ),
-        leafId: user.parentId,
-        streaming: false,
-        stopping: false,
-      }));
-      giveBack(draft.n, draft.text, draft.files); // before what was written since
+        );
+        const leafId = endOf(messages, user.parentId, draft.from);
+        return { messages, leafId, streaming: false, stopping: false };
+      });
+      giveBack(draft.n, draft); // before what was written since
       return true;
     };
 
     /** Whether a message can't be sent yet, as it isn't known what became of the last one, or
      *  which reply it got: then it goes back to the message box, and that is found out. */
-    const mustWait = (text: string, files: PendingFile[]): boolean => {
+    const mustWait = (message: Unsent): boolean => {
       const unknown = asking || (open?.adrift && isOpen(open.chatId));
       if (!unknown && !isBehindHere() && !isUnsettled()) return false;
-      if (!isEmpty({ text, files })) giveBack(++sends, text, files);
+      if (!isEmpty(message)) giveBack(++sends, message);
       set({ held: true });
       get().reconnect();
       const chatId = get().chat?.id;
@@ -1418,6 +1566,11 @@ const chatState =
       }
       chosen ??= saves.get(chatId)?.leafId ?? null; // still not saved
       const kept = chosen && messages[chosen] ? newestLeaf(messages, chosen) : null;
+      // One that wasn't sent stays in sight, unless there is something newer.
+      const shown = isOpen(chatId) && get().leafId ? messages[get().leafId!] : undefined;
+      const above = shown && isTemp(shown.id) ? messages[shown.parentId ?? ""] : undefined;
+      const atEnd = above?.parentId === chat.active_leaf_id || written.get(above?.id ?? "")?.edit;
+      const unsentLeaf = above && atEnd && !generating ? shown!.id : null;
       const mine = view;
       coming = full.preparing ? mine : null;
       if (coming) {
@@ -1429,13 +1582,15 @@ const chatState =
         }, 500);
       }
       set({
-        chat: permissions.learn(chat, readAt.get(full) ?? 0),
+        chat: asChosen(permissions.learn(chat, readAt.get(full) ?? 0)),
         messages,
-        leafId: kept ?? chat.active_leaf_id,
+        leafId: kept ?? unsentLeaf ?? chat.active_leaf_id,
         loading: false,
       });
       if (!get().chat?.temporary) set({ keepState: null });
+      for (const id of written.keys()) if (messages[realId(id)]) written.delete(id); // it's there
       publish();
+      void saveOwed(chatId);
       if (permissions.isMarked(chatId)) void look(chatId);
       askAgain(chatId);
       offer();
@@ -1457,25 +1612,24 @@ const chatState =
       const mine = view;
       const existing = get().chat;
       if (existing) return existing;
-      if (making?.from === mine) {
-        const { chat } = making;
-        return within(15_000, () => chat, stop);
-      }
-      const { temporary, draft } = get();
-      const about = passage?.();
+      /** Wait for it, unless the message is stopped. */
+      const waitFor = async (made: Making) => {
+        made.wanted = true;
+        try {
+          return await within(15_000, () => made.chat, stop);
+        } finally {
+          made.wanted = false;
+        }
+      };
+      const before = alike();
+      if (before) return waitFor(before);
+      const settings = newSettings();
+      const { draft } = get();
       const input = {
         new_id: newId,
-        temporary,
-        ...(about
-          ? { side: { chat_id: about.chatId, message_id: about.messageId, quote: about.quote } }
-          : {}),
+        ...settings,
         endpoint_id: selection.endpointId,
         model_id: selection.modelId,
-        ...(draft.system_prompt !== null ? { system_prompt: draft.system_prompt } : {}),
-        ...(Object.keys(draft.params).length ? { params: draft.params } : {}),
-        ...(draft.tools ? { tools: draft.tools } : {}),
-        ...(draft.skills ? { skills: draft.skills } : {}),
-        ...(draft.work_dir && !temporary && !about ? { work_dir: draft.work_dir } : {}),
       };
       const make = async () => {
         const chat = await within(15_000, (signal) => createChat(input, signal));
@@ -1483,35 +1637,155 @@ const chatState =
           discard(chat);
           throw new Error("Closed");
         }
-        if (view !== mine) {
+        // Without a message that waits for it, it is only for a user who still wants such a chat:
+        // they may have switched to a temporary one since, or back.
+        const same = made.settings === JSON.stringify(newSettings());
+        const fits = made.wanted || (same && !get().streaming);
+        if (view !== mine || get().chat || !fits) {
           discard(chat); // if it is temporary: it was left, which is its end
           if (!chat.temporary) void refreshChatList();
           return chat;
         }
-        set({ chat, draft: emptyDraft(), prefill: null });
+        const now = get().draft;
+        if (!same) {
+          // Settings changed while it was made.
+          const changed = Object.entries(now).filter(
+            ([k, v]) =>
+              (k !== "work_dir" || (!chat.temporary && !passage)) &&
+              JSON.stringify(v ?? null) !== JSON.stringify(draft[k as keyof Draft] ?? null),
+          );
+          owed.set(chat.id, { patch: Object.fromEntries(changed), saving: false, error: null });
+        }
+        set({ chat: asChosen(chat), draft: emptyDraft(), prefill: null });
+        // What was given back here, if the message box hasn't taken it yet.
+        for (const r of returned) if (r.now && !r.chatId) r.chatId = chat.id;
+        offer();
         if (!chat.temporary) {
           useUi.getState().navigate({ view: "chat", chatId: chat.id });
           void refreshChatList();
         }
+        void saveOwed(chat.id);
         return chat;
       };
-      const made = { id: newId, from: mine, chat: make() };
+      const made: Making = {
+        ...{ id: newId, from: mine, settings: JSON.stringify(settings), wanted: true },
+        chat: Promise.resolve().then(make),
+      };
       making = made;
       const over = () => {
         if (making === made) making = null;
       };
       made.chat.then(over, over);
-      return within(15_000, () => made.chat, stop);
+      return waitFor(made);
+    }
+
+    /** Send a message, once its chat is made and its files are uploaded. */
+    async function deliver(user: Msg, selection: Selection, draft: Sent): Promise<void> {
+      const reply = placeholder(user.id, selection.modelId);
+      draft.from = get().leafId;
+      addMsgs(user, reply);
+      turn += 1;
+      set({ streaming: true, stopping: false, stopFailed: false });
+      const ctrl = new AbortController();
+      sending = ctrl;
+      const mine = view;
+      const left = () => view !== mine;
+      const { n } = draft;
+      written.set(user.id, draft);
+      // A new chat may be opened from the list before the answer to making it is there.
+      const newId = alike()?.id ?? realId(tempId());
+      const track = { from: mine, chatId: get().chat?.id ?? newId };
+      underway.set(n, track);
+      /** As if it was never sent: back to the message box. */
+      const unsend = () => takeBack(realId(user.id), draft);
+      const wasTemporary = !get().chat && get().temporary;
+      let chat: ChatMeta | null = get().chat;
+      const isNew = !chat;
+      const attachmentIds: string[] = [];
+      try {
+        chat = await ensureChat(selection, track.chatId, ctrl.signal);
+        track.chatId = chat.id;
+        ctrl.signal.throwIfAborted();
+        if (left() && chat.temporary) {
+          underway.delete(n);
+          return;
+        }
+        // Upload, then point the optimistic message's files at the stored ones.
+        for (const { id } of user.attachments) {
+          const f = draft.files.find((f) => f.key === id);
+          if (!f) {
+            attachmentIds.push(id); // it is there already
+            continue;
+          }
+          const [chatId, file] = [chat.id, { name: f.name, mime: f.mime, data: f.data }];
+          const upload = (signal: AbortSignal) => uploadAttachment(chatId, file, signal);
+          const meta = await within(120_000, upload, ctrl.signal);
+          ctrl.signal.throwIfAborted();
+          attachmentIds.push(meta.id);
+          patchMsg(chat.id, user.id, (m) => ({
+            attachments: m.attachments.map((a) =>
+              a.id === f.key ? { ...a, ...meta, preview: undefined } : a,
+            ),
+          }));
+        }
+      } catch (e) {
+        if (left()) {
+          // Its text is there again when the user comes back.
+          const back = !passage && !chat?.temporary && !wasTemporary;
+          settle(n, chat?.id ?? "", back ? draft : undefined);
+          return;
+        }
+        underway.delete(n);
+        sending = null;
+        if (ctrl.signal.aborted) {
+          unsend(); // stopped before the backend had the message
+          return;
+        }
+        set({ streaming: false });
+        set((s) => ({
+          messages: {
+            ...s.messages,
+            [reply.id]: {
+              ...reply,
+              status: "error",
+              error: e instanceof Error ? e.message : String(e),
+            },
+          },
+        }));
+        return;
+      }
+      const req = {
+        kind: "send" as const,
+        chatId: chat.id,
+        content: user.content,
+        attachments: attachmentIds,
+        // A chat made for it can have been found, and written in, before it gets there.
+        parentId: isNew ? undefined : user.parentId,
+        endpointId: selection.endpointId,
+        model: selection.modelId,
+        newId: realId(user.id),
+      };
+      if (left()) {
+        const has = await sendBehind(req);
+        const failed = has ? undefined : draft;
+        settle(n, req.chatId, failed, has === null ? req.newId : undefined);
+        return;
+      }
+      underway.delete(n);
+      sending = null; // from here on, the backend stops it
+      const ids = { userId: user.id, replyId: reply.id };
+      await run(req, ids, draft);
     }
 
     function leave() {
       letGo?.();
       // What nobody could tell the fate of yet: that is found out when the user is back.
       if (open?.adrift && !passage && !get().chat?.temporary) {
-        const { n, text, files } = open.draft ?? { n: ++sends, text: "", files: [] };
-        queue({ n, chatId: open.chatId, message: { text, files }, unsure: open.id });
+        const message = open.draft ?? { n: ++sends, text: "", files: [] };
+        queue({ n: message.n, chatId: open.chatId, message, unsure: open.id });
       }
       saveUnsent();
+      for (const r of returned) r.now = false;
       controller = letGo = halt = null;
       chosen = null;
       misses = { id: "", n: 0 };
@@ -1522,10 +1796,12 @@ const chatState =
       view = {};
       discard(get().chat);
       closed = !!passage;
+      set({ place: ++places });
     }
 
     return {
       ...blank(),
+      place: 0,
       answers: {},
       temporary: false,
 
@@ -1542,6 +1818,7 @@ const chatState =
           ...blank(),
           temporary: opts?.temporary ?? false,
           prefill: opts?.prefill ?? null,
+          typed: nothing(opts?.prefill),
           draft: opts?.draft ?? emptyDraft(),
         });
         if (!opts?.prefill && !opts?.temporary) offer();
@@ -1549,13 +1826,14 @@ const chatState =
 
       setTemporary(on) {
         // A temporary chat keeps nothing on disk, so it can't work in a folder.
-        if (!get().chat)
+        if (!get().chat && !get().streaming && !get().loading)
           set((s) => ({ temporary: on, draft: on ? { ...s.draft, work_dir: null } : s.draft }));
       },
 
       async send(text, selection, files = []) {
         const content = text.trim();
-        if ((!content && files.length === 0) || mustWait(text, files) || get().streaming) return;
+        if ((!content && files.length === 0) || mustWait({ text, files }) || get().streaming)
+          return;
         const user: Msg = {
           id: tempId(),
           parentId: persisted(get().leafId),
@@ -1572,95 +1850,14 @@ const chatState =
             name: f.name,
             mime: f.mime,
             size: f.size,
-            ...(f.previewUrl ? { previewUrl: f.previewUrl } : {}),
+            ...(f.preview ? { preview: f.preview } : {}),
           })),
         };
-        const reply = placeholder(user.id, selection.modelId);
-        addMsgs(user, reply);
-        turn += 1;
-        set({ streaming: true, stopping: false, stopFailed: false });
-        const ctrl = new AbortController();
-        sending = ctrl;
-        const mine = view;
-        const left = () => view !== mine;
-        const n = ++sends;
-        written.set(user.id, { n, text, files });
-        // A new chat may be opened from the list before the answer to making it is there.
-        const newId = making?.from === mine ? making.id : realId(tempId());
-        const track = { from: mine, chatId: get().chat?.id ?? newId };
-        underway.set(n, track);
-        /** As if it was never sent: back to the message box. */
-        const unsend = () => takeBack(realId(user.id), { n, text, files });
-        const wasTemporary = get().temporary;
-        let chat: ChatMeta | null = get().chat;
-        const isNew = !chat;
-        const attachmentIds: string[] = [];
-        try {
-          chat = await ensureChat(selection, track.chatId, ctrl.signal);
-          track.chatId = chat.id;
-          ctrl.signal.throwIfAborted();
-          if (left() && chat.temporary) {
-            underway.delete(n);
-            return;
-          }
-          // Upload, then point the optimistic message's files at the stored ones.
-          for (const f of files) {
-            const [chatId, file] = [chat.id, { name: f.name, mime: f.mime, data: f.data }];
-            const upload = (signal: AbortSignal) => uploadAttachment(chatId, file, signal);
-            const meta = await within(120_000, upload, ctrl.signal);
-            ctrl.signal.throwIfAborted();
-            attachmentIds.push(meta.id);
-            patchMsg(chat.id, user.id, (m) => ({
-              attachments: m.attachments.map((a) => (a.id === f.key ? { ...a, ...meta } : a)),
-            }));
-          }
-        } catch (e) {
-          if (left()) {
-            // Its text is there again when the user comes back.
-            const back = !passage && !chat?.temporary && !wasTemporary;
-            settle(n, chat?.id ?? "", back ? { text, files } : undefined);
-            return;
-          }
-          underway.delete(n);
-          sending = null;
-          if (ctrl.signal.aborted) {
-            unsend(); // stopped before the backend had the message
-            return;
-          }
-          set({ streaming: false });
-          set((s) => ({
-            messages: {
-              ...s.messages,
-              [reply.id]: {
-                ...reply,
-                status: "error",
-                error: e instanceof Error ? e.message : String(e),
-              },
-            },
-          }));
-          return;
-        }
-        const req = {
-          kind: "send" as const,
-          chatId: chat.id,
-          content,
-          attachments: attachmentIds,
-          // A chat made for it can have been found, and written in, before it gets there.
-          parentId: isNew ? undefined : user.parentId,
-          endpointId: selection.endpointId,
-          model: selection.modelId,
-          newId: realId(user.id),
-        };
-        if (left()) {
-          const has = await sendBehind(req);
-          const failed = has ? undefined : { text, files };
-          settle(n, req.chatId, failed, has === null ? req.newId : undefined);
-          return;
-        }
-        underway.delete(n);
-        sending = null; // from here on, the backend stops it
-        const ids = { userId: user.id, replyId: reply.id };
-        await run(req, ids, { n, text, files });
+        await deliver(user, selection, { n: ++sends, text, files });
+      },
+
+      type(place, change) {
+        if (get().place === place) set((s) => ({ typed: change(s.typed) }));
       },
 
       takeUnsent() {
@@ -1673,40 +1870,26 @@ const chatState =
 
       async edit(messageId, text, selection) {
         const content = text.trim();
-        const { chat, messages, streaming } = get();
-        const original = messages[messageId];
-        if ((!content && original?.attachments.length === 0) || !chat || !original) return;
-        if (mustWait(text, []) || streaming) return;
-        // The edited message keeps its files.
+        const original = get().messages[messageId];
+        if (!original || (!content && original.attachments.length === 0)) return;
+        // Instead of one that wasn't sent: then that one's files may not be uploaded yet.
+        const before = written.get(messageId);
+        const { parentId, attachments } = original;
+        const edit = before ? before.edit : { parentId, attachments };
+        const message: Unsent = { text, files: before?.files ?? [], ...(edit ? { edit } : {}) };
+        const held = mustWait(message);
+        if (!held && get().streaming) return;
+        if (before) takeAway(messageId);
+        if (held) return offer();
         const user: Msg = {
-          ...original,
+          ...original, // with its files
           id: tempId(),
-          parentId: persisted(original.parentId),
+          parentId: persisted(parentId),
           content,
           createdAt: nowIso(),
           skill: undefined, // the backend finds it again in the new text
         };
-        const reply = placeholder(user.id, selection.modelId);
-        addMsgs(user, reply);
-        // Instead of one that wasn't sent.
-        const before = written.get(messageId);
-        if (before) {
-          written.delete(messageId);
-          written.set(user.id, { n: ++sends, text, files: before.files });
-        }
-        await run(
-          {
-            kind: "send",
-            chatId: chat.id,
-            content,
-            attachments: original.attachments.map((a) => a.id),
-            parentId: user.parentId,
-            endpointId: selection.endpointId,
-            model: selection.modelId,
-            newId: realId(user.id),
-          },
-          { userId: user.id, replyId: reply.id },
-        );
+        await deliver(user, selection, { ...message, n: ++sends });
       },
 
       async regenerate(messageId, selection, once = false) {
@@ -1715,7 +1898,7 @@ const chatState =
         if (!chat || streaming || !target) return;
         const parentId = target.role === "assistant" ? target.parentId : target.id;
         if (!parentId || isTemp(parentId)) return;
-        if (mustWait("", [])) return;
+        if (mustWait({ text: "", files: [] })) return;
         const reply = placeholder(parentId, selection.modelId);
         addMsgs(reply);
         await run(
@@ -1808,6 +1991,12 @@ const chatState =
           }));
           return;
         }
+        const late = owed.get(chat.id);
+        if (late && Object.keys(patch).every(isSetting)) {
+          late.patch = { ...late.patch, ...(patch as Partial<Draft>) };
+          set({ chat: { ...chat, ...late.patch } as ChatMeta });
+          return saveOwed(chat.id);
+        }
         const asked = permissions.now();
         try {
           const updated = await within(15_000, (signal) => updateChat(chat.id, patch, signal));
@@ -1817,6 +2006,15 @@ const chatState =
           void look(chat.id); // it may be saved all the same
           throw e;
         }
+      },
+
+      retrySettings(discard = false) {
+        const chat = get().chat;
+        if (!chat) return;
+        if (!discard) return void saveOwed(chat.id);
+        owed.delete(chat.id);
+        publish();
+        void look(chat.id);
       },
 
       async keep() {
@@ -1867,7 +2065,7 @@ const chatState =
           chosen = null;
           sending = null;
           view = {};
-          set({ ...blank(), temporary: false });
+          set({ ...blank(), temporary: false, place: ++places });
         }
       },
     };
@@ -1877,6 +2075,9 @@ const chatState =
 export const useChat = create<ChatState>()(chatState());
 
 export type ChatStore = StoreApi<ChatState>;
+
+/** Another store like that, for a test that must not inherit anything. */
+export const createChatStore = (): ChatStore => createStore<ChatState>()(chatState());
 
 /** A side chat. It's over after `newChat()`, which deletes it. */
 export const createSideChat = (passage: () => Passage, draft: Draft): ChatStore => {

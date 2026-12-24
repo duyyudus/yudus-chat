@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { XIcon } from "@/components/icons";
 import type { Params } from "@/lib/api";
 import { useSettings } from "./actions";
@@ -82,6 +82,7 @@ function SamplingInputs({ value, placeholders, onChange }: SamplingProps) {
 
 /** A textarea that reports its text on blur, and resets when the saved `value` changes. */
 export function CommitTextarea(props: {
+  id?: string;
   value: string;
   onCommit: (text: string) => void;
   placeholder?: string;
@@ -91,11 +92,13 @@ export function CommitTextarea(props: {
 }
 
 function CommitTextareaInner({
+  id,
   value,
   onCommit,
   placeholder,
   className,
 }: {
+  id?: string;
   value: string;
   onCommit: (text: string) => void;
   placeholder?: string;
@@ -104,6 +107,7 @@ function CommitTextareaInner({
   const [text, setText] = useState(value);
   return (
     <textarea
+      id={id}
       rows={5}
       value={text}
       onChange={(e) => setText(e.target.value)}
@@ -124,6 +128,7 @@ export function ChatSettingsPanel({ onClose }: { onClose: () => void }) {
   const system = chat ? chat.system_prompt : draft.system_prompt;
   const params = chat ? chat.params : draft.params;
   const [err, setErr] = useState<string | null>(null);
+  const promptId = useId();
   const allowed = chat?.allow_tools ?? [];
   const unsure = maybeAllowed.filter((t) => !allowed.includes(t));
 
@@ -166,9 +171,10 @@ export function ChatSettingsPanel({ onClose }: { onClose: () => void }) {
 
       <FolderField />
 
-      <label className="mt-4 flex flex-col gap-1.5 text-[12.5px] text-text-muted">
+      <div className="mt-4 flex flex-col gap-1.5 text-[12.5px] text-text-muted">
         <span className="flex items-center justify-between">
-          System prompt
+          {/* Not around the button: a click on the words would press it. */}
+          <label htmlFor={promptId}>System prompt</label>
           {system !== null && (
             <button
               type="button"
@@ -180,12 +186,13 @@ export function ChatSettingsPanel({ onClose }: { onClose: () => void }) {
           )}
         </span>
         <CommitTextarea
+          id={promptId}
           value={system ?? ""}
           onCommit={commitPrompt}
           placeholder={settings?.system_prompt || "None. {date} becomes today's date."}
           className="resize-y rounded-lg border border-border bg-bg px-2.5 py-2 text-[13.5px] leading-relaxed text-text outline-none placeholder:text-text-faint focus:border-text-faint"
         />
-      </label>
+      </div>
 
       <ChatSkills
         workDir={(chat ? chat.work_dir : draft.work_dir) ?? null}

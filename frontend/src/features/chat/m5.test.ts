@@ -73,7 +73,7 @@ const file = (name: string, mime: string): PendingFile => ({
   size: 4,
   data: "AAAA",
   isImage: mime.startsWith("image/"),
-  ...(mime.startsWith("image/") ? { previewUrl: "blob:preview" } : {}),
+  ...(mime.startsWith("image/") ? { preview: new Blob(["x"]) } : {}),
 });
 
 describe("attachments", () => {
@@ -126,8 +126,8 @@ describe("attachments", () => {
 
     const user = state().messages["u1"]!;
     expect(user.attachments.map((a) => a.id)).toEqual(["srv-a.png", "srv-b.txt"]);
-    // The local preview is kept for the image until the page reloads.
-    expect(user.attachments[0]!.previewUrl).toBe("blob:preview");
+    // Nothing holds the picture any more: the stored one is shown.
+    expect(user.attachments[0]!.preview).toBeUndefined();
     const path = pathTo(state().messages, state().leafId);
     expect(contextUsed(path)).toBe(53);
   });

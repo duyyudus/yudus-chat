@@ -55,3 +55,16 @@ The delivery test already catches duplicate messages, unintended branches and se
 - A second run of both models passed seeds 32,001 through 33,500 inclusive, adding 1,500 orders per model. That brings this review to 4,500 modeled orders across the two tests.
 - All 35 standard Edge tests passed. Six temporary Edge probes reproduced the four findings twice, using the built app, isolated backend data, a fake model and controlled network timing. I did not run a live model or simulate a physical disk failure.
 - Removed the temporary probes. No application or permanent test files changed.
+
+## Status
+
+All four held and are fixed. [LOG.md](LOG.md) has the summary, [BRIEF.md](BRIEF.md) the rules.
+
+1. **Temporary or saved.** A chat being made is remembered with the settings it was asked for with. The next message goes to it only if a chat made now would be the same; else another is made. One that comes late, with no message waiting for it, is opened only on the same condition.
+2. **Lost text.** What is in the message box is in the store, not in the component, so it stays when the box is drawn anew. The box is named after the move to a chat, not after the chat's id. Files that are read late don't get into another chat's box.
+3. **Edits.** An edit is tracked like a message, with what it follows and its files. If it wasn't taken, it is on screen again as not sent, in its place. An edit of a message that never was sent goes back to the message box.
+4. **Files.** Sending and editing share one function, which uploads what the backend doesn't have yet, in order.
+
+The test of orders was extended as advised, before the fixes were complete, and then found two more problems (see the log). It checks for each message whether its chat is saved, which chat it is in, what it follows and its files. With each of the four bugs put back it fails with the default 500 orders. The real message box is tested in Edge: two tests there fail with the code before.
+
+The failure of the nested-frame browser test wasn't looked into: it didn't come up here.

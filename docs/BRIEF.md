@@ -246,12 +246,17 @@ Plain OpenAI function definitions in a registry (`tools/registry.py`). Results a
 
 `permissions.test.ts` checks these rules after each step of 1000 random but repeatable orders of clicks, lost and late requests, broken streams, leaving and coming back, and files that change (`VITE_ORDERS=9000 npx vitest run permissions` for more). A change to how permissions work should add what is new to that test.
 
-**Sending and keeping, in any order.** `delivery.test.ts` checks these rules in the same way, with 500 orders of sending, Stop, keeping, going to other chats, lost and late requests and broken streams:
+**Sending and keeping, in any order.** `delivery.test.ts` checks these rules in the same way, with 500 orders of typing, sending, picking and reading files, edits, settings, Stop, keeping, switching to a temporary chat and back, going to other chats, lost, late and refused requests and broken streams:
 
-1. What the user sent is in a chat once, or it is back in the message box or on screen as not sent, once. If a chat is left with a message on screen that wasn't sent, its text is in the message box when the user is back. Only what is in a temporary chat may be gone once that is left.
-2. A message follows the one before it: a chat in which nobody edits has no branches. For that the tab gives each message and each new chat its id (`new_id`), so it knows them if it sees them before it has an answer, and holds a message back while one before it is on its way.
+1. What the user sent is in a chat once, or it is back in the message box or on screen as not sent, once. If a chat is left with a message on screen that wasn't sent, its text and files are in the message box when the user is back. An edit of a message that was sent is instead on screen again, in its place, to be edited again. Only what is in a temporary chat may be gone once that is left.
+2. A message follows the one before it, and an edit follows what the edited message did. For that the tab gives each message and each new chat its id (`new_id`), so it knows them if it sees them before it has an answer, and holds a message back while one before it is on its way.
 3. A chat that is saved is never shown as one that will be deleted, and nothing is sent in a chat while it isn't known whether it was saved. Each try to keep a chat has a number, and the backend leaves out one that comes after a later one.
 4. The user is never stuck: Stop works from the moment a message is sent, also while its chat is made or files are uploaded (at most 15 seconds, and 2 minutes a file).
+5. A message is in a chat that is saved or temporary, as the user chose, and has its files. After Stop while a chat is made, the next message goes to that chat only if it is still wanted: with the same settings, temporary or not. An edit uploads the files of its message that weren't.
+6. What is in the message box stays there while a new chat is made. The store has it (`typed`), as the box moves on the page when a chat begins; each move to another chat (`place`) empties it.
+7. A file belongs to the message box it was picked in, from then on, not only once it is read (`composer/attach.ts`). Until it is read, or taken out, that message can't be sent, also after Stop. If it can't be read, the box says why. One that is read after the user has left the chat is dropped.
+8. Settings changed while a chat is made are shown as chosen until the backend has them. If saving fails, a line above the message box says so, with Retry and Discard. A newer change counts instead of an older one, and a late answer doesn't undo it. They are tried again when the chat is opened, but not after a reload of the page.
+9. What was sent is kept, with the data of its files, only until the message is known to be in the chat. A picture is shown from memory only until it is stored, and has a `blob:` address only while it is on screen (`BlobImage`).
 
 ### web_search
 - Each engine is asked separately, in two tiers of 7 s: `duckduckgo_lite, yahoo, bing`, then `duckduckgo, mojeek, startpage` if there are too few results, with Yahoo asked again if it was empty. Merged without duplicates, cached 10 minutes.

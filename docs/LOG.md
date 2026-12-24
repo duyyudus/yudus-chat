@@ -4,6 +4,31 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-24: Reliability, twenty-second round
+
+[A twenty-second review](AGENT_RELIABILITY_REVIEW_22.md) found three bugs. All held and are fixed; its last section says how.
+
+- **Files being read:** after Stop, the message could be sent without a file that was still being read, which then got into the next message. Now Send waits for it, and it can be taken out while it is read.
+- **Settings:** those changed while a chat was made were gone without a word if saving them failed. Now they stay in sight, with Retry and Discard.
+- **Memory:** the data and previews of sent files were kept until the chat was left, the previews until the page was closed. Now they go once the message is stored.
+- **Test of orders:** picking files, reading them, reading that fails, and changed settings are now steps of their own. It found a mistake in the fix for the settings, once in 4,500 orders: a Retry that got there late could undo a newer change.
+- **Found on the way:** a click on the words "System prompt" in a chat's settings pressed "Use default", which cleared the prompt. Now it goes to the text field.
+- **Limits:** settings that couldn't be saved are gone after a reload of the page.
+- **Not tested:** with a live model, macOS and Linux, and more than one tab.
+
+## 2026-12-23: Reliability, twenty-first round
+
+[A twenty-first review](AGENT_RELIABILITY_REVIEW_21.md) found four bugs that the test of orders couldn't see. All held and are fixed; its last section says how.
+
+- **Temporary or saved:** after Stop while a chat was made, switching to a temporary chat could still save the next message, or the other way round. The first came with the round before.
+- **Lost text:** the message box was emptied when the chat came late. It was also emptied by the switch to a temporary chat. Its text and files now stay.
+- **Edits:** one that wasn't sent, in a chat that was left, was gone. Now it is on screen again, in its place. It can also be sent again as it is.
+- **Files:** editing a message whose upload failed was refused. Now the missing files are uploaded, and it also works if the chat couldn't be made.
+- **Found on the way:** settings changed while a chat was made were lost; taking an unsent message off the screen could show a chat as empty.
+- **Test of orders:** now with files, edits, typing, the switch, refusals, and where each message belongs. With each of the four bugs put back it fails.
+- **Limits:** the chat that isn't wanted any more after such a switch stays in the list, empty, if it was to be saved.
+- **Not tested:** with a live model, macOS and Linux. The test of orders has no new versions of replies, no switching between branches, and one tab.
+
 ## 2026-12-23: Sending and keeping chats, tested in any order
 
 The test of orders that the [twentieth review](AGENT_RELIABILITY_REVIEW_20.md) advised, now also for its other two rows: `delivery.test.ts`. The rules are in BRIEF.md, Approval. It and the tests written with it found six bugs, all fixed:

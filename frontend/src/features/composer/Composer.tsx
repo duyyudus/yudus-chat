@@ -10,18 +10,17 @@ import {
   WrenchIcon,
   XIcon,
 } from "@/components/icons";
+import { BlobImage } from "@/components/BlobImage";
 import type { ThinkMode } from "@/lib/api";
 import {
-  FileError,
   fileTokens,
   formatBytes,
-  MAX_FILES,
-  prepareFile,
   SCAN_PAGES,
   TEXT_FILE_LIMIT,
   type PendingFile,
 } from "@/lib/files";
 import { formatTokens } from "@/lib/models";
+import { attach, isReady, nothing, type Typed } from "./attach";
 import { matchSkills, slashQuery, type SlashSkill } from "./slash";
 
 export interface ComposerTool {
@@ -69,11 +68,12 @@ interface Props {
   skills?: SlashSkill[];
   /** The list of skills was opened: a good time to look for new ones. */
   onSlash?: () => void;
-  /** Text the box starts with (it's read once, when the composer mounts). */
-  initialText?: string | null;
+  /** What is in the box. */
+  typed: Typed;
+  onType: (change: (typed: Typed) => Typed) => void;
   /** A message that was stopped before it was sent: taken back into the box. */
-  unsent?: { text: string; files: PendingFile[] } | null;
-  onTakeUnsent?: () => { text: string; files: PendingFile[] } | null;
+  unsent?: Pick<Typed, "text" | "files"> | null;
+  onTakeUnsent?: () => Pick<Typed, "text" | "files"> | null;
 }
 
 const THINK_NEXT: Record<ThinkMode, ThinkMode> = { auto: "on", on: "off", off: "auto" };
@@ -286,15 +286,13 @@ export function Composer({
   onThink,
   skills = [],
   onSlash,
-  initialText,
+  typed,
+  onType,
   unsent,
   onTakeUnsent,
 }: Props) {
-  const [text, setText] = useState(initialText ?? "");
-  const [files, setFiles] = useState<PendingFile[]>([]);
-  const [fileErr, setFileErr] = useState<string | null>(null);
-  /** Files still being read: a document takes a moment. */
-  const [reading, setReading] = useState(0);
+  const { text, files, reading, fileErr } = typed;
+  const setText = (text: string) => onType((cur) => ({ ...cur, text }));
   const [dragging, setDragging] = useState(false);
   // The list of skills, while the text is `/` and the start of a name. Esc closes it until the
   // text changes.
@@ -307,35 +305,13 @@ export function Composer({
   const ref = useRef<HTMLTextAreaElement>(null);
   const pickRef = useRef<HTMLInputElement>(null);
 
-  const addFiles = async (list: FileList | File[]) => {
-    setFileErr(null);
-    const incoming = [...list];
-    if (files.length + reading + incoming.length > MAX_FILES) {
-      setFileErr(`Up to ${MAX_FILES} files per message`);
-      return;
-    }
-    const ready: PendingFile[] = [];
-    setReading((n) => n + incoming.length);
-    for (const f of incoming) {
-      if (vision === false && f.type.startsWith("image/")) {
-        setFileErr("This model doesn't take images (Settings › Models can change that)");
-        continue;
-      }
-      try {
-        ready.push(await prepareFile(f, vision));
-      } catch (e) {
-        setFileErr(e instanceof FileError ? e.message : `${f.name}: couldn't read the file`);
-      }
-    }
-    setReading((n) => n - incoming.length);
-    if (ready.length) setFiles((cur) => [...cur, ...ready]);
-  };
+  const addFiles = (list: FileList) => void attach([...list], onType, vision);
   const removeFile = (key: string) =>
-    setFiles((cur) => {
-      const gone = cur.find((f) => f.key === key);
-      if (gone?.previewUrl) URL.revokeObjectURL(gone.previewUrl);
-      return cur.filter((f) => f.key !== key);
-    });
+    onType((cur) => ({
+      ...cur,
+      files: cur.files.filter((f) => f.key !== key),
+      reading: cur.reading.filter((r) => r.key !== key),
+    }));
 
   useEffect(() => {
     if (!unsent) return;
@@ -343,10 +319,13 @@ export function Composer({
       const back = onTakeUnsent?.(); // nothing the second time
       if (!back) return;
       // Before what was typed since.
-      setText((cur) => [back.text, cur].filter((t) => t.trim()).join("\n\n"));
-      setFiles((cur) => [...back.files, ...cur]);
+      onType((cur) => ({
+        ...cur,
+        text: [back.text, cur.text].filter((t) => t.trim()).join("\n\n"),
+        files: [...back.files, ...cur.files],
+      }));
     });
-  }, [unsent, onTakeUnsent]);
+  }, [unsent, onTakeUnsent, onType]);
 
   // Grow with the text, up to MAX_HEIGHT, then scroll.
   useEffect(() => {
@@ -366,8 +345,7 @@ export function Composer({
     el.scrollTop = el.scrollHeight;
   }, [autoFocus]);
 
-  const canSend =
-    !disabled && !streaming && !reading && (text.trim().length > 0 || files.length > 0);
+  const canSend = !disabled && !streaming && isReady(typed);
   const tokens = files.reduce((n, f) => n + fileTokens(f), 0);
   const cut = files.filter((f) => (f.chars ?? 0) > TEXT_FILE_LIMIT).map((f) => f.name);
   const scans = files.filter((f) => f.scan).map((f) => f.name);
@@ -378,11 +356,8 @@ export function Composer({
 
   const submit = () => {
     if (!canSend) return;
+    onType(() => nothing()); // first, as what can't be sent comes back
     onSend(text, files);
-    setText("");
-    // The sent message keeps showing the previews; they are freed with the page.
-    setFiles([]);
-    setFileErr(null);
   };
 
   const type = (value: string) => {
@@ -432,7 +407,7 @@ export function Composer({
         if (!e.dataTransfer.files.length) return;
         e.preventDefault();
         setDragging(false);
-        void addFiles(e.dataTransfer.files);
+        addFiles(e.dataTransfer.files);
       }}
       className={`relative mx-auto w-full max-w-[760px] rounded-[20px] border bg-surface pt-3 pr-3 pb-2.5 pl-4 shadow-[0_6px_24px_rgba(0,0,0,0.25)] ${
         dragging ? "border-accent" : temporary ? "border-dashed border-accent/70" : "border-border"
@@ -453,8 +428,8 @@ export function Composer({
               key={f.key}
               className="group/file relative flex items-center gap-2 rounded-xl border border-border bg-bg p-1 pr-2 text-[12.5px]"
             >
-              {f.previewUrl ? (
-                <img src={f.previewUrl} alt="" className="size-10 rounded-lg object-cover" />
+              {f.preview ? (
+                <BlobImage blob={f.preview} alt="" className="size-10 rounded-lg object-cover" />
               ) : (
                 <span className="flex size-10 items-center justify-center rounded-lg bg-surface-2">
                   <PageIcon size={17} className="text-accent" />
@@ -499,16 +474,29 @@ export function Composer({
         onPaste={(e) => {
           if (e.clipboardData.files.length) {
             e.preventDefault();
-            void addFiles(e.clipboardData.files);
+            addFiles(e.clipboardData.files);
           }
         }}
         placeholder={placeholder}
         aria-label="Message"
         className="block w-full resize-none bg-transparent text-[15px] leading-normal text-text outline-none placeholder:text-text-faint"
       />
-      {reading > 0 && (
-        <p role="status" className="mb-1 text-[12.5px] text-text-faint">
-          Reading {reading === 1 ? "the file" : "files"}…
+      {reading.length > 0 && (
+        <p role="status" className="mb-1 flex flex-wrap gap-x-3 text-[12.5px] text-text-faint">
+          {reading.length === 1 ? "Reading the file…" : "Reading files…"}
+          {reading.map((r) => (
+            <span key={r.key} className="flex items-center gap-1">
+              <span className="max-w-[200px] truncate">{r.name}</span>
+              <button
+                type="button"
+                aria-label={`Remove ${r.name}`}
+                onClick={() => removeFile(r.key)}
+                className="flex size-5 items-center justify-center rounded hover:bg-surface-2 hover:text-text"
+              >
+                <XIcon size={12} />
+              </button>
+            </span>
+          ))}
         </p>
       )}
       {cut.length > 0 && (
@@ -543,7 +531,7 @@ export function Composer({
           aria-hidden="true"
           tabIndex={-1}
           onChange={(e) => {
-            if (e.target.files) void addFiles(e.target.files);
+            if (e.target.files) addFiles(e.target.files);
             e.target.value = "";
           }}
         />

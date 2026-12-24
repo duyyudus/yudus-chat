@@ -1,8 +1,9 @@
 /** A chat's messages and its message box, as the main view and the side popup both show them. */
 
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Composer } from "@/features/composer/Composer";
+import type { Typed } from "@/features/composer/attach";
 import type { ThinkMode } from "@/lib/api";
 import { collectSources } from "@/lib/citations";
 import { findModel, useModels } from "@/lib/models";
@@ -105,6 +106,28 @@ export function Thread({
   );
 }
 
+/** Settings changed while the chat was made that couldn't be saved. They are shown as chosen. */
+function UnsavedSettings() {
+  const unsaved = useThisChat((s) => s.unsaved);
+  const retry = useThisChat((s) => s.retrySettings);
+  if (!unsaved?.error) return null;
+  const link = "text-link hover:underline disabled:opacity-40";
+  return (
+    <p
+      role="alert"
+      className="mx-auto mb-2 flex max-w-[760px] gap-3 px-4 text-[12.5px] text-danger"
+    >
+      <span>Chat settings not saved: {unsaved.error}</span>
+      <button type="button" disabled={unsaved.saving} onClick={() => retry()} className={link}>
+        Retry
+      </button>
+      <button type="button" disabled={unsaved.saving} onClick={() => retry(true)} className={link}>
+        Discard
+      </button>
+    </p>
+  );
+}
+
 export function ChatComposer({
   selection,
   loadingModels,
@@ -123,7 +146,6 @@ export function ChatComposer({
   /** A side chat, which has no folder. */
   side?: boolean;
   autoFocus?: boolean;
-  initialText?: string | null;
 }) {
   const chat = useThisChat((s) => s.chat);
   const draft = useThisChat((s) => s.draft);
@@ -138,7 +160,13 @@ export function ChatComposer({
       : "Not sent yet: still checking on your last message here";
   });
   const used = useThisChat((s) => contextUsed(pathTo(s.messages, s.leafId)));
-  const { send, stop, update, takeUnsent } = useChatStore().getState();
+  const { send, stop, update, takeUnsent, type } = useChatStore().getState();
+  const typed = useThisChat((s) => s.typed);
+  const place = useThisChat((s) => s.place);
+  const onType = useCallback(
+    (change: (typed: Typed) => Typed) => type(place, change),
+    [type, place],
+  );
   const unsent = useThisChat((s) => s.unsent);
   const { data: toolList } = useTools();
   const { data } = useModels();
@@ -183,37 +211,42 @@ export function ChatComposer({
   };
 
   return (
-    <Composer
-      {...rest}
-      streaming={streaming}
-      stopping={stopping}
-      stopFailed={stopFailed}
-      held={held}
-      disabled={!model}
-      disabledReason={!loadingModels && !model ? "Choose a model first" : undefined}
-      onSend={(text, files) => {
-        if (!selection || !model) return;
-        onAct();
-        void send(text, selection, files);
-      }}
-      onStop={stop}
-      unsent={unsent}
-      onTakeUnsent={takeUnsent}
-      tools={tools}
-      onToggleTools={(changes) =>
-        void update({ tools: { ...switches, ...changes } }).catch(() => {})
-      }
-      toolsOffReason={
-        model?.tools === false
-          ? "This model is marked as not handling tools (Settings › Models)"
-          : undefined
-      }
-      vision={model?.vision ?? null}
-      contextFree={model?.context_len ? Math.max(0, model.context_len - (used ?? 0)) : null}
-      think={params.think ?? "auto"}
-      skills={skills}
-      onSlash={() => void refetch()}
-      onThink={model && model.reasoning !== false ? setThink : undefined}
-    />
+    <>
+      <UnsavedSettings />
+      <Composer
+        {...rest}
+        typed={typed}
+        onType={onType}
+        streaming={streaming}
+        stopping={stopping}
+        stopFailed={stopFailed}
+        held={held}
+        disabled={!model}
+        disabledReason={!loadingModels && !model ? "Choose a model first" : undefined}
+        onSend={(text, files) => {
+          if (!selection || !model) return;
+          onAct();
+          void send(text, selection, files);
+        }}
+        onStop={stop}
+        unsent={unsent}
+        onTakeUnsent={takeUnsent}
+        tools={tools}
+        onToggleTools={(changes) =>
+          void update({ tools: { ...switches, ...changes } }).catch(() => {})
+        }
+        toolsOffReason={
+          model?.tools === false
+            ? "This model is marked as not handling tools (Settings › Models)"
+            : undefined
+        }
+        vision={model?.vision ?? null}
+        contextFree={model?.context_len ? Math.max(0, model.context_len - (used ?? 0)) : null}
+        think={params.think ?? "auto"}
+        skills={skills}
+        onSlash={() => void refetch()}
+        onThink={model && model.reasoning !== false ? setThink : undefined}
+      />
+    </>
   );
 }

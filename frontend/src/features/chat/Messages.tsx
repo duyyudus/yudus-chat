@@ -14,6 +14,7 @@ import {
   RetryIcon,
   UndoIcon,
 } from "@/components/icons";
+import { BlobImage } from "@/components/BlobImage";
 import { Markdown } from "@/components/Markdown";
 import { attachmentUrl } from "@/lib/api";
 import type { Sources } from "@/lib/citations";
@@ -112,6 +113,8 @@ function CopyButton({
   );
 }
 
+const picture = "block max-h-[220px] max-w-[280px] bg-surface object-contain";
+
 /** Files on a user message: image thumbnails (click to open) and file chips. */
 export function Attachments({
   items,
@@ -123,7 +126,7 @@ export function Attachments({
   const chatId = useThisChat((s) => s.chat?.id);
   if (items.length === 0) return null;
   const url = (a: Attached) =>
-    a.previewUrl ?? (chatId && !a.id.includes("-") ? attachmentUrl(chatId, a.id) : undefined);
+    chatId && !a.preview && !a.id.includes("-") ? attachmentUrl(chatId, a.id) : undefined;
   return (
     <div className={`flex max-w-[80%] flex-wrap gap-2 ${align === "end" ? "justify-end" : ""}`}>
       {items.map((a) =>
@@ -136,11 +139,11 @@ export function Attachments({
             data-tip={a.name}
             className="block overflow-hidden rounded-xl border border-border"
           >
-            <img
-              src={url(a)}
-              alt={a.name}
-              className="block max-h-[220px] max-w-[280px] bg-surface object-contain"
-            />
+            {a.preview ? (
+              <BlobImage blob={a.preview} alt={a.name} className={picture} />
+            ) : (
+              <img src={url(a)} alt={a.name} className={picture} />
+            )}
           </a>
         ) : (
           <a
@@ -215,7 +218,9 @@ export function UserBubble({ message, branch, canEdit, onEdit }: UserProps) {
     const submit = () => {
       if (!text.trim() && !hasFiles) return;
       setEditing(false);
-      if (text.trim() !== message.content.trim()) onEdit(text);
+      // One that wasn't sent can be sent again as it is.
+      const unsent = message.id.startsWith("tmp-");
+      if (unsent || text.trim() !== message.content.trim()) onEdit(text);
     };
     return (
       <div className="flex flex-col gap-2 self-stretch rounded-[18px] border border-border bg-surface px-4 py-3">

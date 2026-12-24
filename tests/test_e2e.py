@@ -22,6 +22,7 @@ from typing import Any
 import httpx
 import pytest
 from openpyxl import Workbook
+from PIL import Image
 
 from test_tools import make_pdf
 from yudus_chat import desktop, main
@@ -1168,6 +1169,319 @@ def test_what_was_not_sent_comes_back(base_url: str) -> None:
         expect(page.get_by_role("article")).to_have_count(2)
         messages = httpx.get(url).json()["messages"]
         assert [m["content"] for m in messages if m["role"] == "user"][1:] == ["And coffee?"]
+
+
+def test_stop_while_a_chat_is_made_keeps_the_choice_and_the_text(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        box, _ = ask_about_tea(page, base_url)
+        held: list[tuple[Any, Any]] = []
+        armed: list[bool] = []
+
+        def hold(route: Any) -> None:
+            if route.request.method == "POST" and armed:
+                armed.clear()
+                held.append((route, route.fetch()))  # it is made, but the answer is late
+            else:
+                route.continue_()
+
+        def stopped(text: str) -> None:
+            """Send it, and stop it while its chat is made."""
+            armed.append(True)
+            box.fill(text)
+            box.press("Enter")
+            until(page, lambda: held)
+            page.get_by_role("button", name="Stop generating").click()
+            expect(box).to_have_value(text)
+
+        page.route(re.compile(r"/api/chats$"), hold)
+
+        def answer() -> None:
+            route, response = held.pop()
+            route.fulfill(response=response)
+
+        def saved() -> str:
+            chats = httpx.get(f"{base_url}/api/chats").json()
+            return str([httpx.get(f"{base_url}/api/chats/{c['id']}").json() for c in chats])
+
+        mode = page.get_by_role("button", name="Temporary chat", exact=True)
+        idle = page.get_by_role("button", name="Stop generating")
+        # Meant to be saved, then not.
+        new_chat(page)
+        stopped("Public tea")
+        mode.click()
+        expect(mode).to_have_attribute("aria-pressed", "true")
+        expect(box).to_have_value("Public tea")
+        box.fill("Secret tea")
+        box.press("Enter")
+        expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+        answer()
+        expect(idle).to_have_count(0)
+        expect(page.get_by_role("button", name="Keep this chat")).to_be_visible()
+        page.get_by_role("navigation").get_by_role("button", name="New chat").click()
+        page.get_by_role("button", name="Delete and leave").click()
+        expect(page.get_by_role("article")).to_have_count(0)
+        assert "Secret tea" not in saved()
+        # The other way round.
+        mode.click()
+        stopped("Secret tea")
+        mode.click()
+        expect(mode).to_have_attribute("aria-pressed", "false")
+        box.fill("Public tea")
+        box.press("Enter")
+        expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+        answer()
+        expect(idle).to_have_count(0)
+        assert "Public tea" in saved() and "Secret tea" not in saved()
+        # The text and files stay in the box when the chat comes late.
+        new_chat(page)
+        before = page.url
+        stopped("Green tea")
+        box.press_sequentially(", and black")
+        page.locator("input[type=file]").set_input_files(
+            {"name": "tea.txt", "mimeType": "text/plain", "buffer": b"leaves"}
+        )
+        files = page.get_by_role("list", name="Attached files")
+        expect(files).to_contain_text("tea.txt")
+        answer()
+        until(page, lambda: page.url != before)
+        expect(box).to_have_value("Green tea, and black")
+        expect(files).to_contain_text("tea.txt")
+        box.press("Enter")
+        expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+        assert saved().count("Green tea, and black") >= 1 and "tea.txt" in saved()
+        # Another chat has a box of its own.
+        box.fill("Not sent")
+        new_chat(page)
+        expect(box).to_have_value("")
+
+
+def test_an_edit_that_was_not_sent_is_there_again(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        box, url = ask_about_tea(page, base_url)
+        nav = page.get_by_role("navigation")
+        posts: list[Any] = []
+        page.route("**/api/chats/*/messages", posts.append)
+
+        def edit(text: str) -> None:
+            page.locator("[data-edit-message]").last.click()
+            field = page.get_by_role("textbox", name="Edit message")
+            field.fill(text)
+            field.press("Enter")
+
+        edit("Where does coffee come from?")
+        until(page, lambda: posts)
+        new_chat(page)
+        posts.pop().abort()
+        page.unroute("**/api/chats/*/messages")
+        page.wait_for_timeout(500)
+        nav.get_by_role("button", name=re.compile("^Tea origins")).click()
+        expect(page.get_by_text("This edit wasn't sent")).to_be_visible()
+        # Sent as it is.
+        page.locator("[data-edit-message]").last.click()
+        page.get_by_role("textbox", name="Edit message").press("Enter")
+        expect(page.get_by_text("This edit wasn't sent")).to_have_count(0)
+        expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+        asked = [m for m in httpx.get(url).json()["messages"] if m["role"] == "user"]
+        assert [m["content"] for m in asked][1:] == ["Where does coffee come from?"]
+        assert asked[1]["parent_id"] == asked[0]["parent_id"]
+        # A file that wasn't uploaded is, when the message is edited.
+        expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+        page.route("**/attachments", lambda r: r.abort())
+        page.locator("input[type=file]").set_input_files(
+            {"name": "source.txt", "mimeType": "text/plain", "buffer": b"leaves"}
+        )
+        box.fill("Read this")
+        box.press("Enter")
+        expect(page.get_by_text("Failed to fetch")).to_be_visible()
+        page.unroute("**/attachments")
+        edit("Read this file")
+        expect(page.get_by_text("Failed to fetch")).to_have_count(0)
+        expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+        last = [m for m in httpx.get(url).json()["messages"] if m["role"] == "user"][-1]
+        assert "Read this file" in str(last["content"]) and "source.txt" in str(last["content"])
+
+
+@pytest.mark.parametrize("read", ["read", "failed", "taken out"])
+def test_a_file_that_is_read_stays_with_its_message(base_url: str, read: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        box, _ = ask_about_tea(page, base_url)
+        new_chat(page)
+        made: list[Any] = []
+        reads: list[Any] = []
+        posts: list[Any] = []
+
+        def make(route: Any) -> None:
+            if route.request.method == "POST" and not made:
+                made.append(route)
+            else:
+                route.continue_()
+
+        page.route(re.compile(r"/api/chats$"), make)
+        page.route("**/api/document-text", reads.append)
+        page.on("request", lambda r: r.url.endswith("/messages") and posts.append(r))
+        box.fill("Read this")
+        box.press("Enter")
+        until(page, lambda: made)
+        pdf = {"name": "late.pdf", "mimeType": "application/pdf", "buffer": make_pdf("Leaves")}
+        page.locator("input[type=file]").set_input_files(pdf)
+        until(page, lambda: reads)
+        page.get_by_role("button", name="Stop generating").click()
+        expect(box).to_have_value("Read this")
+        # The box has moved on the page, but it still waits for the file.
+        expect(page.get_by_text("Reading the file…")).to_be_visible()
+        send = page.get_by_role("button", name="Send", exact=True)
+        expect(send).to_be_disabled()
+        box.press("Enter")
+        made[0].continue_()
+        page.wait_for_timeout(300)
+        expect(box).to_have_value("Read this")
+        assert posts == []
+        chips = page.get_by_role("list", name="Attached files")
+        if read == "read":
+            reads[0].continue_()
+            expect(chips).to_contain_text("late.pdf")
+        elif read == "failed":
+            reads[0].fulfill(status=422, json={"detail": "It is damaged"})
+            expect(page.get_by_text("late.pdf: It is damaged")).to_be_visible()
+        else:
+            page.get_by_role("button", name="Remove late.pdf").click()
+            reads[0].continue_()
+        expect(page.get_by_text("Reading the file…")).to_have_count(0)
+        expect(send).to_be_enabled()
+        box.press("Enter")
+        expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+        expect(chips).to_have_count(0)
+        assert len(posts) == 1
+        chat = httpx.get(f"{base_url}/api/chats/{page.url.split('/')[-1]}").json()
+        [asked] = [m for m in chat["messages"] if m["role"] == "user"]
+        assert str(asked["content"]).count("late.pdf") == (1 if read == "read" else 0)
+        # One that is read after the chat is left doesn't get into the next chat.
+        page.locator("input[type=file]").set_input_files(pdf)
+        until(page, lambda: len(reads) == 2)
+        new_chat(page)
+        reads[1].continue_()
+        page.wait_for_timeout(300)
+        expect(page.get_by_text("Reading the file…")).to_have_count(0)
+        expect(chips).to_have_count(0)
+
+
+def test_settings_changed_while_a_chat_is_made_are_not_lost(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        box, _ = ask_about_tea(page, base_url)
+        new_chat(page)
+        made: list[Any] = []
+        refuse = [True]
+
+        def make(route: Any) -> None:
+            if route.request.method == "POST" and not made:
+                made.append(route)
+            else:
+                route.continue_()
+
+        def save(route: Any) -> None:
+            if route.request.method == "PATCH" and refuse:
+                route.fulfill(status=500, json={"detail": "Disk error"})
+            else:
+                route.continue_()
+
+        page.route(re.compile(r"/api/chats$"), make)
+        page.route(re.compile(r"/api/chats/\w+$"), save)
+        box.fill("Where does tea come from?")
+        box.press("Enter")
+        until(page, lambda: made)
+        page.get_by_role("button", name="Chat settings").click()
+        prompt = page.get_by_placeholder("None. {date} becomes")
+        prompt.fill("Be brief")
+        prompt.press("Tab")
+        made[0].continue_()
+        failed = page.get_by_text("Chat settings not saved: Disk error")
+        expect(failed).to_be_visible()
+        expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+        expect(prompt).to_have_value("Be brief")
+        url = f"{base_url}/api/chats/{page.url.split('/')[-1]}"
+        assert httpx.get(url).json()["system_prompt"] is None
+        refuse.clear()
+        page.get_by_role("button", name="Retry", exact=True).click()
+        expect(failed).to_have_count(0)
+        expect(prompt).to_have_value("Be brief")
+        assert httpx.get(url).json()["system_prompt"] == "Be brief"
+
+
+def test_a_click_on_the_words_system_prompt_keeps_it(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        page.get_by_role("button", name="Chat settings").click()
+        prompt = page.get_by_placeholder("None. {date} becomes")
+        prompt.fill("Be brief")
+        prompt.press("Tab")
+        default = page.get_by_text("Use default", exact=True)
+        expect(default).to_be_visible()
+        words = page.get_by_text(re.compile("^System prompt"))
+        words.click(position={"x": 5, "y": 5})
+        page.wait_for_timeout(200)
+        expect(prompt).to_have_value("Be brief")
+        expect(prompt).to_be_focused()
+        expect(page.get_by_role("textbox", name="System prompt")).to_have_value("Be brief")
+        default.click()
+        expect(prompt).to_have_value("")
+
+
+URLS = """
+  window.urls = new Set();
+  const [make, drop] = [URL.createObjectURL, URL.revokeObjectURL];
+  URL.createObjectURL = (b) => { const u = make.call(URL, b); window.urls.add(u); return u; };
+  URL.revokeObjectURL = (u) => { window.urls.delete(u); drop.call(URL, u); };
+"""
+
+
+def test_pictures_are_let_go(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), "green").save(buffer, "PNG")
+    image = {"name": "leaf.png", "mimeType": "image/png", "buffer": buffer.getvalue()}
+    with open_app(base_url, URLS) as page:
+        box, _ = ask_about_tea(page, base_url)
+        chips = page.get_by_role("list", name="Attached files")
+        shown = "img => img.complete && img.naturalWidth === 8"
+        for n in range(1, 3):
+            page.locator("input[type=file]").set_input_files(image)
+            thumb = chips.locator("img")
+            expect(thumb).to_have_count(1)
+            until(page, lambda t=thumb: t.evaluate(shown))
+            assert page.evaluate("urls.size") == 1
+            box.fill(f"Look {n}")
+            box.press("Enter")
+            expect(page.get_by_role("article")).to_have_count(n + 1)
+            expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+            sent = page.get_by_role("img", name="leaf.png")
+            expect(sent).to_have_count(n)
+            until(page, lambda s=sent: s.last.evaluate(shown))
+            assert "/attachments/" in str(sent.last.get_attribute("src"))
+            assert page.evaluate("urls.size") == 0
+        # Also one that wasn't sent, and one that couldn't be: it is still shown when it is back.
+        page.route("**/attachments", lambda r: r.abort())
+        page.locator("input[type=file]").set_input_files(image)
+        expect(chips.locator("img")).to_have_count(1)
+        box.press("Enter")
+        expect(page.get_by_text("Failed to fetch")).to_be_visible()
+        until(page, lambda: page.get_by_role("img", name="leaf.png").last.evaluate(shown))
+        assert page.evaluate("urls.size") == 1
+        new_chat(page)
+        assert page.evaluate("urls.size") == 0
+        nav = page.get_by_role("navigation")
+        nav.get_by_role("button", name=re.compile("^Tea origins")).click()
+        until(page, lambda: chips.locator("img").count() == 1)
+        until(page, lambda: chips.locator("img").evaluate(shown))
 
 
 def ask_to_write(page: Any, base_url: str, work: Path) -> tuple[Any, str]:

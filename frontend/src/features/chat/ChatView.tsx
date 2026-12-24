@@ -399,7 +399,7 @@ function HeaderActions({
 export function ChatView() {
   useRouteSync();
   const chat = useChat((s) => s.chat);
-  const prefill = useChat((s) => s.prefill);
+  const place = useChat((s) => s.place);
   const messages = useChat((s) => s.messages);
   const leafId = useChat((s) => s.leafId);
   const loading = useChat((s) => s.loading);
@@ -447,13 +447,12 @@ export function ChatView() {
 
   const composer = (
     <ChatComposer
-      key={chat?.id ?? (isTemp ? "temp" : "new")}
+      key={place}
       selection={selection}
       loadingModels={isLoading}
       onAct={stick}
       temporary={isTemp}
       autoFocus
-      initialText={prefill}
       placeholder={
         empty
           ? isTemp
