@@ -32,7 +32,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
-from .. import document_view, documents
+from .. import atomic, document_view, documents
 from ..tools.files import FileToolError, Folder, Walk
 from ..work_dir import folder_of
 
@@ -147,36 +147,50 @@ NEAR_FILES = 500
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv"}
 
 
-def newest(folder: Path, depth: int = NEAR_DEPTH, budget: list[int] | None = None) -> int:
-    """The newest modification time (ns) of the files in a folder and its subfolders, so a page
-    reloads when its CSS or scripts change too. Stops after NEAR_FILES files."""
-    budget = budget if budget is not None else [NEAR_FILES]
-    latest = 0
-    try:
-        entries = list(os.scandir(folder))
-    except OSError:
-        return 0
-    for entry in entries:
-        if budget[0] <= 0:
-            break
-        try:
-            if entry.is_file(follow_symlinks=False):
-                budget[0] -= 1
-                latest = max(latest, entry.stat(follow_symlinks=False).st_mtime_ns)
-            elif depth > 0 and entry.is_dir(follow_symlinks=False) and entry.name not in SKIP_DIRS:
-                latest = max(latest, newest(Path(entry.path), depth - 1, budget))
-        except OSError:
-            continue
-    return latest
+def _mark(st: os.stat_result) -> str:
+    """Another one when a file is. Its time and size can stay the same when another file takes its
+    place, but it is a file of its own on the disk then."""
+    return f"{st.st_mtime_ns}-{st.st_size}-{st.st_dev}-{st.st_ino}"
+
+
+def near(folder: Path, limit: int = NEAR_FILES) -> str:
+    """Stands for the files in a folder and its subfolders: their names and what `_mark` says of
+    them. So a page reloads when its CSS or scripts change, go or come back. Only the first `limit`
+    files count, those beside the page before those below."""
+    digest, left = hashlib.sha256(), limit
+    level = [str(folder)]
+    for _ in range(NEAR_DEPTH + 1):
+        below: list[str] = []
+        for place in level:
+            try:
+                entries = sorted(os.scandir(place), key=lambda e: e.name)
+            except OSError:
+                continue
+            for entry in entries:
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        if entry.name not in SKIP_DIRS:
+                            below.append(entry.path)
+                    elif entry.is_file(follow_symlinks=False) and not atomic.is_temporary(
+                        entry.name
+                    ):
+                        # Not entry.stat(): on Windows that doesn't say which file it is.
+                        mark = _mark(os.stat(entry.path, follow_symlinks=False))
+                        digest.update(f"{entry.path}\0{mark}\0".encode("utf-8", "surrogatepass"))
+                        left -= 1
+                except OSError:
+                    continue
+                if left <= 0:
+                    return digest.hexdigest()
+        level = below
+    return digest.hexdigest()
 
 
 def _info(path: Path) -> tuple[str, int, str]:
-    """Kind, size, and a text that is another one when the file is. Its time and size can stay the
-    same when another file takes its place, but it is a file of its own on the disk then."""
+    """Kind, size, and a text that is another one when the file is, or one near a page."""
     st = path.stat()
     k = kind(path, st.st_size)
-    mtime = max(st.st_mtime_ns, newest(path.parent)) if k == "html" else st.st_mtime_ns
-    return k, st.st_size, f"{mtime}-{st.st_size}-{st.st_dev}-{st.st_ino}"
+    return k, st.st_size, _mark(st) + (f"-{near(path.parent)}" if k == "html" else "")
 
 
 @dataclass(slots=True)

@@ -29,7 +29,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -117,6 +117,17 @@ def find_browser() -> str | None:
 
 
 @dataclass(eq=False)
+class Click:
+    """A click of browser_save's, or its wait for a file. One that comes after another was saved
+    says so."""
+
+    tab: Tab
+    before: Collection[str]  # the tabs that pages had opened by then
+    what: str  # what was clicked; "" for a wait
+    saved: str = ""  # the name of the file that was saved
+
+
+@dataclass(eq=False)
 class Download:
     """A file a page offered, or one asked for by its address. Not in the chat's folder yet."""
 
@@ -128,6 +139,10 @@ class Download:
     total: int = 0
     tab: str = ""  # the tab whose page offered it, maybe one opened just for this
     told: bool = False  # the model knows of it
+    waiting: bool = False  # the user wants it saved, once the folder is free
+    taken: bool = False  # it is being saved right now, by the model or the user
+    dropped: bool = False  # the user didn't want it
+    click: Click | None = None  # the click that may have brought it
     problem: str = ""
     done: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -325,11 +340,15 @@ class Browsers:
                 info = params["targetInfo"]
                 opener = info.get("openerId")
                 if info.get("type") == "page" and opener and not info.get("attached"):
-                    for chat in self.chats.values():
-                        if any(t.target == opener for t in chat.tabs):
-                            self._popups[info["targetId"]] = chat
-                            self.openers[info["targetId"]] = opener
-                            chat.popup(info["targetId"])
+                    # The opener may be a pop-up itself that isn't one of the chat's tabs yet.
+                    owner = self._popups.get(opener) or next(
+                        (c for c in self.chats.values() if any(t.target == opener for t in c.tabs)),
+                        None,
+                    )
+                    if owner is not None:
+                        self._popups[info["targetId"]] = owner
+                        self.openers[info["targetId"]] = opener
+                        owner.popup(info["targetId"])
             elif method in ("Target.targetDestroyed", "Target.targetCrashed"):
                 for chat in self.chats.values():
                     chat.lost(params["targetId"])
@@ -374,7 +393,7 @@ class Browsers:
         while True:
             await asyncio.sleep(60)
             now = time.monotonic()
-            if all(c.viewer is None and now - c.used > IDLE_SECONDS for c in self.chats.values()):
+            if all(c.idle(now) for c in self.chats.values()):
                 self.later(self.stop())
                 return
 
@@ -382,6 +401,8 @@ class Browsers:
         """The chat is gone: close its tabs."""
         chat = self.chats.pop(chat_id, None)
         if chat is not None:
+            for target in [t for t, c in self._popups.items() if c is chat]:
+                del self._popups[target], self.openers[target]
             with contextlib.suppress(CdpError):
                 await chat.close()
 
@@ -441,6 +462,7 @@ class ChatBrowser:
         self.tab: Tab | None = None
         self.notes: list[str] = []  # what happened since the agent last looked
         self.downloads: list[Download] = []
+        self.clicked: Click | None = None  # the last thing done to a page, if it was one of these
         self.has_folder = False  # to save files in
         self.local = LocalAccess()  # files and ports of this computer it may open
         self.refused = 0  # how often a page led to a file it may not open
@@ -467,6 +489,10 @@ class ChatBrowser:
         self.local.use([folder, uploads], data_dir)
         if app_port:
             self.browsers.own_ports.add(app_port)
+
+    def idle(self, now: float) -> bool:
+        busy = self.viewer is not None or any(d.waiting or d.taken for d in self.downloads)
+        return not busy and now - self.used > IDLE_SECONDS
 
     # --- tabs ---------------------------------------------------------------------------
 
@@ -574,6 +600,8 @@ class ChatBrowser:
             )
 
     async def pick(self, tab: Tab) -> None:
+        if tab not in self.tabs:
+            return  # it closed meanwhile
         old, self.tab = self.tab, tab
         if self.viewer is not None:
             await self.viewer.follow(old, tab)
@@ -606,12 +634,27 @@ class ChatBrowser:
             self.browsers.sessions.pop(session, None)
         gone.asked.set()
         if self.tab is gone:
-            self.tab = self.tabs[-1] if self.tabs else None
-            if self.tab is not None:
-                self.browsers.later(self.pick(self.tab))
+            # Back to the page that opened it, as after a pop-up that only brought a file.
+            back = self.source(target) or (self.tabs[-1] if self.tabs else None)
+            self.tab = back
+            if back is not None:
+                self.browsers.later(self._show(back))
             else:
                 self.last_url = None
         self.tell()
+
+    async def _show(self, tab: Tab) -> None:
+        if self.tab is tab:  # else something else has been picked since
+            await self.pick(tab)
+
+    def source(self, target: str) -> Tab | None:
+        """The tab, or if it isn't open, the nearest open one of those that it was opened from."""
+        at: str | None = target
+        while at is not None:
+            if tab := next((t for t in self.tabs if t.target == at), None):
+                return tab
+            at = self.browsers.openers.get(at)
+        return None
 
     def stopped(self) -> None:
         """The browser process ended: nothing of it can be used any more."""
@@ -622,7 +665,7 @@ class ChatBrowser:
         for d in self.downloads:
             d.problem = d.problem or "the browser was closed"
             d.done.set()
-        self.downloads = []
+        self.downloads, self.clicked = [], None
         self.tell()
 
     async def close(self) -> None:
@@ -739,7 +782,15 @@ class ChatBrowser:
             "loading": bool(tab and tab.loading),
             "dialog": tab.dialog if tab else None,
             "files": [
-                {"id": d.id, "name": d.name, "size": d.size, "total": d.total, "ready": d.ready}
+                {
+                    "id": d.id,
+                    "name": d.name,
+                    "size": d.size,
+                    "total": d.total,
+                    "ready": d.ready,
+                    "waiting": d.waiting,
+                    "taken": d.taken,
+                }
                 for d in self.downloads
             ],
             "tabs": [
@@ -764,16 +815,33 @@ class ChatBrowser:
             )
             return False
         while len(self.downloads) >= MAX_HELD:
-            old = next((d for d in self.downloads if d.done.is_set()), None)
+            free = (d for d in self.downloads if d.done.is_set())
+            old = next((d for d in free if not d.taken and not d.waiting), None)
             if old is None:
                 return False
             self.downloads.remove(old)
             self.browsers.later(self.drop(old))
         guid = params["guid"]
         url = str(params.get("url") or "")
-        self.downloads.append(Download(guid, name, url, self.browsers.held / guid, tab=tab))
+        d = Download(guid, name, url, self.browsers.held / guid, tab=tab)
+        if self.clicked is not None and self.offers(self.clicked.tab, d, self.clicked.before):
+            d.click = self.clicked
+        self.downloads.append(d)
         self.tell()
         return True
+
+    @contextlib.contextmanager
+    def taking(self, d: Download) -> Iterator[None]:
+        """While a file that waits is saved, nobody else saves or removes it. Only for one that
+        isn't `taken`."""
+        assert not d.taken
+        d.taken = True
+        self.tell()
+        try:
+            yield
+        finally:
+            d.taken = False
+            self.tell()
 
     def offers(self, tab: Tab, d: Download, before: Collection[str] = ()) -> bool:
         """Whether a file comes from a tab, or from one that it opened, but not from any that was
@@ -1067,7 +1135,7 @@ class ChatBrowser:
         return found, frame
 
     async def go(self, url: str) -> None:
-        tab = self.tab
+        tab, self.clicked = self.tab, None
         assert tab is not None
         if is_file_url(url):
             if not self.local.may_open(url):
@@ -1302,6 +1370,8 @@ class Viewer:
         m = json.loads(raw)
         kind, chat = m.get("type"), self.chat
         chat.used = time.monotonic()
+        if kind in ("key", "text", "dialog", "reload") or m.get("action") == "down":
+            chat.clicked = None  # what comes now may be the user's doing
         if kind == "size":
             wide = max(200.0, float(m["width"]))
             width = round(min(2000.0, max(wide, MIN_WIDTH)))

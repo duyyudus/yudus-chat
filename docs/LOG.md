@@ -4,6 +4,32 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-24: Reliability, thirtieth round
+
+[A thirtieth review](AGENT_RELIABILITY_REVIEW_30.md) found four bugs. All held and are fixed; its last section says how.
+
+- **Browser, saving in the pane:** a picture that the user saved while Python ran in the same folder counted as made by Python, also in another chat, and could go to that chat's model. Now the save waits until the folder is free.
+- **Browser, waiting for a file:** if a second file came while the call waited for the folder, it still saved the first. Now it asks which one, as after a click.
+- **Browser, pop-ups:** after closing a pop-up whose opener was closed already, the browser went to another tab. Now it goes to the nearest page still open of those it came from.
+- **Browser, what the model hears:** a file from a pop-up was said to be from the page that had opened it. Now the model hears the right tab, or that the tab has closed.
+- **Test:** the event-order test for downloads now has other chats running things in the folders, for both the model's saves and the user's.
+- **Limits:** a file that the user saves appears only when the run in that folder ends, which can take minutes. Files put into the folder with other programs during a run still count as made by it.
+- **Not tested:** a live model, public websites, macOS and Linux, and more than one window of the app.
+
+## 2026-12-24: Reliability, twenty-ninth round
+
+[A twenty-ninth review](AGENT_RELIABILITY_REVIEW_29.md) found five bugs. All held and are fixed; its last section says how.
+
+- **Browser, waiting for a file:** a pop-up that was already open could supply the file for a call that waits for the page's own. Now only the page, or a tab it opens after that, counts.
+- **Browser, two at once:** the model and the user could both save the same file, or one remove what the other was saving. Now the first one has it until that is done.
+- **Browser, several files:** a second file from a click was missed if it came more than 0.3 seconds after the first. Now the wait is 2 seconds, and a file that comes later is reported as maybe from the same click.
+- **Browser, pop-ups:** the download of a pop-up opened by another pop-up could be cancelled if the first wasn't ready yet. Now it is kept.
+- **Preview:** a page didn't change when an old stylesheet beside it was deleted. Now files that come, go, are renamed or are replaced count too.
+- **Found on the way:** when a pop-up closed, as it does after a download, the browser went to the chat's last tab, not to the page that had opened it. Now it goes back to that page.
+- **Test:** the event-order test for downloads now also plays the browser's own reports of new tabs, waiting without a name, and the user acting in the middle of a write.
+- **Limits:** saving from a button takes about 2 seconds longer. No wait can prove that a click brings no second file, so one that comes after it is only reported, not prevented.
+- **Not tested:** a live model, public websites, macOS and Linux, and more than one window of the app. The nested pop-ups were only tested with made-up events, as in the review.
+
 ## 2026-12-24: Reliability, twenty-eighth round
 
 [A twenty-eighth review](AGENT_RELIABILITY_REVIEW_28.md) found four bugs. All held and are fixed; its last section says how.

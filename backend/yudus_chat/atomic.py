@@ -62,6 +62,11 @@ def _beside(path: Path) -> Path:
     return path.with_name(f".{path.name[:100]}.{secrets.token_hex(4)}.tmp")
 
 
+def is_temporary(name: str) -> bool:
+    """Whether a file is one that `write` has beside the real one for a moment."""
+    return re.fullmatch(r"\..+\.[0-9a-f]{8}\.tmp", name) is not None
+
+
 def _swap(tmp: Path, path: Path) -> None:
     if sys.platform == "win32":
         import ctypes

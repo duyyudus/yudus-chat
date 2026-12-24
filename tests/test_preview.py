@@ -10,9 +10,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from yudus_chat.atomic import _beside
 from yudus_chat.main import create_app
 from yudus_chat.routes import preview
-from yudus_chat.routes.preview import list_files, newest
+from yudus_chat.routes.preview import list_files, near
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
 TOKEN = "t0ken-for-the-tests-1234"
@@ -166,13 +167,51 @@ def test_a_page_changes_when_its_files_do(client: TestClient, site: Path) -> Non
     assert version("notes.md") != notes
 
 
-def test_newest_stops_early(tmp_path: Path) -> None:
-    for i in range(5):
-        f = tmp_path / f"{i}.txt"
-        f.write_bytes(b"x")
-        os.utime(f, ns=(i * 10**9, i * 10**9))
-    assert newest(tmp_path) == 4 * 10**9
-    assert newest(tmp_path / "missing") == 0
+def test_a_page_changes_when_a_file_near_it_goes_or_comes(client: TestClient, site: Path) -> None:
+    cid = _chat(client, site)
+    css = site / "css" / "style.css"
+    os.utime(css, ns=(10**18, 10**18))  # older than the page
+
+    def version() -> str:
+        return _info(client, cid, "index.html").json()["version"]
+
+    seen = [version()]
+    assert version() == seen[0]
+
+    def another() -> None:
+        now = version()
+        assert now not in seen and version() == now
+        seen.append(now)
+
+    kept = site.parent / "kept.css"
+    css.replace(kept)
+    another()
+    kept.replace(css)
+    assert version() == seen[0]  # just as it was
+    css.rename(css.with_name("other.css"))
+    another()
+    # Another file in its place, with the same size and time.
+    css.with_name("other.css").rename(css)
+    kept.write_bytes(b"z" * css.stat().st_size)
+    os.utime(kept, ns=(10**18, 10**18))
+    kept.replace(css)
+    another()
+    # What the app has beside a file for a moment while it writes.
+    tmp = _beside(css)
+    tmp.write_bytes(b"x")
+    assert version() == seen[-1]
+
+
+def test_what_is_near_a_page_stops_early(tmp_path: Path) -> None:
+    (tmp_path / "a").mkdir()
+    for name in ("a/1.txt", "a/2.txt", "b.css", "c.js"):
+        (tmp_path / name).write_bytes(b"x")
+    few, all_ = near(tmp_path, 3), near(tmp_path)
+    (tmp_path / "a" / "2.txt").write_bytes(b"xy")
+    assert near(tmp_path, 3) == few and near(tmp_path) != all_
+    (tmp_path / "c.js").write_bytes(b"xy")  # beside the page: counts before what is below
+    assert near(tmp_path, 3) != few
+    assert near(tmp_path / "missing") == near(tmp_path / "missing")
 
 
 def test_the_folders_files_for_the_picker(client: TestClient, site: Path) -> None:

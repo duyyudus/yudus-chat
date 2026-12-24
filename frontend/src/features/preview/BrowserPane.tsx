@@ -42,6 +42,10 @@ interface Offered {
   size: number;
   total: number;
   ready: boolean;
+  /** It is saved once nothing runs in the folder any more. */
+  waiting: boolean;
+  /** It is being saved right now, by the model or the user. */
+  taken: boolean;
 }
 
 /** A select's options: its own menu isn't part of the page's picture, so the pane draws one. */
@@ -338,19 +342,25 @@ export function BrowserPane({ chatId }: { chatId: string }) {
               {f.name}
             </span>
             <span className="shrink-0 text-text-muted">
-              {f.ready
-                ? formatBytes(f.size)
-                : f.total > 0
-                  ? `${Math.floor((f.size / f.total) * 100)}%`
-                  : "Downloading…"}
+              {f.taken
+                ? "Saving…"
+                : f.waiting
+                  ? "Waiting for the folder…"
+                  : f.ready
+                    ? formatBytes(f.size)
+                    : f.total > 0
+                      ? `${Math.floor((f.size / f.total) * 100)}%`
+                      : "Downloading…"}
             </span>
             <button
               type="button"
-              disabled={!f.ready || pending}
+              disabled={!f.ready || f.waiting || f.taken || pending}
               title={
                 pending
                   ? "The chat's new folder isn't saved yet"
-                  : `Save it in ${folder || "the chat's own folder"}`
+                  : f.waiting
+                    ? "Something is running in this folder. The file is saved after that."
+                    : `Save it in ${folder || "the chat's own folder"}`
               }
               onClick={() => {
                 setSaved(null);
@@ -364,6 +374,7 @@ export function BrowserPane({ chatId }: { chatId: string }) {
               type="button"
               aria-label={`Don't save ${f.name}`}
               title="Don't save"
+              disabled={f.taken}
               onClick={() => send({ type: "drop_file", id: f.id })}
               className={iconButton}
             >

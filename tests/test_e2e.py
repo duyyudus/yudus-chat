@@ -25,7 +25,7 @@ from openpyxl import Workbook
 from PIL import Image
 
 from test_tools import make_pdf
-from yudus_chat import desktop, main
+from yudus_chat import desktop, main, workspace
 from yudus_chat.browser.session import ChatBrowser, Download
 from yudus_chat.chat_files import ChatFiles
 from yudus_chat.chat_store import Chats
@@ -1813,7 +1813,7 @@ def test_files_are_sent_in_the_order_they_were_picked(base_url: str) -> None:
         assert names == ["first.pdf", "second.txt"]
 
 
-@pytest.mark.parametrize("then", ["saved", "refused", "changed", "taken"])
+@pytest.mark.parametrize("then", ["saved", "refused", "changed", "taken", "busy", "removed"])
 def test_a_file_from_the_browser_goes_to_the_folder_on_screen(
     base_url: str,
     tmp_path_factory: pytest.TempPathFactory,
@@ -1828,9 +1828,11 @@ def test_a_file_from_the_browser_goes_to_the_folder_on_screen(
     offered.done.set()
     waiting = [offered]
     real = ChatBrowser.ready
+    loops: list[Any] = []
 
     async def ready(self: ChatBrowser) -> Any:
         """The page offers a file."""
+        loops.append(asyncio.get_running_loop())
         tab = await real(self)
         while waiting:
             self.downloads.append(waiting.pop())
@@ -1850,6 +1852,33 @@ def test_a_file_from_the_browser_goes_to_the_folder_on_screen(
         def files() -> list[bool]:
             return [(d / "tea.csv").exists() for d in (a, b)]
 
+        if then in ("busy", "removed"):  # something of another chat runs in the folder
+            started, end = threading.Event(), asyncio.Event()
+
+            async def runs() -> None:
+                async with workspace.claim(a, alone=True):
+                    started.set()
+                    await end.wait()
+
+            ran = asyncio.run_coroutine_threadsafe(runs(), loops[0])
+            assert started.wait(10)
+            save.click()
+            expect(pane).to_contain_text("Waiting for the folder…")
+            expect(save).to_be_disabled()
+            pane.get_by_role("button", name="New tab").click()  # it can be used meanwhile
+            expect(pane.get_by_role("button", name=re.compile("^Close "))).to_have_count(3)
+            if then == "removed":
+                pane.get_by_role("button", name="Don't save tea.csv").click()
+                expect(save).to_have_count(0)
+            assert files() == [False, False]
+            loops[0].call_soon_threadsafe(end.set)
+            ran.result(10)
+            if then == "busy":
+                expect(pane.get_by_role("status")).to_contain_text(f"Saved tea.csv in {a}")
+            page.wait_for_timeout(500)
+            assert files() == [then == "busy", False]
+            expect(save).to_have_count(0)
+            return
         if then == "changed":  # after what is on screen
             httpx.patch(url, json={"work_dir": str(b)}).raise_for_status()
             save.click()
@@ -1863,12 +1892,16 @@ def test_a_file_from_the_browser_goes_to_the_folder_on_screen(
             def late(path: Path, *args: Any, **kw: Any) -> None:
                 if path.name == "tea.csv":
                     path.write_text("mine")
+                    time.sleep(1)
                 write(path, *args, **kw)
 
             monkeypatch.setattr(files_tool, "put_in_place", late)
             closed: list[Any] = []
             page.on("websocket", closed.append)  # the pane connects again
             save.click()
+            expect(pane).to_contain_text("Saving…")  # by one at a time
+            expect(save).to_be_disabled()
+            expect(pane.get_by_role("button", name="Don't save tea.csv")).to_be_disabled()
             expect(pane.get_by_role("status")).to_contain_text(f"Saved tea (1).csv in {a}")
             assert (a / "tea.csv").read_text() == "mine"
             assert (a / "tea (1).csv").read_text() == "1,2"
@@ -2249,6 +2282,39 @@ def test_another_file_in_its_place_is_seen(
         expect(link).to_be_visible()
         assert set(checks) == {200}
         assert len([u for u in asked if "/preview?path=" not in u]) == 1
+
+
+def test_a_page_whose_stylesheet_goes_is_seen(
+    base_url: str, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    from playwright.sync_api import expect
+
+    work = tmp_path_factory.mktemp("work")
+    css = work / "theme.css"
+    css.write_text("h1 { color: rgb(123, 45, 67) }")
+    os.utime(css, (10**9, 10**9))  # older than the page
+    (work / "tea.html").write_text('<link rel=stylesheet href="theme.css"><h1>Tea</h1>')
+    with open_app(base_url) as page:
+        preview_of_a_note(page, base_url, work)
+        checks: list[int] = []
+        page.on("response", lambda r: "/preview?path=tea" in r.url and checks.append(r.status))
+        page.get_by_role("button", name="Open a file in the preview").click()
+        page.get_by_role("option", name="tea.html").click()
+        title = page.frame_locator("iframe[data-preview]").get_by_role("heading", name="Tea")
+        expect(title).to_have_css("color", "rgb(123, 45, 67)")
+        # Each version gets a frame of its own. (Requests don't say it: a page that began before its
+        # frame had a size loads again by itself.)
+        frame = page.locator("iframe[data-preview]")
+        frame.evaluate("f => f.dataset.same = '1'")
+        first = len(checks)
+        until(page, lambda: len(checks) >= first + 3)
+        expect(frame).to_have_attribute("data-same", "1")  # nothing changed
+        kept = work.parent / "kept.css"
+        css.replace(kept)
+        expect(title).to_have_css("color", "rgb(0, 0, 0)")
+        expect(frame).not_to_have_attribute("data-same", "1")
+        kept.replace(css)
+        expect(title).to_have_css("color", "rgb(123, 45, 67)")
 
 
 def test_a_message_with_too_many_files_waits_until_some_are_removed(base_url: str) -> None:
