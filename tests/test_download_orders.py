@@ -90,6 +90,7 @@ class World:
         self.others: set[str] = set()  # what waited when a call ran
         self.wrong: list[str] = []  # seen where an error would be the call's own
         self.clicks = self.collisions = 0
+        self.waited = 0  # how often the call looked again
         self.mine: set[Path] = set()
         self.log: list[str] = []
 
@@ -190,6 +191,10 @@ class World:
 
         self.loop.call_soon_threadsafe(here)
         assert go.wait(20)
+
+    async def waits(self, _: float) -> None:
+        self.waited += 1
+        await self.pause()
 
     async def pause(self, _: float = 0) -> None:
         """Time passes: maybe something happens."""
@@ -329,7 +334,7 @@ async def one_order(w: World, patch: pytest.MonkeyPatch) -> None:
     patch.setattr(tool, "_target", target)
     patch.setattr(tool, "_named", lambda _: "button “Export”")
     patch.setattr(tool, "_do", w.click)
-    patch.setattr(tool, "_pause", w.pause)
+    patch.setattr(tool, "_pause", w.waits)
     patch.setattr(tool, "_whole", nothing)
     patch.setattr(w.chat, "settle", nothing)
 
@@ -398,8 +403,10 @@ async def one_order(w: World, patch: pytest.MonkeyPatch) -> None:
         assert w.clicks == 1, "clicked more than once"
         check(said, w.own, {})
         good = [i for i in w.own if i not in w.lost | w.taken]
-        if len(w.own) == 1 and good and not w.mine:
-            assert said.ok, "the file came and wasn't saved"
+        if len(w.own) == 1 and good and not w.mine and not said.ok:
+            # It doesn't wait for ever, but for 10 seconds at least.
+            assert w.when(f"{good[0]} begins") < 0, "the file came and wasn't saved"
+            assert w.waited >= 100, "it gave up too soon"
         if not w.own:
             assert "no file came" in said.text
         if said.ok:  # files that came too late to choose from

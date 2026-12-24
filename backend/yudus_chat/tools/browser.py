@@ -114,6 +114,7 @@ def _head(browser: ChatBrowser, page: dict[str, Any] | None = None) -> list[str]
             d.told = True
             size = f" ({files._size(d.size or d.total)})" if d.size or d.total else ""
             who = _from(browser, d)
+            who += "," if ", " in who else ""
             lines.append(
                 f"{who[0].upper()}{who[1:]} offers the file {d.name!r}{size}. It isn't in "
                 f"the chat's folder yet: call browser_save with offer {d.name!r}, and a path if "
@@ -132,7 +133,7 @@ def _from(browser: ChatBrowser, d: Download) -> str:
             return page
     if d.tab in browser.opening:
         return f"a new tab that {page or 'a page'} opened"
-    return "a tab that is closed by now" + (f", opened by {page}," if page else "")
+    return "a tab that is closed by now" + (f", opened by {page}" if page else "")
 
 
 def _late(d: Download) -> str:
@@ -317,7 +318,7 @@ async def browser_open(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             browser.local.check(url)
         except LocalError as exc:
             raise BrowserError(str(exc)) from None
-    async with browser.lock:
+    async with browser.at_work():
         await browser.browsers.start()
         if not is_file_url(url):
             await _reachable(browser, url)
@@ -337,7 +338,7 @@ async def browser_open(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
 
 async def browser_read(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     browser = _browser(ctx)
-    async with browser.lock:
+    async with browser.at_work():
         if browser.tab is None and not browser.last_url:
             raise BrowserError("No page is open. Open one with browser_open.")
         await browser.opened()
@@ -595,7 +596,7 @@ class Sight:
 
 async def preview(args: dict[str, Any], ctx: ToolContext) -> Preview:
     browser = _browser(ctx)
-    async with browser.lock:
+    async with browser.at_work():
         described = await _described(browser, _steps(args))
         tab = browser.tab
         assert tab is not None  # _described would have failed
@@ -610,7 +611,7 @@ async def unasked(args: dict[str, Any], ctx: ToolContext) -> Any:
     """Steps that only move about need no asking: a link to another page is like opening it."""
     browser = _browser(ctx)
     steps = _steps(args)
-    async with browser.lock:
+    async with browser.at_work():
         described = await _described(browser, steps)
         assert browser.tab is not None
         # Holds only for these links: else it is looked at again.
@@ -745,7 +746,7 @@ async def _do(
 async def browser_act(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     browser = _browser(ctx)
     steps = _steps(args)
-    async with browser.lock:
+    async with browser.at_work():
         if browser.tab is None:
             raise BrowserError("No page is open. Open one with browser_open.")
         await browser.opened()
@@ -760,14 +761,14 @@ async def browser_act(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
                 or Sight.of(browser.tab, [d["target"] for d in described]) != sight
             ):
                 raise PlanChangedError
-        if any(s["action"] not in MOVES for s in steps):
-            browser.clicked = None
         done: list[str] = []
         deeds: list[list[str]] = []  # what was done and where, to know it again (settles)
         deed: list[str] = []
         failed = unsure = ""
         for n, step in enumerate(steps, 1):
             before = browser.tab
+            if step["action"] not in MOVES:
+                browser.touched()
             check = partial(sight.check, n - 1) if sight is not None else None
             where = before.url if before else ""
             question = str(before.dialog["message"]) if before and before.dialog else ""
@@ -840,6 +841,8 @@ PROGRAMS = """
     .wsh .hta .lnk .url .reg .inf .jar .dll .sys .chm .iso .img .vhd .vhdx .app .dmg .pkg
     .command .sh .deb .rpm .appimage .desktop
     """.split()  # noqa: SIM905
+# Files that are read as instructions.
+_SPECIAL = {n.lower() for n in INSTRUCTIONS} | {"skill.md"}
 _RESERVED = re.compile(r"(con|prn|aux|nul|com\d|lpt\d)(\..*)?", re.IGNORECASE)
 
 
@@ -851,10 +854,19 @@ def safe_name(name: str) -> str:
     name = name.strip(" .") or "file"
     stem, dot, end = name.rpartition(".")
     name = f"{stem[:150]}{dot}{end[:20]}" if stem else name[:150]
-    special = {n.lower() for n in INSTRUCTIONS} | {"skill.md"}
-    if _RESERVED.fullmatch(name) or name.lower() in special or files.is_private(Path(name)):
+    if _RESERVED.fullmatch(name) or name.lower() in _SPECIAL or files.is_private(Path(name)):
         name = "saved " + name
     return name
+
+
+def _is_program(name: str) -> bool:
+    return name.lower().endswith(tuple(PROGRAMS))
+
+
+def _is_special(rel: Path) -> bool:
+    """Whether a path in the chat's folder means something to programs, or to the model itself."""
+    hidden = any(p.startswith(".") for p in rel.parts)
+    return hidden or rel.name.lower() in _SPECIAL or files.is_private(rel)
 
 
 @dataclass(frozen=True)
@@ -867,9 +879,23 @@ class Place:
 
     @staticmethod
     def of(folder: files.Folder, wanted: str) -> Place:
-        wanted = wanted.strip().strip("\"'").strip()
+        wanted = files.bare(wanted)
         path = folder.resolve(wanted or ".")
-        return Place(path, not wanted or wanted[-1] in "/\\" or path.is_dir())
+        rel = path.relative_to(folder.root)
+        if any(":" in p or p != p.rstrip(". ") for p in rel.parts):
+            # Windows leaves such an end out, and what follows a colon: the file would be another
+            # than its name says.
+            raise BrowserError(
+                f"{rel.as_posix()} can't be used as a path: a name can't end in a dot or a space, "
+                "or have a colon. Give another path."
+            )
+        place = Place(path, not wanted or wanted[-1] in "/\\" or path.is_dir())
+        if not place.into and _is_program(path.name):
+            raise BrowserError(
+                f"{rel.as_posix()} is the name of a program or script, which you must not save. "
+                "The user can get one with their own browser."
+            )
+        return place
 
     def shown(self, folder: files.Folder) -> str:
         """For the user's question. Empty: the chat's folder itself."""
@@ -893,6 +919,12 @@ class Place:
             path = self.path
             if not path.suffix:
                 path = folder.resolve(str(path) + Path(name).suffix)
+                asked = _is_special(self.path.relative_to(folder.root))  # _asks_save
+                if not asked and _is_special(path.relative_to(folder.root)):
+                    raise BrowserError(
+                        f"With the file's ending this would be {folder.rel(path)}, a name with a "
+                        "meaning of its own. Give the whole name as path, to ask the user for it."
+                    )
             if path.exists():
                 raise BrowserError(
                     f"{folder.rel(path)} is there already, and this doesn't replace files. Give "
@@ -1002,7 +1034,7 @@ async def _offer(browser: ChatBrowser, args: dict[str, Any], url: str) -> Any:
 async def preview_save(args: dict[str, Any], ctx: ToolContext) -> Preview:
     browser = _browser(ctx)
     folder = files.Folder.of(ctx)
-    async with browser.lock:
+    async with browser.at_work():
         url, what = await _source(browser, args)
         place = Place.of(folder, str(args.get("path") or ""))
         waits = None if url or args.get("ref") is not None else _waiting(browser, args)
@@ -1014,13 +1046,11 @@ async def preview_save(args: dict[str, Any], ctx: ToolContext) -> Preview:
 
 
 def _asks_save(args: dict[str, Any], ctx: ToolContext) -> bool:
-    """Places that mean something to programs, or to the model itself, always ask."""
+    """Some places always ask (_is_special)."""
     if not args.get("path"):
         return False
     folder = files.Folder.of(ctx)
-    inside = folder.resolve(args["path"]).relative_to(folder.root)
-    named = inside.name.lower() in {n.lower() for n in INSTRUCTIONS} | {"skill.md"}
-    return named or files.is_private(inside) or any(p.startswith(".") for p in inside.parts)
+    return _is_special(folder.resolve(args["path"]).relative_to(folder.root))
 
 
 # How long nothing more has to come after a click's file, in tenths of a second, before it counts as
@@ -1048,20 +1078,28 @@ async def _came(
 ) -> list[Download]:
     """The files that a tab offered since `seen`, itself or through tabs it opened since `before`,
     once all of them are there and no more seem to come. Files from other tabs have nothing to do
-    with it."""
+    with it. The first may take 10 seconds, and 10 more while the page or such a tab loads."""
+
+    def loading() -> bool:
+        on_the_way = [*browser.opening, *(t.target for t in browser.tabs if t.loading)]
+        return any(browser.comes_from(tab, at, before) for at in on_the_way)
+
     came: list[Download] = []
     left, calm, loads = 100, CALM, 100
-    while left and calm:
+    while calm:
         new = [d for d in browser.downloads if d not in seen and d not in came]
         new = [d for d in new if browser.offers(tab, d, before)]
         came += new
         if not came:
-            if tab.dialog or (browser.tab and browser.tab.dialog):
+            if not left or tab.dialog or (browser.tab and browser.tab.dialog):
                 break
-            left -= 1
+            if left > CALM or not (loads and loading()):
+                left -= 1
+            else:
+                loads -= 1
         elif new or not all(d.done.is_set() for d in came):
             calm = CALM
-        elif loads and (tab.loading or browser.opening):
+        elif loads and loading():
             loads -= 1  # what is on its way may be a file too
         else:
             calm -= 1
@@ -1100,7 +1138,7 @@ async def browser_save(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         place = Place.of(folder, wanted)
     except files.FileToolError as exc:
         raise BrowserError(str(exc)) from exc
-    async with browser.lock:
+    async with browser.at_work():
         await browser.browsers.start()
         try:
             url, what = await _source(browser, args)
@@ -1120,7 +1158,8 @@ async def browser_save(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         clicked = ""  # said with whatever goes wrong after that, as it isn't to be done again
         if url:
             d, is_page = await browser.fetch(url)
-            if is_page and not re.search(r"\.x?html?$", wanted, re.IGNORECASE):
+            as_page = place.path.suffix.lower() in (".html", ".htm", ".xhtml", ".xhtm")
+            if is_page and (place.into or not as_page):
                 await browser.drop(d)
                 d = None
                 if args.get("ref") is None:
@@ -1134,7 +1173,7 @@ async def browser_save(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             seen, tab = list(browser.downloads), browser.tab
             before = set(browser.browsers.openers)
             assert tab is not None
-            click = browser.clicked = Click(tab, before, what)
+            click = browser.clicked = browser.awaited = Click(tab, before, what)
             step = {"action": "click", "ref": int(args["ref"]), "text": None}
             try:
                 if isinstance(sight, Sight):
@@ -1172,12 +1211,13 @@ async def browser_save(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         elif d is None:
             d = _waiting(browser, args)
             if d is not None:
+                browser.wanted.append(d)
                 await _finished(d)
             elif browser.tab is not None:
                 # Not from tabs that were open before, though this one opened them: the user agreed
                 # to what this page offers.
                 before, seen = set(browser.browsers.openers), []
-                click = browser.clicked = Click(browser.tab, before, "")
+                click = browser.clicked = browser.awaited = Click(browser.tab, before, "")
                 came = await _came(browser, browser.tab, [], before)
                 if len(came) > 1:
                     return _several(browser, came, click)
@@ -1210,8 +1250,7 @@ async def browser_save(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
 
         if not loaded and d not in browser.downloads:
             raise failed("")
-        ends = {Path(n).suffix.lower() for n in (safe_name(d.name), wanted)}
-        if not ends.isdisjoint(PROGRAMS):
+        if _is_program(safe_name(d.name)):  # the path was looked at before (Place.of)
             if loaded:
                 await browser.drop(d)
             raise BrowserError(

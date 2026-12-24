@@ -4,6 +4,28 @@ Notable changes, newest first: what was delivered, surprises, and what wasn't te
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-24: Reliability, thirty-second round
+
+[A thirty-second review](AGENT_RELIABILITY_REVIEW_32.md) found four bugs and one order of events in which the download test failed. All held and are fixed; its last section says how.
+
+- **Browser, asking before a save:** with "Always allow", a path in two kinds of quotes (`'"AGENTS.md"'`, `'".env"'`) was saved without the question that these names always bring. All file tools now read a path in the same way.
+- **Browser, stopping when idle:** a download of more than 20 minutes could be lost right after it had finished. It now has another 20 minutes to be saved.
+- **Browser, several files:** while a save waited for the folder, a second file from the same click could be pushed out by newer ones, and then the first was saved without asking which one is meant.
+- **Browser, tabs:** a new tab that failed while the app took it over stayed as a dead one. Now it is closed.
+- **Browser, using another tab** (found when the fixes were reviewed): a key press or click in an unrelated tab made the app forget which click a file may come from. The model then wasn't told that a late file may belong to it. Now only the click's own tab, and those opened from it, count. Files for a running call are kept whatever is pressed.
+- **Browser, slow pop-ups:** a call gave up on a file after 10 seconds even if the tab that would bring it was still opening. It now gets 10 more.
+- **Not tested:** a live model, public websites, macOS and Linux.
+
+## 2026-12-24: Reliability, thirty-first round
+
+[A thirty-first review](AGENT_RELIABILITY_REVIEW_31.md) found three bugs and a stray comma. All held and are fixed; its last section says how.
+
+- **Browser, programs:** `browser_save` could save a file as a program or script if its path had spaces, quotes or a dot at the end. Now the path that is really written is looked at. Two more ways, found on the way, are closed too: `evil.bat::$DATA`, and `AGENTS` for a file that ends in `.md`, which became `AGENTS.md` without asking.
+- **Browser, stopping when idle:** it could be stopped in the middle of the model's call or of a download, and ten newer files pushed out the one that was being saved.
+- **Browser, pop-ups:** one that closed the moment the app took it over stayed in the list as a dead tab, and could be shown later.
+- **Limits:** only `browser_save` refuses programs. The tools that write, copy and run commands can still make or rename one, under their own permissions. A download that gets nothing for 20 minutes no longer keeps the browser open.
+- **Not tested:** a live model, public websites, macOS and Linux.
+
 ## 2026-12-24: Reliability, thirtieth round
 
 [A thirtieth review](AGENT_RELIABILITY_REVIEW_30.md) found four bugs. All held and are fixed; its last section says how.

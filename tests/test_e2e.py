@@ -1808,6 +1808,7 @@ def test_files_are_sent_in_the_order_they_were_picked(base_url: str) -> None:
         expect(chips).to_contain_text(re.compile("first.pdf.*second.txt"))
         send.click()
         expect(page.get_by_role("article")).to_have_count(2)
+        until(page, lambda: len(httpx.get(url).json()["messages"]) > 2)  # it shows before that
         message = httpx.get(url).json()["messages"][2]
         names = [p["name"] for p in message["content"] if p["type"] == "attachment"]
         assert names == ["first.pdf", "second.txt"]

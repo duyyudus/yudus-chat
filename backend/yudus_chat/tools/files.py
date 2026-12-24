@@ -95,6 +95,16 @@ class FileToolError(ValueError):
 # --- paths -----------------------------------------------------------------------------
 
 
+def bare(raw: Any) -> str:
+    """A path the model gave without the quotes and spaces around it, however they are nested.
+    Everything that looks at such a path uses this: what one part of the app checks has to be what
+    another writes."""
+    text = str(raw or "")
+    while text != (less := text.strip().strip("\"'")):
+        text = less
+    return text
+
+
 @dataclass(slots=True)
 class Folder:
     root: Path
@@ -129,7 +139,7 @@ class Folder:
     def resolve(self, raw: Any, reading: bool = False) -> Path:
         """A path the model gave (relative to the folder, or absolute) as a real path in it.
         For `reading`, a file attached to the chat will do too."""
-        text = str(raw or ".").strip().strip('"').strip("'").strip() or "."
+        text = bare(raw) or "."
         p = Path(text).expanduser()
         real = atomic.real_path(p if p.is_absolute() else self.root / p)
         if self.attached and self.attached in real.parents:
@@ -700,7 +710,7 @@ def is_private_change(args: dict[str, Any], ctx: ToolContext) -> bool:
     """Whether a call changes such a file, also through a link with another name."""
     folder = Folder.of(ctx)
     real = folder.resolve(args.get("path"))
-    named = Path(str(args.get("path") or "").strip().strip("\"'").strip())
+    named = Path(bare(args.get("path")))
     return is_private(real.relative_to(folder.root)) or is_private(Path(named.name))
 
 
@@ -1007,7 +1017,7 @@ def _copy_args(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path, Pa
     source = folder.resolve(args.get("source"), reading=True)
     if not source.is_file():
         raise FileToolError(f"There's no file {folder.rel(source)}. Only single files are copied.")
-    wanted = str(args.get("path") or "").strip().strip("\"'").strip()
+    wanted = bare(args.get("path"))
     path = folder.resolve(wanted)
     if wanted.endswith(("/", "\\")) or path.is_dir():
         path = folder.resolve(path / source.name)
