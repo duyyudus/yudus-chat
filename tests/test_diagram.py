@@ -188,14 +188,15 @@ def test_an_unreadable_direction_is_not_kept() -> None:
     assert few["width"] > few["height"]
 
 
+@pytest.mark.parametrize("edges", [["a->b", "b->c"], []])
 @pytest.mark.parametrize("direction", ["DOWN", "RIGHT"])
-def test_a_group_is_as_wide_as_its_name(direction: str) -> None:
+def test_a_group_is_as_wide_as_its_name(direction: str, edges: list[str]) -> None:
     long = "A group with a name that is a good deal wider than what is in it"
     graph = diagram.read_graph(
         {
             "nodes": [{"id": "a", "group": "in"}, {"id": "b", "group": "in"}, "c"],
             "groups": [{"id": "out", "label": long + ", and more"}, {"id": "in", "parent": "out"}],
-            "edges": ["a->b", "b->c"],
+            "edges": edges,
         }
     )
     graph.groups[1].label = long
@@ -273,3 +274,45 @@ def test_a_layout_that_takes_too_long_is_said_so(monkeypatch: pytest.MonkeyPatch
     graph = diagram.read_graph({"nodes": nodes, "edges": edges})
     with pytest.raises(elk.LayoutError, match="more than 1 seconds"):
         elk.layout([diagram._elk_graph(graph, "DOWN")] * 3)
+
+
+@pytest.mark.parametrize("direction", ["", "DOWN", "RIGHT"])
+def test_boxes_without_lines_are_in_a_grid(direction: str) -> None:
+    def shape(args: dict[str, Any]) -> float:
+        laid, _ = diagram.place(diagram.read_graph(args), direction, keep=True)
+        found = boxes(laid, "n")
+        assert not any(overlap(a, b) for a, b in itertools.combinations(found, 2))
+        return laid["width"] / laid["height"]
+
+    many = shape({"nodes": [f"Item {i}" for i in range(60)]})
+    assert 0.4 < many < 2.5
+    # In groups, and the groups themselves, one of them with a line inside.
+    nodes = [{"id": f"{g}{i}", "group": f"Group {g}"} for g in "abcdefgh" for i in range(6)]
+    grouped = shape({"nodes": nodes, "edges": ["a0->a1"]})
+    assert 0.3 < grouped < 3
+    # Beside others that are connected.
+    beside = shape({"nodes": [str(i) for i in range(30)], "edges": ["0->1", "1->2"]})
+    assert 0.3 < beside < 3
+
+
+def test_a_grid_reads_in_the_order_given() -> None:
+    names = {"IT": ["Support", "Platform", "Apps", "Data", "Security"], "HR": ["Recruiting", "Pay"]}
+    nodes = [{"id": n, "group": g} for g, ns in names.items() for n in ns]
+    graph = diagram.read_graph({"nodes": nodes})
+    laid, _ = diagram.place(graph, "DOWN")
+    middle = {b["id"]: (round(b["y"] + b["height"] / 2), b["x"]) for b in boxes(laid, "n")}
+    for group in graph.groups:
+        inside = [n.key for n in graph.nodes if n.parent is group]
+        assert sorted(inside, key=lambda key: middle[key]) == inside
+
+
+def test_the_grid_leaves_connected_boxes_alone() -> None:
+    def rows(*edges: str, groups: bool = False) -> list[tuple[str, str]]:
+        nodes = [{"id": c, **({"group": c + "!"} if groups else {})} for c in "abcde"]
+        graph = diagram.read_graph({"nodes": nodes, "edges": list(edges)})
+        return diagram._rows(graph, "DOWN")
+
+    assert rows("a->b", "a->c", "c->d", "d->e") == []
+    assert rows("a->b") == []  # three are left: one row
+    assert rows() == [("n0", "n2"), ("n1", "n3"), ("n2", "n4")]
+    assert rows("a->b", "b->c", "c->d", "d->e", groups=True) == []

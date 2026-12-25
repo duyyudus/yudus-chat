@@ -384,8 +384,9 @@ async def finish(
 
 DESCRIPTION = (
     "Draw a picture as SVG and show it in the chat: infographics, timelines, comparisons, icons, "
-    "illustrations, layouts. Not for boxes joined by lines, like flowcharts (use diagram if you "
-    "have it), nor for data charts or maps of real "
+    "illustrations, layouts, and simple schematics where position or shape matters, like a floor "
+    "plan or a labelled cross-section. Not for boxes joined by lines, "
+    "like flowcharts (use diagram if you have it), nor for data charts or maps of real "
     "places: you would be guessing where things go. Write one complete <svg> with a viewBox "
     "(around 800-1200 wide works well). SVG text doesn't wrap: break long text into <tspan> "
     "lines yourself and leave room for it. Use generic font families (sans-serif, serif, "

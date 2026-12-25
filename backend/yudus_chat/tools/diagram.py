@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -367,6 +368,50 @@ def _is_tree(graph: Graph) -> bool:
     return True
 
 
+def _rows(graph: Graph, direction: str) -> list[tuple[str, str]]:
+    """Lines that aren't drawn, which put boxes and groups that nothing leads to or from into a
+    grid. ELK would put them all in one row."""
+    parents = {it.key: it.parent for it in (*graph.nodes, *graph.groups)}
+
+    def around(key: str) -> list[str]:
+        """The box or group itself, and the groups it is in."""
+        out, above = [key], parents[key]
+        while above:
+            out.append(above.key)
+            above = above.parent
+        return out
+
+    # A line inside a group leaves the group itself unconnected.
+    connected: set[str] = set()
+    for edge in graph.edges:
+        connected |= set(around(edge.source)) ^ set(around(edge.target))
+    alone: dict[str, list[str]] = {}
+    for key in _in_order(graph):
+        if key not in connected:
+            above = parents[key]
+            alone.setdefault(above.key if above else "", []).append(key)
+    out = []
+    for keys in alone.values():
+        if len(keys) > 3:
+            # About as wide as high: a box takes about twice as much room across as down.
+            side = 0.55 if direction == "DOWN" else 1 / 0.55
+            n = min(len(keys), math.ceil(math.sqrt(len(keys) * side)))
+            out += zip(keys, keys[n:], strict=False)
+    return out
+
+
+def _in_order(graph: Graph) -> list[str]:
+    """Boxes and groups as the model listed them; a group comes where its first box does."""
+    first: dict[str, int] = {}
+    for i, node in enumerate(graph.nodes):
+        first[node.key] = i
+        above = node.parent
+        while above:
+            first.setdefault(above.key, i)
+            above = above.parent
+    return sorted((it.key for it in (*graph.nodes, *graph.groups)), key=lambda key: first[key])
+
+
 def _elk_graph(graph: Graph, direction: str) -> dict[str, Any]:
     # An org chart: a box's lines leave it as one, and it is in the middle of what is below it.
     how = {"elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX"}
@@ -376,11 +421,30 @@ def _elk_graph(graph: Graph, direction: str) -> dict[str, Any]:
             "elk.layered.nodePlacement.strategy": "BRANDES_KOEPF",
             "elk.layered.nodePlacement.bk.fixedAlignment": "BALANCED",
         }
+    if graph.edges:
+        how["elk.hierarchyHandling"] = "INCLUDE_CHILDREN"
+    else:  # nothing can cross, so keep the order; ELK can if each group is laid out by itself
+        how["elk.hierarchyHandling"] = "SEPARATE_CHILDREN"
+        how["elk.layered.considerModelOrder.strategy"] = "NODES_AND_EDGES"
+        how["elk.separateConnectedComponents"] = "false"  # it sorts them by size
+        how["elk.layered.crossingMinimization.forceNodeModelOrder"] = "true"
+    how |= {
+        "elk.algorithm": "layered",
+        "elk.direction": direction,
+        "elk.edgeRouting": "ORTHOGONAL",
+        "elk.spacing.nodeNode": "28",
+        "elk.spacing.edgeNode": "18",
+        "elk.spacing.edgeEdge": "14",
+        "elk.layered.spacing.nodeNodeBetweenLayers": "44" if graph.edges else "28",
+        "elk.layered.spacing.edgeNodeBetweenLayers": "20",
+        "elk.layered.spacing.edgeEdgeBetweenLayers": "14",
+    }
     shapes: dict[str, dict[str, Any]] = {}
     for group in graph.groups:
-        # ELK turns the graph on its side to lay it out downwards, but not this size.
+        # ELK turns a graph on its side to lay it out downwards, but not this size of the groups
+        # that it lays out together with the rest.
         least = [round(text_width(group.label, SIZE, bold=True) + 32), GROUP_TOP + 20]
-        if direction == "DOWN":
+        if direction == "DOWN" and graph.edges:
             least.reverse()
         shapes[group.key] = {
             "id": group.key,
@@ -395,17 +459,12 @@ def _elk_graph(graph: Graph, direction: str) -> dict[str, Any]:
     for node in graph.nodes:
         w, h = _measure(node)
         shapes[node.key] = {"id": node.key, "width": round(w), "height": round(h)}
-    # ELK goes by the order of the shapes, so a group comes where its first box does.
-    first: dict[str, int] = {}
-    for i, node in enumerate(graph.nodes):
-        first[node.key] = i
-        above = node.parent
-        while above:
-            first.setdefault(above.key, i)
-            above = above.parent
+    # ELK goes by the order of the shapes.
+    parents = {it.key: it.parent for it in (*graph.nodes, *graph.groups)}
     root: list[dict[str, Any]] = []
-    for it in sorted((*graph.nodes, *graph.groups), key=lambda it: first[it.key]):
-        (shapes[it.parent.key]["children"] if it.parent else root).append(shapes[it.key])
+    for key in _in_order(graph):
+        parent = parents[key]
+        (shapes[parent.key]["children"] if parent else root).append(shapes[key])
     edges = []
     for edge in graph.edges:
         out: dict[str, Any] = {"id": edge.key, "sources": [edge.source], "targets": [edge.target]}
@@ -420,22 +479,14 @@ def _elk_graph(graph: Graph, direction: str) -> dict[str, Any]:
                 }
             ]
         edges.append(out)
+    for i, (above, below) in enumerate(_rows(graph, direction)):
+        edges.append({"id": f"row{i}", "sources": [above], "targets": [below]})
     return {
         "id": "root",
         "layoutOptions": {
-            "elk.algorithm": "layered",
-            "elk.direction": direction,
-            "elk.edgeRouting": "ORTHOGONAL",
-            "elk.hierarchyHandling": "INCLUDE_CHILDREN",
             "elk.json.shapeCoords": "ROOT",
             "elk.json.edgeCoords": "ROOT",
             "elk.padding": f"[top={MARGIN},left={MARGIN},bottom={MARGIN},right={MARGIN}]",
-            "elk.spacing.nodeNode": "28",
-            "elk.spacing.edgeNode": "18",
-            "elk.spacing.edgeEdge": "14",
-            "elk.layered.spacing.nodeNodeBetweenLayers": "44",
-            "elk.layered.spacing.edgeNodeBetweenLayers": "20",
-            "elk.layered.spacing.edgeEdgeBetweenLayers": "14",
             # Keep the order the model gave where it costs no crossings.
             "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
             # In a loop, the line back is the one against that order: the start stays first.

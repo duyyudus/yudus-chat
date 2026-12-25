@@ -6,6 +6,12 @@ The reports of the 32 reliability reviews aren't kept as files. Each is in git: 
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-25: Boxes without lines, and schematics
+
+- **`diagram`, boxes that nothing connects** (teams by department) all stood in one row: 200 of them made a picture 45,000 px wide. Now they stand in a grid, in the order given, also inside groups and beside boxes that are connected.
+- **`draw`, schematics:** when `diagram` came, "simple schematics" had dropped out of what `draw` says it is for. It is back, for those where position or shape matters.
+- **Live test** with Muse-Glimmer, with Python on as well: a floor plan and a cross-section went to `draw`, a network and a list of departments to `diagram`, a line chart to `run_python` (not run). The schematics were good but not exact: a label's line that ended just beside its part, two chairs that overlapped.
+
 ## 2026-12-25: Diagrams that lay themselves out
 
 A new tool, `diagram`: the model says which boxes there are and what leads where, and ELK finds the places. Before, it guessed every coordinate in `draw`, which goes wrong with many boxes. `draw` stays for infographics and illustrations, and can now change passages of an earlier drawing. The model also gets a sharper picture to check, and large drawings in parts.

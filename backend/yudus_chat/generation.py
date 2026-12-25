@@ -155,7 +155,8 @@ PYTHON_GUIDANCE = (
 
 DRAW_GUIDANCE = (
     "The draw tool shows an SVG you write in the chat, by itself, so don't embed or link it. It "
-    "suits illustrations, infographics and layouts, where you decide where things go. It "
+    "suits illustrations, infographics, layouts and simple schematics (a floor plan, a labelled "
+    "cross-section), where you decide where things go. It "
     "is a poor fit for what has to be placed exactly from data, like a map of real places, or "
     "is better explored than looked at."
 )
