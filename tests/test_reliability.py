@@ -3041,7 +3041,11 @@ def test_what_is_saved_while_a_chat_is_kept_goes_along(
             async def __aexit__(self, *a: Any) -> None:
                 self.lock.release()
 
-        monkeypatch.setattr(Generations, "permissions", lambda *a: Slow(real(*a)))
+        # Only the change of settings waits: keeping the chat takes the same lock.
+        def permissions(*a: Any) -> Any:
+            return real(*a) if there.is_set() else Slow(real(*a))
+
+        monkeypatch.setattr(Generations, "permissions", permissions)
     with ThreadPoolExecutor(1) as pool:
         if what == "file":
             pdf = base64.b64encode(b"%PDF-1.4").decode()
