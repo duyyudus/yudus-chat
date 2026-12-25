@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import {
   CalculatorIcon,
-  ChecklistIcon,
   ChevronDownIcon,
   DownloadIcon,
   CodeIcon,
@@ -23,8 +22,6 @@ import { useFileLink, usePreview } from "@/features/preview/store";
 import { FILE_WRITERS } from "./derive";
 import { QuestionCard } from "./QuestionCard";
 import { TaskCard } from "./TaskCard";
-import { TodoItems } from "./TaskList";
-import { doneCount, type Todo } from "./todos";
 import { arg, card, row, smallLabel } from "./toolCard";
 import { MadeFiles } from "./MadeFiles";
 import type { CallPictures } from "./pictures";
@@ -984,45 +981,6 @@ function CalculateCard({ call }: { call: ToolCall }) {
   );
 }
 
-/** The model's task list as it sent it: counts in the header, the items inside. */
-function TodoCard({ call }: { call: ToolCall }) {
-  const [open, setOpen] = useState(false);
-  const todos = (call.meta?.todos as Todo[] | undefined) ?? null;
-  return (
-    <div className={card}>
-      <button
-        type="button"
-        onClick={() => todos && setOpen(!open)}
-        aria-expanded={todos ? open : undefined}
-        className={`${row} ${todos ? "hover:bg-surface/40" : "cursor-default"}`}
-      >
-        <ChecklistIcon size={16} className="shrink-0 text-accent" />
-        <span className="shrink-0">
-          {todos && todos.length === 0 ? "Cleared the task list" : "Task list"}
-        </span>
-        {todos && todos.length > 0 && (
-          <span className="min-w-0 truncate text-text-muted">
-            {doneCount(todos)} of {todos.length} done
-          </span>
-        )}
-        <Status call={call} />
-        {todos && todos.length > 0 && (
-          <ChevronDownIcon
-            size={12}
-            strokeWidth={2.4}
-            className={`shrink-0 text-text-muted ${open ? "rotate-180" : ""}`}
-          />
-        )}
-      </button>
-      {open && todos && todos.length > 0 && (
-        <div className="px-3.5 pb-3">
-          <TodoItems todos={todos} />
-        </div>
-      )}
-    </div>
-  );
-}
-
 /** In a card: pictures of the call that a later one made again. */
 function EarlierImages({ images = [] }: { images?: ToolImage[] }) {
   if (images.length === 0) return null;
@@ -1043,7 +1001,6 @@ function CheckingImages() {
 }
 
 function Card({ call, earlier }: { call: ToolCall; earlier?: ToolImage[] }) {
-  if (call.name === "todo_write") return <TodoCard call={call} />;
   if (call.name === "calculate") return <CalculateCard call={call} />;
   if (call.name === "question") return <QuestionCard call={call} />;
   if (call.name === "task") return <TaskCard call={call} />;

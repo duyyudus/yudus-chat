@@ -38,6 +38,8 @@ import {
   type Selection,
 } from "./store";
 import { picturesOf, type CallPictures } from "./pictures";
+import { TodoCard } from "./TaskList";
+import { finished, inTaskList, replyTodos } from "./todos";
 import { ToolCard, ToolGroup } from "./ToolCards";
 
 const iconBtn =
@@ -363,8 +365,9 @@ function segmentsOf(rounds: Round[]): Segment[] {
   const out: Segment[] = [];
   for (const r of rounds) {
     const prev = out[out.length - 1];
-    if (prev && !r.reasoning && !r.content.trim()) prev.calls = [...prev.calls, ...r.calls];
-    else out.push({ round: r, calls: r.calls });
+    const calls = r.calls.filter((c) => !inTaskList(c));
+    if (prev && !r.reasoning && !r.content.trim()) prev.calls = [...prev.calls, ...calls];
+    else out.push({ round: r, calls });
   }
   return out;
 }
@@ -585,10 +588,14 @@ function ReplyBody({
   onReconnect,
 }: AssistantProps) {
   const streaming = message.status === "streaming";
-  const toolRunning = message.rounds.some((r) => r.calls.some(isPending));
+  const toolRunning = message.rounds.some((r) =>
+    r.calls.some((c) => isPending(c) && !inTaskList(c)),
+  );
   const waiting = streaming && !message.content && !message.reasoning && !toolRunning;
   const text = replyText(message);
   const pictures = picturesOf(message);
+  // Until the work is done, the panel above the message box shows the list.
+  const lists = replyTodos(message).filter((t) => !streaming || finished(t));
   const stats: string[] = [];
   if (message.usage?.tok_per_s) stats.push(`${message.usage.tok_per_s} tok/s`);
   if (message.usage?.completion_tokens) stats.push(`${message.usage.completion_tokens} tokens`);
@@ -616,6 +623,9 @@ function ReplyBody({
         </p>
       )}
       {waiting && !message.compacting && <WaitingForModel progress={message.promptProgress} />}
+      {lists.map((todos, i) => (
+        <TodoCard key={i} todos={todos} />
+      ))}
       {message.content && (
         <div className="reply">
           <Markdown streaming={streaming} sources={sources}>

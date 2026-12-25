@@ -1,9 +1,11 @@
-/** The model's task list (the todo_write tool): its items, and the panel above the message box. */
+/** The model's task list (the todo_write tool): its items, its card in a reply, and the
+ * panel above the message box. */
 
 import { useState } from "react";
 import { ChecklistIcon, ChevronDownIcon } from "@/components/icons";
 import type { Msg } from "./store";
 import { doneCount, finished, latestTodos, type Todo, type TodoStatus } from "./todos";
+import { card, row } from "./toolCard";
 
 const MARK: Record<TodoStatus, string> = {
   completed: "✓",
@@ -43,6 +45,37 @@ export function TodoItems({ todos }: { todos: Todo[] }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+/** A reply's task list as its last update left it, once, between the tool calls and the answer. */
+export function TodoCard({ todos }: { todos: Todo[] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={card}>
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        className={`${row} hover:bg-surface/40`}
+      >
+        <ChecklistIcon size={16} className="shrink-0 text-accent" />
+        <span className="shrink-0">Task list</span>
+        <span className="min-w-0 truncate text-text-muted">
+          {doneCount(todos)} of {todos.length} done
+        </span>
+        <ChevronDownIcon
+          size={12}
+          strokeWidth={2.4}
+          className={`ml-auto shrink-0 text-text-muted ${open ? "rotate-180" : ""}`}
+        />
+      </button>
+      {open && (
+        <div className="px-3.5 pb-3">
+          <TodoItems todos={todos} />
+        </div>
+      )}
+    </div>
   );
 }
 
