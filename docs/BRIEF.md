@@ -10,7 +10,7 @@ A minimal UI for local LLMs served over OpenAI-compatible APIs (llama.cpp, LM St
 - Any number of OpenAI-compatible endpoints, with automatic model detection.
 - Streaming chat with Markdown, code highlighting, math and collapsible reasoning.
 - Tool calling: web search without an API key (Exa and Tavily as optional fallbacks), a page reader, and (off by default) a Python tool and MCP servers.
-- Local chat history: search, rename, pin, branches, temporary chats, deletion that really deletes.
+- Local chat history: search, rename, pin, branches, forks, temporary chats, deletion that really deletes.
 - System prompt and sampling per app, model and chat; image, PDF, Office and text-file attachments.
 - A desktop window or a browser tab, from the same code.
 - A browser the model and the user share, in a pane beside the chat (§7).
@@ -103,6 +103,15 @@ The schema is in `db.py` (`MIGRATIONS`, versioned by `PRAGMA user_version`; appe
 - **Working folder** (`chats.work_dir`, `work_dir.py`): the absolute, resolved path of a folder the user picked for the chat, or null: then it works in its own `workspace/`, with the same tools. Saved chats only: a temporary or side chat can't have one, since nothing of them is meant to stay on disk. A path must be a folder that exists and isn't in the data folder. It is in an export but not taken from an import, since a backup could come from anywhere.
 - **Per-browser choices** (theme, reply font and size, chat width, notifications, last model) live in the browser's localStorage, not in the database. The theme is applied before the first paint.
 
+### Forking a chat
+"Fork into a new chat" under a reply (`POST /chats/{id}/fork`) makes a saved chat, "… (fork)", with the messages that lead to that reply, and opens it. Other versions of them stay behind, and the first chat doesn't change; it may be writing a later reply meanwhile.
+
+- **Copied:** the messages with new ids (dates kept), the chat's settings, the attachments and tool images they use, and what the model was told of the folder, so that the prompt begins the same.
+- **Files:** a picked folder is shared by both chats. The chat's own workspace is copied, as it is now and not as it was at that reply. If a program is running in it, the fork is refused. On Windows, links in it (junctions, symlinks) aren't copied. Which files the model has seen (`meta.seen`) is moved to the copies, so a file that a later reply changed must be read again before it is written.
+- **Meanwhile:** a chat isn't forked while its files are being undone, nor undone while it is forked: the fork would have files and messages that don't match. If the chat is deleted while it is copied, there is no fork. The tab makes one fork at a time, and saves changed settings first.
+- **Not copied:** "Always allow in this chat" (the new chat asks again), the pin, and the copies for undo: those replies are marked `forked` and can only be undone in the first chat.
+- Temporary and side chats can't be forked: nothing of them is meant to be saved. Nor can one fork from a user message, since the new chat would end with a question nobody answers.
+
 ### Temporary chats
 Kept in memory only, files included, never in SQLite, a folder or the logs. Gone when left, when the tab closes, when the app restarts, or after 2 hours idle. Everything else works the same. They get no model-written title. "Keep this chat" saves one. Leaving one with messages asks first (can be turned off).
 
@@ -132,6 +141,7 @@ JSON under `/api`; the generated reference is at `/api/docs`.
 | `GET /chats?q=`, `POST /chats` | List / search saved chats (with `generating`, `needs_approval`); create (`temporary`, `side`; `new_id`: the id it gets) |
 | `GET/PATCH/DELETE /chats/{id}` | Read with its message tree, update (`work_dir`: null or "" for none; `ask_tools`: tools to take off `allow_tools`, however that is by then), delete. `generating_id` is the reply being written, `generating_for` the `new_id` it was sent for; `preparing`: one is about to be |
 | `POST /chats/{id}/keep`, `DELETE /chats/{id}/temporary` | Save a temporary chat (`attempt`: which try it is; one that comes after a later one gets 409); delete it when it is left (does nothing to a chat that is saved by then) |
+| `POST /chats/{id}/fork` | A new saved chat with the history up to a reply (`message_id`); 409 while that reply is being written or something runs in the chat's own folder |
 | `POST /chats/delete`, `DELETE /chats` | Delete several chats; delete all |
 | `POST /chats/{id}/messages`, `POST /chats/{id}/regenerate` | **SSE**: send / write another version (`once`: another model for this reply only) |
 | `GET /chats/{id}/stream`, `POST /chats/{id}/stop` | **SSE**: re-attach to a running reply, from its start (204 if none); cancel it (`{message_id}`: only that reply): `{stopped, stopping}`, where `stopping` means that a change is still being finished |

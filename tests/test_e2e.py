@@ -199,6 +199,51 @@ def test_ask_search_answer_and_reload(base_url: str) -> None:
         expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
 
 
+def test_fork_from_a_reply(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        if page.get_by_role("button", name="Choose a model").count():
+            page.get_by_role("button", name="Choose a model").click()
+            page.get_by_role("option", name="fake-model").click()
+        box = page.get_by_role("textbox", name="Message")
+        nav = page.get_by_role("navigation")
+        replies = page.get_by_role("article")
+        for n, text in enumerate(("Where is tea from?", "And who drank it?"), 1):
+            box.fill(text)
+            box.press("Enter")
+            expect(replies).to_have_count(n)
+            expect(replies.last).to_contain_text("Tea comes from China")
+        expect(nav).to_contain_text("Tea origins")
+        first = page.url
+
+        replies.first.get_by_role("button", name="Fork into a new chat").click()
+        expect(nav).to_contain_text("Tea origins (fork)")
+        expect(replies).to_have_count(1)
+        expect(page.get_by_text("Where is tea from?")).to_be_visible()
+        assert page.url != first
+        if shot := os.environ.get("E2E_SHOT"):
+            page.screenshot(path=shot)
+        box.fill("What about coffee?")
+        box.press("Enter")
+        expect(replies).to_have_count(2)
+
+        page.goto(first)
+        expect(replies).to_have_count(2)
+        expect(page.get_by_text("And who drank it?")).to_be_visible()
+        expect(page.get_by_text("What about coffee?")).to_have_count(0)
+
+        # A temporary chat isn't saved, so it has no forks.
+        nav.get_by_role("button", name="New chat").first.click()
+        page.get_by_role("button", name="Temporary chat").click()
+        box.fill("Tea?")
+        box.press("Enter")
+        expect(replies.last).to_contain_text("Tea comes from China")
+        expect(page.get_by_role("button", name="Regenerate", exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="Fork into a new chat")).to_have_count(0)
+
+
 # Stands in for the system: which notifications were shown, and whether the window is in front.
 DESKTOP = """
 window.shown = []; window.copied = []; window.inFront = true;

@@ -6,6 +6,14 @@ The reports of the 32 reliability reviews aren't kept as files. Each is in git: 
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-25: Fork a chat from a reply
+
+"Fork into a new chat" under a reply opens a new chat with the same history up to there. How it works: "Forking a chat" in the brief.
+
+- **The workspace is copied as it is now**, not as it was at that reply: what programs changed in it isn't kept, so it can't be put back. In a picked folder both chats work on the same files.
+- **Undo stays with the first chat:** its copies aren't duplicated, since two chats could then put the same files back over each other's work.
+- **Not tested:** a very large workspace, macOS and Linux.
+
 ## 2026-12-25: Side questions reuse what the model has read
 
 A side question made the server read the whole conversation again: it had fewer tools and a shorter system prompt than its main chat, and both come before the messages. Now its request begins exactly as the main chat's, and what it may not do is refused when called.

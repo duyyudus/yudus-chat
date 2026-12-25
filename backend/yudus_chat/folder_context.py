@@ -185,6 +185,18 @@ def _write(saved: Path, data: dict[str, Any]) -> None:
         log.warning("Keeping the folder context: %s", exc)
 
 
+def fork(source: Path, new: Path, ids: dict[str, str]) -> None:
+    """Give a new chat what `source` was told of its folder, so that its prompt begins the same.
+    `ids`: the messages it has a copy of → their ids there."""
+    try:
+        data = json.loads((source / SAVED).read_text(encoding="utf-8"))
+        notices = data.get("notices") or {}
+        data["notices"] = {ids[i]: n for i, n in notices.items() if i in ids}
+    except (OSError, ValueError, AttributeError):
+        return  # it is worked out again
+    _write(new / SAVED, data)
+
+
 def prepare(
     chat_folder: Path | None,
     work_dir: Path,

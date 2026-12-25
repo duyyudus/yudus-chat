@@ -33,6 +33,14 @@ export const PlainTextIcon = (p: IconProps) => (
     <path d="M5 7V5h14v2M12 5v14M9 19h6" />
   </Icon>
 );
+export const ForkIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <circle cx="6" cy="5" r="2" />
+    <circle cx="18" cy="5" r="2" />
+    <circle cx="6" cy="19" r="2" />
+    <path d="M6 7v10M18 7v1a4 4 0 0 1-4 4H6" />
+  </Icon>
+);
 export const PlusIcon = (p: IconProps) => (
   <Icon {...p}>
     <path d="M12 5v14M5 12h14" />

@@ -15,6 +15,7 @@ import binascii
 import hashlib
 import json
 import logging
+import os
 import re
 import shutil
 import time
@@ -141,6 +142,15 @@ def map_images(
     ]
 
 
+def _links(folder: str, names: list[str]) -> set[str]:
+    """What isn't copied with a workspace, on Windows: junctions, as all that is behind one would
+    be copied, wherever that is; and symlinks, as making one needs rights the app may not have."""
+    if os.name != "nt":
+        return set()
+    paths = {n: os.path.join(folder, n) for n in names}
+    return {n for n, p in paths.items() if os.path.isjunction(p) or os.path.islink(p)}
+
+
 class ChatFiles:
     def __init__(self, data_dir: Path) -> None:
         self.root = data_dir / FOLDER
@@ -167,6 +177,24 @@ class ChatFiles:
             except OSError as exc:
                 log.warning("Couldn't move %s to the chat's workspace: %s", p, exc)
         return work
+
+    def fork(
+        self, source: str, chat_id: str, uploads: Iterable[str], images: Iterable[str]
+    ) -> None:
+        """Give a new chat copies of these files of `source`, under the same names, and of its
+        whole workspace as it is now, if it has one. Files that are gone are left out."""
+        old, new = self.folder(source), self.folder(chat_id)
+        if not old.is_dir():
+            return
+        for sub, names in ((UPLOADS, uploads), (TOOL_IMAGES, images)):
+            for name in set(names):
+                if (old / sub / name).is_file():
+                    (new / sub).mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(old / sub / name, new / sub / name)
+        # From before chats had a workspace, there may be files that belong in it.
+        if any(p.name.lower() not in OWN_NAMES for p in old.iterdir()):
+            work = self.workspace(source)
+            shutil.copytree(work, new / WORKSPACE, symlinks=True, ignore=_links)
 
     def made(self, chat_id: str, path: str) -> Path | None:
         """A file made in the chat's own working folder, by its path there, or None."""

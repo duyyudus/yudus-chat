@@ -803,6 +803,7 @@ class Generations:
         self._preparing: dict[str, str] = {}
         # Of these, the chats where Stop came before the reply began.
         self._stop_first: set[str] = set()
+        self._forking: set[str] = set()
         # Replies that are over, while the model writes their chat's title.
         self._titling: dict[str, Generation] = {}
         self._run, self._moments = secrets.token_hex(4), 0
@@ -857,6 +858,23 @@ class Generations:
             self._preparing.pop(chat_id, None)
             self._stop_first.discard(chat_id)
             mine.set_result(None)
+
+    @contextlib.contextmanager
+    def forking(self, chat_id: str) -> Iterator[None]:
+        """Held while a chat is copied. Replies may be written in it meanwhile, but its files
+        aren't undone. Raises ChatBusyError if that, or anything but a reply, is under way."""
+        if chat_id in self._forking or (
+            chat_id in self._claimed and chat_id not in self._preparing
+        ):
+            raise ChatBusyError
+        self._forking.add(chat_id)
+        try:
+            yield
+        finally:
+            self._forking.discard(chat_id)
+
+    def is_forking(self, chat_id: str) -> bool:
+        return chat_id in self._forking
 
     def preparing(self, chat_id: str, request_id: str | None = None) -> bool:
         """Whether a reply is being prepared in the chat (for what was sent as `request_id`)."""

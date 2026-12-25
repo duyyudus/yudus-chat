@@ -31,10 +31,11 @@ from .. import (
 )
 from ..agent_loop import cancel_calls
 from ..browser import find_browser
-from ..chat_files import TOOL_IMAGES, image_type
+from ..chat_files import TOOL_IMAGES, WORKSPACE, image_type
 from ..chat_store import (
     Attachment,
     Chat,
+    ChatGoneError,
     Chats,
     Message,
     MessageExistsError,
@@ -42,6 +43,7 @@ from ..chat_store import (
     WithdrawnError,
     new_id,
     now,
+    path_to,
 )
 from ..documents import MAX_DOCUMENT_BYTES, DocumentError, extract, is_scan, kind_of
 from ..generation import (
@@ -561,6 +563,69 @@ async def keep_chat(request: Request, chat_id: str, body: KeepIn | None = None) 
 
     # Also if the request is given up: the chat is always in one of the two places.
     return await asyncio.shield(keep_alone())
+
+
+class ForkIn(BaseModel):
+    # The reply the new chat's history ends with.
+    message_id: str
+
+
+@router.post("/chats/{chat_id}/fork", status_code=201)
+async def fork_chat(request: Request, chat_id: str, body: ForkIn) -> dict[str, Any]:
+    """A new chat with the same history up to a reply: the messages that lead to it, without other
+    versions of them. This chat stays as it is, and may be writing a later reply meanwhile."""
+    _, chat = await _find(request, chat_id)
+    if chat.side:
+        raise HTTPException(422, "A side chat can't be forked")
+    if chat.temporary:
+        raise HTTPException(422, "A temporary chat can't be forked. Keep it first")
+    try:
+        with _gens(request).forking(chat_id):
+            fork = await _fork(request, chat_id, body.message_id)
+    except ChatBusyError:
+        raise HTTPException(409, "This chat is being changed: try again after that") from None
+    except ChatGoneError:
+        raise HTTPException(404, "Chat not found") from None
+    except OSError as exc:
+        await _find(request, chat_id)  # its files may be gone because it is
+        log.warning("Forking chat %s: %s", chat_id, exc)
+        raise HTTPException(NOT_SAVED, "The chat's files couldn't be copied") from None
+    return fork.to_json()
+
+
+async def _fork(request: Request, chat_id: str, message_id: str) -> Chat:
+    chats, gens = _chats(request), _gens(request)
+    # The copy can't be given the note of an undo later, so it must be there now.
+    if await _undo_unnoted(request, chat_id):
+        with gens.claim(chat_id):
+            await _finish_undo(request, chats.saved, chat_id)
+
+    def check_written(status: str | None = None) -> None:
+        gen = gens.get(chat_id)
+        # A reply is in the database a moment before it runs.
+        if (
+            (gen is not None and gen.message_id == message_id)
+            or gens.preparing(chat_id, message_id)
+            or (status == "streaming" and gens.preparing(chat_id))
+        ):
+            raise HTTPException(409, "Wait for the reply to finish, or stop it, first")
+
+    check_written()  # also before reading it: it may end meanwhile
+    _, chat = await _find(request, chat_id)
+    path = path_to(await chats.saved.messages(chat_id), message_id)
+    if not path:
+        raise HTTPException(404, "Message not found")
+    if path[-1].role != "assistant":
+        raise HTTPException(422, "Only a reply can be forked from")
+    check_written((path[-1].stats or {}).get("status"))
+    for m in path:
+        settled_json = _message_json(m, None)  # one that broke off isn't being written
+        m.stats, m.tool_calls = settled_json["stats"], settled_json["tool_calls"]
+    own = chats.files.folder(chat_id) / WORKSPACE if chats.files else None
+    if own is not None and workspace.busy(own):
+        raise HTTPException(409, "Something is running in this chat's folder: try after that")
+    async with workspace.claim(own, alone=True):
+        return await chats.saved.fork(chat, path)
 
 
 # --- attachments -----------------------------------------------------------------------
@@ -1215,7 +1280,7 @@ async def _undo_plan(
         raise HTTPException(
             404,
             "There's nothing to undo: this reply kept no copies of the files it changed "
-            "(replies from before undo existed keep none)",
+            "(replies from before undo existed keep none, and a fork's are in the first chat)",
         )
     return store, chat, plan
 
@@ -1255,6 +1320,8 @@ async def undo(request: Request, chat_id: str, message_id: str, body: UndoIn) ->
     """Put the files back as they were before this reply, undoing later replies too. Only what
     the user was shown (`token`): 409 if any of the files has changed since then."""
     with _claim(request, chat_id):
+        if _gens(request).is_forking(chat_id):
+            raise HTTPException(409, "This chat is being forked: try again after that")
         store, _ = await _find(request, chat_id)
         await _finish_undo(request, store, chat_id)
         _, _, plan = await _undo_plan(request, chat_id, message_id)
@@ -1366,12 +1433,17 @@ async def _finish_undo(request: Request, store: Store, chat_id: str) -> None:
         ) from exc
 
 
+async def _undo_unnoted(request: Request, chat_id: str) -> bool:
+    """Whether the chat may still have to be given a note of its last undo."""
+    files = _chats(request).files
+    return files is not None and await asyncio.to_thread(
+        (files.folder(chat_id) / checkpoints.FOLDER / checkpoints.JOURNAL).exists
+    )
+
+
 async def _try_finish_undo(request: Request, store: Store, chat_id: str) -> None:
     """The same for those who only read the chat: not if it is in use, and it may fail."""
-    files = _chats(request).files
-    if files is None or not await asyncio.to_thread(
-        (files.folder(chat_id) / checkpoints.FOLDER / checkpoints.JOURNAL).exists
-    ):
+    if not await _undo_unnoted(request, chat_id):
         return
     with contextlib.suppress(HTTPException), _claim(request, chat_id):
         await _finish_undo(request, store, chat_id)

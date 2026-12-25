@@ -261,6 +261,8 @@ export interface MessageStats {
   folder?: string;
   /** The user undid this reply's file changes: when, and which files it had changed. */
   undone?: { at: string; files: string[] };
+  /** Copied from another chat, which has what undo needs. */
+  forked?: boolean;
 }
 
 export type ToolCallStatus =
@@ -524,6 +526,9 @@ export const deleteAllChats = () =>
 /** `attempt`: a higher number each time. The backend leaves out one that comes after a later one. */
 export const keepChat = (id: string, attempt: number) =>
   apiPost<ChatMeta>(`/chats/${id}/keep`, { attempt }, { keepalive: true });
+/** A new saved chat with this one's history up to a reply. */
+export const forkChat = (id: string, messageId: string) =>
+  apiPost<ChatMeta>(`/chats/${id}/fork`, { message_id: messageId });
 /** A summary of the chat's active branch, to start a new chat from. Can take a while. */
 export const summarizeChat = (id: string) =>
   apiPost<{ summary: string; title: string }>(`/chats/${id}/summary`);

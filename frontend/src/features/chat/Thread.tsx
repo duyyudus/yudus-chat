@@ -10,6 +10,7 @@ import { collectSources } from "@/lib/citations";
 import { findModel, useModels } from "@/lib/models";
 import { chatSkillsQuery, useTools } from "./actions";
 import { changesFiles, contextUsed } from "./derive";
+import { forkFrom } from "./fork";
 import { AssistantReply, UserBubble, type Branch } from "./Messages";
 import { useChatStore, useThisChat, type Msg, type Selection } from "./store";
 import { childrenIndex, pathTo } from "./tree";
@@ -90,8 +91,15 @@ export function Thread({
             onAct();
             void regenerate(m.id, other, true);
           }}
-          canUndo={!!chat && !chat.temporary && !streaming && !m.undone && changesFiles(m)}
+          canUndo={
+            !!chat && !chat.temporary && !streaming && !m.undone && !m.forked && changesFiles(m)
+          }
           onUndo={() => setUndoing(m.id)}
+          onFork={
+            chat && !chat.temporary && !m.id.startsWith("tmp-")
+              ? () => void forkFrom(chat.id, m.id)
+              : undefined
+          }
           onReconnect={m.unsure && !streaming ? reconnect : undefined}
         />
       )}

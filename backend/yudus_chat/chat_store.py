@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import sqlite3
 import time
@@ -18,13 +19,15 @@ import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import aiosqlite
 
-from .chat_files import ChatFiles, map_images, store_images, write_upload
+from .chat_files import WORKSPACE, ChatFiles, image_type, map_images, store_images, write_upload
 from .db import lock_of, writing
 from .db_backups import Backups
+from .settle import to_end
 
 log = logging.getLogger(__name__)
 
@@ -228,6 +231,17 @@ def path_to(messages: list[Message], leaf_id: str | None) -> list[Message]:
     return path
 
 
+def fork_title(title: str, taken: set[str]) -> str:
+    """`title (fork)`, or `(fork 2)`… if there is such a chat. A fork's fork counts on."""
+    if not title:
+        return ""  # it gets one with its next message
+    base = re.sub(r" \(fork(?: \d+)?\)$", "", title)[:180]
+    name, n = f"{base} (fork)", 2
+    while name in taken:
+        name, n = f"{base} (fork {n})", n + 1
+    return name
+
+
 def _dumps(v: Any) -> str | None:
     return None if v is None else json.dumps(v, ensure_ascii=False)
 
@@ -291,6 +305,30 @@ class MessageExistsError(Exception):
 
 class WithdrawnError(Exception):
     """The message must not be made any more (`withdraw`)."""
+
+
+class ChatGoneError(Exception):
+    """The chat was deleted meanwhile."""
+
+
+def _seen_in(folder: Path) -> str:
+    """How the files in `folder` begin in `meta.seen`."""
+    return os.path.normcase(os.path.realpath(folder)) + os.sep
+
+
+def _moved_seen(
+    rounds: list[dict[str, Any]] | None, old: str, new: str
+) -> list[dict[str, Any]] | None:
+    """Tool rounds with the files the model saw in the folder `old` (`meta.seen`, tools/files.py)
+    as files in `new`: so it is noticed there too when one isn't as the model knows it."""
+
+    def call(c: Any) -> Any:
+        seen = (c.get("meta") or {}).get("seen") if isinstance(c, dict) else None
+        if not (isinstance(seen, list) and len(seen) == 2 and str(seen[0]).startswith(old)):
+            return c
+        return {**c, "meta": {**c["meta"], "seen": [new + seen[0][len(old) :], seen[1]]}}
+
+    return rounds and [{**r, "calls": [call(c) for c in r.get("calls") or []]} for r in rounds]
 
 
 class SqliteChats:
@@ -635,6 +673,92 @@ class SqliteChats:
             if self.files and inserted:  # else the folder is another chat's
                 self.files.delete([chat.id])
             raise
+
+    async def fork(self, source: Chat, path: list[Message]) -> Chat:
+        """A new chat with copies of these messages of `source` (root first), its settings, and
+        the files they are about. Tools allowed in `source` ask again. The copies of files for
+        undo stay with `source`, so its replies are marked as `forked`. Raises ChatGoneError if
+        `source` is deleted before this is done."""
+        from . import folder_context  # its imports lead back here
+
+        ids = {m.id: new_id() for m in path}
+        files = {i: new_id() for m in path for i in attachment_ids(m.content)}
+        images: list[str] = []
+
+        def note(found: list[Any]) -> list[Any]:
+            names = [i.get("file") for i in found if isinstance(i, dict)]
+            images.extend(n for n in names if image_type(n))
+            return found
+
+        def content(c: Any) -> Any:
+            if not attachment_ids(c):
+                return c
+            return [
+                {**p, "id": files[str(p["id"])]}
+                if isinstance(p, dict) and p.get("type") == "attachment" and p.get("id")
+                else p
+                for p in c
+            ]
+
+        ts = now()
+        chat = replace(
+            source,
+            id=new_id(),
+            created_at=ts,
+            updated_at=ts,
+            allow_tools=[],
+            pinned=False,
+            active_leaf_id=ids[path[-1].id],
+        )
+        here = there = ""
+        if self.files:
+            here, there = (_seen_in(self.files.folder(i) / WORKSPACE) for i in (source.id, chat.id))
+        messages = []
+        for m in path:
+            map_images(m.tool_calls, note)
+            messages.append(
+                replace(
+                    m,
+                    id=ids[m.id],
+                    chat_id=chat.id,
+                    parent_id=ids.get(m.parent_id or ""),
+                    content=content(m.content),
+                    tool_calls=_moved_seen(m.tool_calls, here, there) if here else m.tool_calls,
+                    stats={**(m.stats or {}), "forked": True} if m.role == "assistant" else m.stats,
+                )
+            )
+        try:
+            if self.files:
+                sql = "SELECT id, path, document FROM attachments WHERE chat_id = ?"
+                async with self.lock, self.db.execute(sql, (source.id,)) as cur:
+                    rows = [r for r in await cur.fetchall() if r["id"] in files]
+                uploads = [n for r in rows for n in (r["path"], r["document"]) if n]
+                old, new = self.files.folder(source.id), self.files.folder(chat.id)
+                await to_end(self.files.fork, source.id, chat.id, uploads, images)
+                await to_end(folder_context.fork, old, new, ids)
+            async with writing(self.db):
+                # Deleting takes a chat from the database before its files: if it is here now, all
+                # its files were there to copy.
+                latest = await self._get(source.id)
+                if latest is None:
+                    raise ChatGoneError
+                async with self.db.execute("SELECT title FROM chats") as cur:
+                    chat.title = fork_title(latest.title, {r[0] for r in await cur.fetchall()})
+                await self._insert_chat(chat)
+                for m in messages:
+                    await self._insert_message(m)
+                for old_id, file_id in files.items():
+                    await self.db.execute(
+                        "INSERT INTO attachments (id, chat_id, name, mime, size, data, path,"
+                        " document, created_at) SELECT ?, ?, name, mime, size, data, path,"
+                        " document, created_at FROM attachments WHERE id = ? AND chat_id = ?",
+                        (file_id, chat.id, old_id, source.id),
+                    )
+        except BaseException:
+            if self.files:
+                self.files.delete([chat.id])
+            raise
+        return chat
 
     async def delete(self, ids: list[str]) -> list[str]:
         """Delete chats with their messages, in one transaction. Returns the ids that existed."""

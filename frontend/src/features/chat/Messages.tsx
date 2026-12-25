@@ -8,6 +8,7 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   CopyIcon,
+  ForkIcon,
   PageIcon,
   PencilIcon,
   PlainTextIcon,
@@ -25,6 +26,7 @@ import { focusComposer } from "@/lib/focus";
 import { toPlainText } from "@/lib/plainText";
 import { contextNotes, replyText, waitLabel } from "./derive";
 import { continueInNewChat, useContinue } from "./continue";
+import { useFork } from "./fork";
 import { ModelList } from "./ModelList";
 import {
   isPending,
@@ -546,6 +548,33 @@ function RegenerateWith({
   );
 }
 
+/** Go on from this reply in a new chat. */
+function ForkButton({ onFork }: { onFork: () => void }) {
+  const busy = useFork((s) => s.busy);
+  return (
+    <button
+      type="button"
+      aria-label="Fork into a new chat"
+      data-tip="Fork into a new chat"
+      disabled={busy}
+      onClick={onFork}
+      className={iconBtn}
+    >
+      <ForkIcon size={15} />
+    </button>
+  );
+}
+
+function ForkFailed({ messageId }: { messageId: string }) {
+  const failed = useFork((s) => s.failed);
+  if (failed?.messageId !== messageId) return null;
+  return (
+    <p role="alert" className="text-[12.5px] text-danger">
+      Couldn't fork the chat: {failed.why}
+    </p>
+  );
+}
+
 interface AssistantProps {
   message: Msg;
   branch: Branch;
@@ -561,6 +590,8 @@ interface AssistantProps {
   /** The reply changed files that can be put back. */
   canUndo?: boolean;
   onUndo?: () => void;
+  /** Start a new chat with the history up to this reply; not given where that can't be done. */
+  onFork?: () => void;
   /** Find out how the reply went on, if nobody knows. */
   onReconnect?: () => void;
 }
@@ -585,6 +616,7 @@ function ReplyBody({
   contextSize,
   canUndo,
   onUndo,
+  onFork,
   onReconnect,
 }: AssistantProps) {
   const streaming = message.status === "streaming";
@@ -675,6 +707,7 @@ function ReplyBody({
             <RetryIcon size={15} />
           </button>
           <RegenerateWith disabled={!canRegenerateWith} onPick={onRegenerateWith} />
+          {onFork && <ForkButton onFork={onFork} />}
           {canUndo && (
             <button
               type="button"
@@ -695,6 +728,7 @@ function ReplyBody({
           )}
         </div>
       )}
+      {onFork && <ForkFailed messageId={message.id} />}
     </article>
   );
 }

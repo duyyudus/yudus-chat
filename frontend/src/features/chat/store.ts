@@ -123,6 +123,8 @@ export interface Msg {
   skill?: { name: string; text: string };
   /** The user undid this reply's file changes. */
   undone?: boolean;
+  /** Copied from another chat: its file changes can only be undone there. */
+  forked?: boolean;
   /** The picked folder a reply worked in, "" for the chat's own; not known for older ones. */
   folder?: string;
 }
@@ -220,6 +222,8 @@ export interface ChatState {
   ) => Promise<void>;
   /** Try to save the `unsaved` settings again, or go back to what the backend has. */
   retrySettings: (discard?: boolean) => void;
+  /** Wait until the chat's settings are saved as chosen. Fails if they can't be. */
+  settingsSaved: (chatId: string) => Promise<void>;
   /** Work in another folder; null or empty: the chat's own. */
   setFolder: (path: string | null) => void;
   keep: () => Promise<void>;
@@ -352,6 +356,7 @@ export function fromServer(m: ServerMessage): Msg | null {
   if (s.context_trimmed) msg.contextTrimmed = s.context_trimmed;
   if (s.compaction) msg.compacted = s.compaction.summary;
   if (s.undone) msg.undone = true;
+  if (s.forked) msg.forked = true;
   if (s.folder !== undefined) msg.folder = s.folder;
   if (s.think_ms != null) msg.thinkMs = s.think_ms;
   if (s.completion_tokens != null || s.tok_per_s != null) {
@@ -2085,6 +2090,15 @@ const chatState =
         const chat = get().chat;
         if (!chat) return;
         void saveOwed(chat.id, discard);
+      },
+
+      async settingsSaved(chatId) {
+        try {
+          await settled(chatId, new AbortController().signal);
+        } catch (e) {
+          const why = e instanceof NotSaved ? e.message : "No answer";
+          throw new Error(`The chat's settings couldn't be saved: ${why}`, { cause: e });
+        }
       },
 
       async keep() {
