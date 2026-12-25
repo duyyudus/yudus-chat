@@ -41,7 +41,13 @@ if "%errorlevel%"=="11" (echo Yudus Chat is running from dist: close it, then bu
 echo.
 echo === [1/2] Frontend
 pushd frontend
+rem Reinstall packages only when package-lock.json has changed (run.bat and run-dev.bat do the same).
+fc /b package-lock.json node_modules\.installed-lock.json >nul 2>nul && goto :packages_ready
+echo Installing frontend packages...
 call npm ci --no-audit --no-fund || (popd & echo npm ci failed & exit /b 1)
+copy /y package-lock.json node_modules\.installed-lock.json >nul
+
+:packages_ready
 call npm run build || (popd & echo Frontend build failed & exit /b 1)
 popd
 

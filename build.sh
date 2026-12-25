@@ -48,7 +48,12 @@ echo
 echo "=== [1/2] Frontend"
 (
   cd frontend
-  npm ci --no-audit --no-fund
+  # Reinstall packages only when package-lock.json has changed (run.sh and run-dev.sh do the same).
+  if ! cmp -s package-lock.json node_modules/.installed-lock.json; then
+    echo "Installing frontend packages..."
+    npm ci --no-audit --no-fund
+    cp package-lock.json node_modules/.installed-lock.json
+  fi
   npm run build
 )
 
