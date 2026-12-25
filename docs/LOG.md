@@ -6,6 +6,14 @@ The reports of the 32 reliability reviews aren't kept as files. Each is in git: 
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-25: One picture instead of every draft
+
+The model checks what it drew and often draws it again, and each version stayed in the chat. Now a call of `draw` or `run_python` can say which pictures it makes again, and only the last version shows. A picture waits until the model has looked at it, so drafts don't flash by.
+
+- **Why the model has to say it:** two pictures in a row may both be wanted, and names don't tell, as each Python run starts at `figure-1.png`. A model that forgets leaves both, as before.
+- **Checked** in Edge with a stand-in model that drew, wrote what it would fix, failed once and drew again: the first version never showed.
+- **Not tested:** a real model, so how often one remembers `replaces` isn't known.
+
 ## 2026-12-24: A live test after the reliability rounds
 
 27 scenarios with Muse-Glimmer, against the real app over its API and two of them in Edge: approvals, undo, Stop, killing the app, browser downloads, documents, a small context, Python, skills, helpers, questions, web search and temporary chats. 25 passed at once. What the test found, all fixed:

@@ -406,7 +406,7 @@ def images_message(images: list[tuple[str, list[str]]]) -> dict[str, Any]:
         {
             "type": "text",
             "text": "[Rendered output of the tool calls above, for you to check. "
-            "The user already sees it; this isn't from the user.]",
+            "The chat shows it to the user too; this isn't from the user.]",
         }
     ]
     for _, urls in images:
@@ -758,6 +758,9 @@ async def run_loop(
             res = outcome.result
             if res.model_images:
                 seen.append((entry["id"], res.model_images))
+                if vision and res.meta.get("images"):
+                    # The chat waits with them until the model has looked.
+                    res.meta["checked"] = True
             entry.pop("started_at", None)
             if outcome.confirmed:
                 entry["confirmed"] = True

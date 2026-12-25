@@ -37,6 +37,7 @@ import {
   type ToolCall,
   type Selection,
 } from "./store";
+import { picturesOf, type CallPictures } from "./pictures";
 import { ToolCard, ToolGroup } from "./ToolCards";
 
 const iconBtn =
@@ -368,7 +369,15 @@ function segmentsOf(rounds: Round[]): Segment[] {
   return out;
 }
 
-function RoundView({ segment, sources }: { segment: Segment; sources?: Sources }) {
+function RoundView({
+  segment,
+  sources,
+  pictures,
+}: {
+  segment: Segment;
+  sources?: Sources;
+  pictures: Map<string, CallPictures>;
+}) {
   const { round, calls } = segment;
   return (
     <>
@@ -381,9 +390,9 @@ function RoundView({ segment, sources }: { segment: Segment; sources?: Sources }
         </div>
       )}
       {calls.length === 1 ? (
-        <ToolCard call={calls[0]!} />
+        <ToolCard call={calls[0]!} pictures={pictures.get(calls[0]!.id)} />
       ) : (
-        calls.length > 1 && <ToolGroup calls={calls} />
+        calls.length > 1 && <ToolGroup calls={calls} pictures={pictures} />
       )}
     </>
   );
@@ -579,6 +588,7 @@ function ReplyBody({
   const toolRunning = message.rounds.some((r) => r.calls.some(isPending));
   const waiting = streaming && !message.content && !message.reasoning && !toolRunning;
   const text = replyText(message);
+  const pictures = picturesOf(message);
   const stats: string[] = [];
   if (message.usage?.tok_per_s) stats.push(`${message.usage.tok_per_s} tok/s`);
   if (message.usage?.completion_tokens) stats.push(`${message.usage.completion_tokens} tokens`);
@@ -589,7 +599,7 @@ function ReplyBody({
   return (
     <article className="flex flex-col gap-3" aria-busy={streaming}>
       {segmentsOf(message.rounds).map((seg, i) => (
-        <RoundView key={i} segment={seg} sources={sources} />
+        <RoundView key={i} segment={seg} sources={sources} pictures={pictures} />
       ))}
       {message.reasoning && (
         <Reasoning

@@ -288,6 +288,18 @@ def next_citation(history: list[Message]) -> int:
     return top + 1
 
 
+def next_picture(history: list[Message]) -> int:
+    """Pictures are numbered across the conversation too (tools/pictures.py)."""
+    top = 0
+    for m in history:
+        for r in m.tool_calls or []:
+            for c in r.get("calls") or []:
+                for image in (c.get("meta") or {}).get("images") or []:
+                    if isinstance(image, dict) and isinstance(image.get("number"), int):
+                        top = max(top, image["number"])
+    return top + 1
+
+
 def name_files(files: list[Attachment]) -> None:
     """Give each a file name of its own, as write_upload does for stored ones."""
     taken: set[str] = set()
@@ -1084,6 +1096,7 @@ async def run_reply(
             http=http,
             settings=settings,
             next_cite=next_citation(history),
+            next_picture=next_picture(history),
             data_dir=data_dir,
             folder=folder,
             work_dir=work_dir,

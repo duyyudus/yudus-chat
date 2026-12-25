@@ -38,6 +38,7 @@ from typing import Any
 from .. import workspace
 from ..chat_files import IMAGE_TYPES, OWN_NAMES, UPLOADS, write_upload
 from ..settle import Halt, settled, to_end
+from .pictures import REPLACES, REPLACES_ALIASES, add_pictures, how_to_replace
 from .registry import Tool, ToolContext, ToolResult
 from .run_command import Job
 
@@ -364,7 +365,7 @@ class RunOutput:
     exit_code: int | None
     timed_out: bool
     result: str | None
-    images: list[dict[str, str]]  # {name, mime_type, data (base64)}
+    images: list[dict[str, Any]]  # {name, mime_type, data (base64)}, then `number`
     images_left_out: int  # too many or too large
     # Other files made or changed: (path in the working directory, size). Only for chats
     # without a folder of the user's, who can't get at them otherwise.
@@ -605,12 +606,12 @@ def format_output(o: RunOutput, timeout: float, kept: bool = True) -> str:
     if o.result is not None:
         parts.append("result:\n" + o.result)
     if o.images:
-        names = ", ".join(i["name"] for i in o.images)
-        parts.append(f"The user sees these images below the code: {names}")
+        names = ", ".join(f"{i['name']} (picture {i['number']})" for i in o.images)
+        parts.append(f"The chat shows the user these images below the code: {names}")
         if for_model(o.images):
             parts.append(
                 "If pictures of them follow, check them for overlapping, cut off or missing parts, "
-                "and run the code again if something needs fixing."
+                f"and run the code again if something needs fixing: {how_to_replace(o.images)}."
             )
     if o.images_left_out:
         parts.append(
@@ -643,7 +644,7 @@ def format_output(o: RunOutput, timeout: float, kept: bool = True) -> str:
     return "\n\n".join(parts)
 
 
-def for_model(images: list[dict[str, str]]) -> list[str]:
+def for_model(images: list[dict[str, Any]]) -> list[str]:
     """The images the model gets, as data URLs."""
     urls = [
         f"data:{i['mime_type']};base64,{i['data']}" for i in images if i["mime_type"] in MODEL_TYPES
@@ -718,7 +719,10 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         "run_ms": ms,
     }
     if o.images:
+        old = add_pictures(args, ctx, o.images, ok)
         meta["images"] = o.images
+        if old:
+            meta["replaces"] = old
     kept = ctx.folder is not None
     if o.files and kept:
         meta["files"] = [{"path": p, "bytes": n} for p, n in o.files[:MAX_FILES]]
@@ -751,6 +755,7 @@ TOOL = Tool(
                 "description": 'PyPI packages the code needs, e.g. ["pandas", "matplotlib"]. '
                 "Installed before it runs if missing, and kept for later runs.",
             },
+            "replaces": REPLACES,
         },
         "required": ["code"],
     },
@@ -770,6 +775,7 @@ TOOL = Tool(
         "dependencies": "packages",
         "pip": "packages",
         "install": "packages",
+        **REPLACES_ALIASES,
     },
     # The run, installing packages and creating the venv have limits of their own.
     timeout=None,

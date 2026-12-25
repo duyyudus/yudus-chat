@@ -12,6 +12,8 @@ export interface ToolImage {
   data?: string;
   /** run_python: the file's name. */
   name?: string;
+  /** Unique in the conversation: a later call can say that it makes this one again. */
+  number?: number;
 }
 
 const srcOf = (img: ToolImage, chatId?: string) =>

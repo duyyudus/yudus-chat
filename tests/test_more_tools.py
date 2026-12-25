@@ -263,10 +263,10 @@ open("empty.png", "w").close()
 """
     r = await run_snippet(code)
     assert r.meta["images"] == [
-        {"name": "b.png", "mime_type": "image/png", "data": "aGk="},
-        {"name": "a.SVG", "mime_type": "image/svg+xml", "data": "aGk="},
+        {"name": "b.png", "mime_type": "image/png", "data": "aGk=", "number": 1},
+        {"name": "a.SVG", "mime_type": "image/svg+xml", "data": "aGk=", "number": 2},
     ]
-    assert "sees these images below the code: b.png, a.SVG" in r.text
+    assert "these images below the code: b.png (picture 1), a.SVG (picture 2)" in r.text
     assert "1 images were not shown" in r.text and "aGk" not in r.text
     # The model gets them too, to check, but only kinds that every server takes.
     assert r.model_images == ["data:image/png;base64,aGk="] and "check them" in r.text
@@ -279,6 +279,23 @@ async def test_python_shows_the_model_a_few_images(monkeypatch: pytest.MonkeyPat
     r = await run_snippet("for n in 'abc':\n    open(n + '.jpg', 'wb').write(b'hi')")
     assert len(r.meta["images"]) == 3
     assert r.model_images == ["data:image/jpeg;base64,aGk="] * 2
+
+
+async def test_python_pictures_made_again() -> None:
+    ctx = ToolContext(http=None, settings={})  # type: ignore[arg-type]
+    code = "open('a.png', 'wb').write(b'hi')\n"
+    first = await rp.run({"code": code}, ctx)
+    # One that failed takes the place of nothing, but what it made can be made again too.
+    failed = await rp.run({"code": code + "1 / 0", "replaces": [1]}, ctx)
+    again = await rp.run({"code": code, "replaces": [1, 2]}, ctx)
+    nothing = await rp.run({"code": "1", "replaces": [3]}, ctx)
+    assert [r.meta["images"][0]["number"] for r in (first, failed, again)] == [1, 2, 3]
+    assert [r.meta.get("replaces") for r in (first, failed, again, nothing)] == [
+        None,
+        None,
+        [1, 2],
+        None,
+    ]
 
 
 async def test_python_missing_package_says_how_to_install() -> None:

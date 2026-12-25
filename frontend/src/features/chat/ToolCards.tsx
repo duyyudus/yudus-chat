@@ -27,6 +27,7 @@ import { TodoItems } from "./TaskList";
 import { doneCount, type Todo } from "./todos";
 import { arg, card, row, smallLabel } from "./toolCard";
 import { MadeFiles } from "./MadeFiles";
+import type { CallPictures } from "./pictures";
 import { ToolImages, type ToolImage } from "./ToolImages";
 
 export interface SearchResult {
@@ -481,7 +482,7 @@ function packagesOf(call: ToolCall): string {
   return Array.isArray(p) ? p.join(", ") : typeof p === "string" ? p : "";
 }
 
-export function PythonCard({ call }: { call: ToolCall }) {
+export function PythonCard({ call, earlier }: { call: ToolCall; earlier?: ToolImage[] }) {
   const waiting = call.status === "needs_approval";
   const [opened, setOpen] = useState<boolean | null>(null);
   const open = opened ?? waiting;
@@ -549,6 +550,7 @@ export function PythonCard({ call }: { call: ToolCall }) {
               <pre className={pre}>{result}</pre>
             </div>
           )}
+          <EarlierImages images={earlier} />
         </div>
       )}
       <ApprovalBar
@@ -683,7 +685,7 @@ export function CommandCard({ call }: { call: ToolCall }) {
 }
 
 /** MCP tools and anything else: the arguments and the result. */
-export function GenericToolCard({ call }: { call: ToolCall }) {
+export function GenericToolCard({ call, earlier }: { call: ToolCall; earlier?: ToolImage[] }) {
   const waiting = call.status === "needs_approval";
   const [opened, setOpen] = useState<boolean | null>(null);
   const open = opened ?? waiting;
@@ -725,6 +727,7 @@ export function GenericToolCard({ call }: { call: ToolCall }) {
               <pre className={pre}>{preview}</pre>
             </div>
           )}
+          <EarlierImages images={earlier} />
         </div>
       )}
       <ApprovalBar call={call} what={server ? `${tool} from ${server}` : tool} />
@@ -1020,7 +1023,26 @@ function TodoCard({ call }: { call: ToolCall }) {
   );
 }
 
-function Card({ call }: { call: ToolCall }) {
+/** In a card: pictures of the call that a later one made again. */
+function EarlierImages({ images = [] }: { images?: ToolImage[] }) {
+  if (images.length === 0) return null;
+  return (
+    <div>
+      <div className={smallLabel}>Earlier version</div>
+      <ToolImages images={images} />
+    </div>
+  );
+}
+
+function CheckingImages() {
+  return (
+    <p role="status" className="thinking-shimmer py-1 text-[13px] text-text-muted">
+      Checking the picture…
+    </p>
+  );
+}
+
+function Card({ call, earlier }: { call: ToolCall; earlier?: ToolImage[] }) {
   if (call.name === "todo_write") return <TodoCard call={call} />;
   if (call.name === "calculate") return <CalculateCard call={call} />;
   if (call.name === "question") return <QuestionCard call={call} />;
@@ -1028,20 +1050,20 @@ function Card({ call }: { call: ToolCall }) {
   if (call.name === "web_search") return <WebSearchCard call={call} />;
   if (call.name === "fetch_page") return <FetchPageCard call={call} />;
   if (BROWSER_TOOLS.includes(call.name)) return <BrowserCard call={call} />;
-  if (call.name === "run_python") return <PythonCard call={call} />;
+  if (call.name === "run_python") return <PythonCard call={call} earlier={earlier} />;
   if (call.name === "run_command") return <CommandCard call={call} />;
   if (call.name === "skill") return <SkillCard call={call} />;
   if (call.name in FILE_TOOLS) return <FileToolCard call={call} />;
-  return <GenericToolCard call={call} />;
+  return <GenericToolCard call={call} earlier={earlier} />;
 }
 
 /** A tool call, with the images it returned below it: they show while the card is closed. */
-export function ToolCard({ call }: { call: ToolCall }) {
-  const images = (call.meta?.images as ToolImage[] | undefined) ?? [];
+export function ToolCard({ call, pictures }: { call: ToolCall; pictures?: CallPictures }) {
   return (
     <>
-      <Card call={call} />
-      {images.length > 0 && <ToolImages images={images} />}
+      <Card call={call} earlier={pictures?.earlier} />
+      {pictures?.checking && <CheckingImages />}
+      {!!pictures?.shown.length && <ToolImages images={pictures.shown} />}
       <MadeFiles calls={[call]} />
     </>
   );
@@ -1075,7 +1097,14 @@ function summaryOf(calls: ToolCall[]): string {
  * Tool calls with nothing written between them, on one line that opens to show each card.
  * Closed by default; open while a call waits for the user's Run. Images stay visible below.
  */
-export function ToolGroup({ calls }: { calls: ToolCall[] }) {
+export function ToolGroup({
+  calls,
+  pictures,
+}: {
+  calls: ToolCall[];
+  /** By call id. */
+  pictures: Map<string, CallPictures>;
+}) {
   const waiting = calls.some((c) => c.status === "needs_approval");
   const running = calls.find((c) => c.status === "running") ?? calls.find(isPending);
   const [opened, setOpen] = useState<boolean | null>(null);
@@ -1083,9 +1112,8 @@ export function ToolGroup({ calls }: { calls: ToolCall[] }) {
   const unsure = calls.filter((c) => c.status === "unknown").length;
   const failed = calls.filter((c) => c.ok === false).length - unsure;
   const ms = calls.reduce((t, c) => t + (c.cached ? 0 : (c.durationMs ?? 0)), 0);
-  const images = open
-    ? []
-    : calls.flatMap((c) => (c.meta?.images as ToolImage[] | undefined) ?? []);
+  const images = open ? [] : calls.flatMap((c) => pictures.get(c.id)?.shown ?? []);
+  const checking = !open && calls.some((c) => pictures.get(c.id)?.checking);
   return (
     <>
       <div className={`${card} ${waiting ? "border-accent/60" : ""}`}>
@@ -1120,12 +1148,13 @@ export function ToolGroup({ calls }: { calls: ToolCall[] }) {
         {open && (
           <div className="flex flex-col gap-2 border-t border-surface-2 bg-surface/20 p-2">
             {calls.map((c) => (
-              <ToolCard key={c.id} call={c} />
+              <ToolCard key={c.id} call={c} pictures={pictures.get(c.id)} />
             ))}
           </div>
         )}
       </div>
       {images.length > 0 && <ToolImages images={images} />}
+      {checking && <CheckingImages />}
       {!open && <MadeFiles calls={calls} />}
     </>
   );

@@ -15,6 +15,7 @@ import re
 import xml.etree.ElementTree as ET
 from typing import Any
 
+from .pictures import REPLACES, REPLACES_ALIASES, add_pictures, how_to_replace
 from .registry import ArgumentError, Tool, ToolContext, ToolResult
 
 SVG_NS = "http://www.w3.org/2000/svg"
@@ -159,18 +160,25 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         "mime_type": "image/svg+xml",
         "data": base64.b64encode(svg.encode("utf-8")).decode("ascii"),
     }
-    lines = [f"Drew {title or 'the SVG'} ({size[0]:g}x{size[1]:g}); the user sees it in the chat."]
+    old = add_pictures(args, ctx, [image], ok=True)
+    lines = [
+        f"Drew {title or 'the SVG'} ({size[0]:g}x{size[1]:g}) as picture {image['number']}; "
+        "the chat shows it to the user."
+    ]
     if removed:
         lines.append("Taken out (not allowed): " + ", ".join(removed) + ".")
     lines.append(
         "Don't embed or link it in your answer: it already shows. "
         "If a rendered image follows, check it for overlapping, clipped or overflowing text "
-        "and draw again if needed."
+        f"and draw it again if needed: {how_to_replace([image])}."
     )
+    meta = {"images": [image], "width": size[0], "height": size[1]}
+    if old:
+        meta["replaces"] = old
     return ToolResult(
         text=" ".join(lines),
         summary=title or f"{size[0]:g}x{size[1]:g}",
-        meta={"images": [image], "width": size[0], "height": size[1]},
+        meta=meta,
         model_images=["data:image/png;base64," + base64.b64encode(png).decode("ascii")],
     )
 
@@ -193,9 +201,16 @@ TOOL = Tool(
         "properties": {
             "svg": {"type": "string", "description": "The SVG document, starting with <svg"},
             "title": {"type": "string", "description": "A short name for the picture"},
+            "replaces": REPLACES,
         },
         "required": ["svg"],
     },
-    aliases={"source": "svg", "code": "svg", "content": "svg", "name": "title"},
+    aliases={
+        "source": "svg",
+        "code": "svg",
+        "content": "svg",
+        "name": "title",
+        **REPLACES_ALIASES,
+    },
     run=run,
 )

@@ -72,6 +72,9 @@ class ToolContext:
     settings: dict[str, Any]
     # Search results are numbered across the conversation, so `[n]` citations stay unique.
     next_cite: int = 1
+    # So are the pictures the user sees; `pictures` are the numbers of this reply's (pictures.py).
+    next_picture: int = 1
+    pictures: set[int] = field(default_factory=set)
     # The app's data directory (run_python keeps its venv there). None in tests.
     data_dir: Path | None = None
     # The chat's folder (chat_files.py). None for temporary chats: nothing of them is kept on
@@ -390,7 +393,7 @@ def call_key(name: str, args: Any) -> str:
 
 
 # Arguments that don't matter for what a call does.
-INCIDENTAL = {"run_command": {"timeout"}, "run_python": {"packages"}}
+INCIDENTAL = {"run_command": {"timeout"}, "run_python": {"packages", "replaces"}}
 # Tools whose calls all count as the same: a list of steps can be split up in many ways, and the
 # numbers in it change, so what was done can't be told from the arguments.
 SAME_PLACE = {"browser_act"}
