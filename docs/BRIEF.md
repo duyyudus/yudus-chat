@@ -234,7 +234,7 @@ The log of each reply (`run_events`: phases, requests, tool calls, times; no con
 - Automatic compaction in place was left out: it gets tangled with branches and regenerate, is slow at the worst moment, and hides what the model is told.
 
 ### Side questions
-Select text, then "Ask side question": a movable popup with a chat of its own. It is a temporary chat with `Chat.side` set, so everything in it is the same code as the main chat (`Thread.tsx`, one store per chat). The model gets the main chat up to the selected message, then the side chat with the passage; the main chat never changes. One per chat. It lasts until its popup is closed, the chat is deleted or the page reloads, and doesn't expire when idle.
+Select text, then "Ask side question": a movable popup with a chat of its own. It stays within the chat's part of the window, not over the preview or browser pane. It is a temporary chat with `Chat.side` set, so everything in it is the same code as the main chat (`Thread.tsx`, one store per chat). The model gets the main chat up to the selected message, then the side chat with the passage; the main chat never changes. One per chat. It lasts until its popup is closed, the chat is deleted or the page reloads, and doesn't expire when idle.
 
 ## 7. Tools
 

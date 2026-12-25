@@ -6,7 +6,7 @@ import { ChatBubbleIcon, SlidersIcon, XIcon } from "@/components/icons";
 import { focusComposer } from "@/lib/focus";
 import { findModel, useModels } from "@/lib/models";
 import { ChatSettingsPanel } from "./ChatSettings";
-import { hasDiscussion, useSide, type Side } from "./side";
+import { hasDiscussion, placePopup, useSide, type Side } from "./side";
 import { ChatContext, selectPath, useChat, useSelection, useThisChat, type Passage } from "./store";
 import { ChatComposer, Thread } from "./Thread";
 import { pathTo } from "./tree";
@@ -145,6 +145,19 @@ export function SidePopups() {
 const WIDTH = 520;
 const HEIGHT = 560;
 
+const chatPane = () => document.querySelector<HTMLElement>("[data-chat-pane]");
+
+/** The popup's place in the chat, not over the pane beside it. Until it is moved: top right. */
+function placeInChat(popup: HTMLElement | null, moved: { x: number; y: number } | null) {
+  const pane = chatPane()?.getBoundingClientRect() ?? new DOMRect(0, 0, innerWidth, innerHeight);
+  // The size it was given, by the user too, not the one it may be kept to now.
+  const size = {
+    width: parseFloat(popup?.style.width ?? "") || WIDTH,
+    height: parseFloat(popup?.style.height ?? "") || HEIGHT,
+  };
+  return placePopup(pane, size, moved ?? { x: pane.right - WIDTH - 24, y: pane.top + 68 });
+}
+
 function Popup({ side, shown }: { side: Side; shown: boolean }) {
   const { chatId, messageId, quote } = side.passage;
   const messages = useThisChat((s) => s.messages);
@@ -158,10 +171,9 @@ function Popup({ side, shown }: { side: Side; shown: boolean }) {
   const ready = !!findModel(data, selection?.endpointId, selection?.modelId);
   const { scrollRef, onScroll, stick } = useFollowScroll(path, null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [pos, setPos] = useState(() => ({
-    x: Math.max(8, window.innerWidth - WIDTH - 24),
-    y: 68,
-  }));
+  const [box, setBox] = useState(() => placeInChat(null, null));
+  /** Where the user put it. It goes back there when the chat has room again. */
+  const moved = useRef<{ x: number; y: number } | null>(null);
   const drag = useRef<{ dx: number; dy: number } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -169,6 +181,15 @@ function Popup({ side, shown }: { side: Side; shown: boolean }) {
   useEffect(() => {
     if (rootRef.current) focusComposer(rootRef.current);
   }, [side.passage]);
+
+  // The chat changes size with the window, the sidebar and the pane beside it.
+  useEffect(() => {
+    const pane = chatPane();
+    if (!shown || !pane) return;
+    const observer = new ResizeObserver(() => setBox(placeInChat(rootRef.current, moved.current)));
+    observer.observe(pane);
+    return () => observer.disconnect();
+  }, [shown]);
 
   const dismiss = () => {
     useSide.getState().close(chatId);
@@ -191,13 +212,12 @@ function Popup({ side, shown }: { side: Side; shown: boolean }) {
       }}
       style={{
         display: shown ? undefined : "none",
-        // Kept on screen when the window gets smaller.
-        left: `max(8px, min(${pos.x}px, 100vw - 120px))`,
-        top: `max(8px, min(${pos.y}px, 100vh - 60px))`,
+        ...box,
         width: WIDTH,
         height: HEIGHT,
       }}
-      className="fixed z-40 flex max-h-[calc(100vh-16px)] min-h-[320px] max-w-[calc(100vw-16px)] min-w-[320px] resize flex-col overflow-hidden rounded-2xl border border-border bg-bg shadow-[0_16px_48px_rgba(0,0,0,0.5)]"
+      // In a narrow window the preview covers the chat, and the popup with it.
+      className="fixed z-40 flex min-h-[320px] min-w-[320px] max-lg:z-25 resize flex-col overflow-hidden rounded-2xl border border-border bg-bg shadow-[0_16px_48px_rgba(0,0,0,0.5)]"
     >
       <div
         onPointerDown={(e) => {
@@ -208,7 +228,10 @@ function Popup({ side, shown }: { side: Side; shown: boolean }) {
         }}
         onPointerMove={(e) => {
           if (!drag.current) return;
-          setPos({ x: e.clientX - drag.current.dx, y: e.clientY - drag.current.dy });
+          const at = { x: e.clientX - drag.current.dx, y: e.clientY - drag.current.dy };
+          const placed = placeInChat(rootRef.current, at);
+          moved.current = { x: placed.left, y: placed.top };
+          setBox(placed);
         }}
         onLostPointerCapture={() => (drag.current = null)}
         className="flex h-11 shrink-0 cursor-move touch-none items-center gap-2 border-b border-border bg-surface pr-2 pl-4 text-[13.5px] font-medium select-none"

@@ -574,7 +574,7 @@ export function ChatView() {
 
   return (
     <FileLinkContext.Provider value={links}>
-      <main className="relative flex min-w-0 flex-1 flex-col lg:min-w-[420px]">
+      <main data-chat-pane className="relative flex min-w-0 flex-1 flex-col lg:min-w-[420px]">
         {/* A size container: what's in it gives way by the header's own width, which depends on
             the sidebar and the preview pane too. Raised, so the model list opens over the chat. */}
         <header className="@container relative z-20 flex h-14 shrink-0 items-center gap-2 px-4 shadow-[inset_0_-1px_0_var(--color-surface)]">

@@ -27,6 +27,30 @@ interface SideState {
 export const hasDiscussion = (side: Side | undefined) =>
   !!side && Object.keys(side.store.getState().messages).length > 0;
 
+/** Between the popup and the edges of the chat. */
+const MARGIN = 8;
+
+/**
+ * Where the popup goes in the chat's part of the window: at the place it was given if it fits
+ * there, else moved, and made smaller only if it has to be. It can be resized up to the edges.
+ */
+export function placePopup(
+  pane: { left: number; top: number; right: number; bottom: number },
+  size: { width: number; height: number },
+  at: { x: number; y: number },
+) {
+  const start = (from: number, to: number, length: number, wanted: number) =>
+    Math.max(from + MARGIN, Math.min(wanted, to - MARGIN - length));
+  const left = start(pane.left, pane.right, size.width, at.x);
+  const top = start(pane.top, pane.bottom, size.height, at.y);
+  return {
+    left,
+    top,
+    maxWidth: pane.right - MARGIN - left,
+    maxHeight: pane.bottom - MARGIN - top,
+  };
+}
+
 let seq = 0;
 
 export const useSide = create<SideState>()((set, get) => ({

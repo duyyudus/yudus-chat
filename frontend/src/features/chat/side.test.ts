@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatMeta } from "@/lib/api";
 import { forgetChats } from "./actions";
-import { useSide } from "./side";
+import { placePopup, useSide } from "./side";
 import { selectPath, useChat } from "./store";
 
 const sel = { endpointId: "ep1", modelId: "m1" };
@@ -111,4 +111,17 @@ it("goes with a temporary chat, and with a deleted one", () => {
   expect(Object.keys(sides())).toEqual(["c1"]);
   forgetChats(["c1"]);
   expect(sides()).toEqual({});
+});
+
+it("stays in the chat, beside an open preview", () => {
+  const size = { width: 520, height: 560 };
+  const at = { x: 956, y: 68 };
+  const pane = { left: 260, top: 0, right: 1500, bottom: 900 };
+  expect(placePopup(pane, size, at)).toMatchObject({ left: 956, top: 68 });
+  // Moved over, at its full size.
+  const beside = placePopup({ ...pane, right: 900 }, size, at);
+  expect(beside).toMatchObject({ left: 372, maxWidth: 520 });
+  // Too narrow for it: as wide as the chat.
+  const narrow = placePopup({ ...pane, right: 680, bottom: 500 }, size, at);
+  expect(narrow).toEqual({ left: 268, top: 8, maxWidth: 404, maxHeight: 484 });
 });
