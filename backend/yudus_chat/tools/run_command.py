@@ -685,7 +685,7 @@ def _timeout_of(args: dict[str, Any], default: float) -> float:
     return max(1.0, min(wanted, float(max(MAX_TIMEOUT, default))))
 
 
-class _Refused(Exception):
+class Refused(Exception):
     """The command can't run where it asks to; the message goes to the model."""
 
     def __init__(self, message: str, summary: str) -> None:
@@ -694,13 +694,13 @@ class _Refused(Exception):
 
 
 def _where(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path]:
-    """The chat's folder, and the folder the command runs in. Raises _Refused."""
+    """The chat's folder, and the folder the command runs in. Raises Refused."""
     if not str(args.get("command") or "").strip():
-        raise _Refused("'command' is empty.", "No command")
+        raise Refused("'command' is empty.", "No command")
     if ctx.work_dir is None:
-        raise _Refused("this chat has no folder to run commands in.", "No folder")
+        raise Refused("this chat has no folder to run commands in.", "No folder")
     if not ctx.work_dir.is_dir():
-        raise _Refused(
+        raise Refused(
             f"the chat's folder {ctx.work_dir} isn't there anymore, so the command didn't run. "
             "Tell the user: they can pick it again in the chat's settings.",
             "The working folder is gone",
@@ -708,15 +708,15 @@ def _where(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path]:
     try:
         folder = Folder.of(ctx)
     except FileToolError as e:
-        raise _Refused(str(e), "No folder") from None
+        raise Refused(str(e), "No folder") from None
     if args.get("workdir") in (None, "", "."):
         return folder, folder.root
     try:
         cwd = folder.resolve(args["workdir"])
     except FileToolError as e:
-        raise _Refused(str(e), "Folder not allowed") from None
+        raise Refused(str(e), "Folder not allowed") from None
     if not cwd.is_dir():
-        raise _Refused(f"{folder.rel(cwd)} is not a folder.", "No such folder")
+        raise Refused(f"{folder.rel(cwd)} is not a folder.", "No such folder")
     return folder, cwd
 
 
@@ -725,7 +725,7 @@ async def preview(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     run fails here, before the user is asked."""
     try:
         folder, cwd = await asyncio.to_thread(_where, args, ctx)
-    except _Refused as e:
+    except Refused as e:
         raise ValueError(str(e)[0].upper() + str(e)[1:]) from None
     shell = await asyncio.to_thread(find_shell, settings_of(ctx.settings)["shell"])
     return {"shell": shell.name, "workdir": folder.rel(cwd)}
@@ -735,7 +735,7 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     command = str(args.get("command") or "").strip()
     try:
         folder, cwd = await asyncio.to_thread(_where, args, ctx)
-    except _Refused as e:
+    except Refused as e:
         return ToolResult(f"Error: {e}", summary=e.summary, ok=False)
     opts = settings_of(ctx.settings)
     timeout = _timeout_of(args, float(opts.get("timeout") or DEFAULT_TIMEOUT))

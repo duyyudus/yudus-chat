@@ -522,16 +522,19 @@ const chatState =
     const newSettings = () => {
       const { temporary, draft } = get();
       const about = passage?.();
+      if (about) {
+        // All of them, defaults too: what isn't given is taken from the main chat.
+        const { system_prompt, params, tools, skills } = draft;
+        const side = { chat_id: about.chatId, message_id: about.messageId, quote: about.quote };
+        return { temporary, side, system_prompt, params, tools, skills };
+      }
       return {
         temporary,
-        ...(about
-          ? { side: { chat_id: about.chatId, message_id: about.messageId, quote: about.quote } }
-          : {}),
         ...(draft.system_prompt !== null ? { system_prompt: draft.system_prompt } : {}),
         ...(Object.keys(draft.params).length ? { params: draft.params } : {}),
         ...(draft.tools ? { tools: draft.tools } : {}),
         ...(draft.skills ? { skills: draft.skills } : {}),
-        ...(draft.work_dir && !temporary && !about ? { work_dir: draft.work_dir } : {}),
+        ...(draft.work_dir && !temporary ? { work_dir: draft.work_dir } : {}),
       };
     };
     const alike = () =>

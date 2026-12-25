@@ -34,6 +34,7 @@ Built and covered by tests, with no record of a try against the real thing:
 
 ## To fix or watch
 
+- **The backend suite is slow, mostly `tests/test_browser.py`** (noted 2026-12-25). Its 138 tests run one after the other, and most start a browser of their own (the `ctx` fixture); four that were timed took 2 to 7 seconds each. First measure how much of that is the browser's start. Then likely `pytest-xdist` with 3 or 4 workers: more load makes tests with time limits fail now and then. One shared browser would need tabs, cookies and downloads reset between tests, one event loop for the file, and still a browser of their own for the tests about restarts, crashes and profiles. `test_local_files_and_servers` failed once while other tests ran, then passed three times; why isn't known.
 - **Search engines.** On 2026-12-19 ddgs's DuckDuckGo endpoint, Mojeek and Startpage all answered with a bot check, so tier 1 uses Yahoo and our own DuckDuckGo Lite and Bing engines (`tools/ddgs_engines.py`), with Firefox fingerprints pinned; tier 2 keeps ddgs's engines as fallback. Run `uv run pytest -m live` now and then, and update `ddgs` when engines break. The live test passes as long as one search engine works. Drop `tools/yahoo.py` once ddgs fixes its Yahoo engine (its issues 499, 503 and 506).
 
 ## To decide

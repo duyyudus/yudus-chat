@@ -812,9 +812,10 @@ class MemoryChats:
         entry = self._entry(chat_id)
         if not entry:
             return []
+        # Copies: a reply gives them names and pages of its own.
         if ids is None:
-            return list(entry.attachments.values())
-        return [entry.attachments[i] for i in ids if i in entry.attachments]
+            return [replace(a) for a in entry.attachments.values()]
+        return [replace(entry.attachments[i]) for i in ids if i in entry.attachments]
 
     async def delete(self, ids: list[str]) -> list[str]:
         return [cid for cid in ids if self._chats.pop(cid, None) is not None]

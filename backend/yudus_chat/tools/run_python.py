@@ -663,14 +663,16 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     if isinstance(wanted, list):
         wanted = "\n".join(str(p) for p in wanted)
     packages = parse_packages(str(wanted))
-    if ctx.work_dir is not None and not ctx.work_dir.is_dir():
+    # A side chat only reads in the main chat's folder, which code can't be held to.
+    work_dir = None if ctx.side else ctx.work_dir
+    if work_dir is not None and not work_dir.is_dir():
         return ToolResult(
-            f"Error: the chat's folder {ctx.work_dir} isn't there anymore, so the code didn't run. "
+            f"Error: the chat's folder {work_dir} isn't there anymore, so the code didn't run. "
             "Tell the user: they can pick it again in the chat's settings.",
             summary="The working folder is gone",
             ok=False,
         )
-    where = ctx.work_dir or ctx.folder
+    where = work_dir or ctx.folder
     # One run at a time in a folder: it may change any file, and each card shows its own images.
     async with workspace.claim(where, alone=True):
         if packages:
@@ -696,8 +698,8 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
                 limit=timeout,
                 folder=ctx.folder,
                 uploads=ctx.uploads,
-                work_dir=ctx.work_dir,
-                list_made=ctx.own_folder,
+                work_dir=work_dir,
+                list_made=ctx.own_folder and not ctx.side,
             )
         finally:
             _active -= 1

@@ -88,6 +88,12 @@ class ToolContext:
     work_dir: Path | None = None
     # It is the chat's own workspace, not a folder the user picked.
     own_folder: bool = False
+    # A side chat's reply (side.py). `work_dir` is the main chat's, only to read in; `attached` is
+    # where the main chat's attachments are. `folder` is None, as for any temporary chat.
+    side: bool = False
+    attached: Path | None = None
+    # The names in `uploads` that are the side chat's own files, not the main chat's.
+    side_files: frozenset[str] = frozenset()
     # Keeps files as they were before this reply changed them, for undo (checkpoints.py).
     # None when there's nowhere to keep them (temporary chats, tests).
     checkpoint: Checkpoint | None = None

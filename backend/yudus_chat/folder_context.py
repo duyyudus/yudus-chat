@@ -190,10 +190,13 @@ def prepare(
     work_dir: Path,
     data_dir: Path | None = None,
     user_messages: Iterable[str] = (),
+    keep: bool = True,
 ) -> Prepared:
     """The chat's folder context, and the notices for its user messages (ids in order, the
     one being answered last): kept ones, plus a new one for the last if the instructions
-    changed since what the model was last told."""
+    changed since what the model was last told.
+    Without `keep` it is only for looking, for a side chat (side.py): what the chat was told so
+    far, with nothing new noticed or saved."""
     if chat_folder is None:
         return Prepared(build(work_dir, data_dir)[0])
     saved = chat_folder / SAVED
@@ -206,10 +209,14 @@ def prepare(
         if not text:
             return Prepared("")  # the folder couldn't be read: try again next reply
         data = {"work_dir": str(work_dir), "text": text, "instructions": found, "notices": {}}
-        _write(saved, data)
+        if keep:
+            _write(saved, data)
     ids = list(user_messages)
     notices: dict[str, Any] = data.setdefault("notices", {})
     out = Prepared(data["text"])
+    if not keep:
+        out.notes = {i: notices[i]["text"] for i in ids if i in notices}
+        return out
     known: dict[str, str] = data.get("instructions") or {}
     for mid in ids[:-1]:
         if mid in notices:

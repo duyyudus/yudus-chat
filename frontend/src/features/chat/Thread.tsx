@@ -5,7 +5,7 @@ import { useCallback, useMemo, useState } from "react";
 import { Composer } from "@/features/composer/Composer";
 import { UnsavedSettings } from "./UnsavedSettings";
 import type { Typed } from "@/features/composer/attach";
-import type { ThinkMode } from "@/lib/api";
+import type { ChatMeta, ThinkMode } from "@/lib/api";
 import { collectSources } from "@/lib/citations";
 import { findModel, useModels } from "@/lib/models";
 import { chatSkillsQuery, useTools } from "./actions";
@@ -112,7 +112,7 @@ export function ChatComposer({
   loadingModels,
   onAct,
   allowed,
-  side = false,
+  about,
   ...rest
 }: {
   selection: Selection | null;
@@ -122,8 +122,8 @@ export function ChatComposer({
   allowed?: string[];
   placeholder: string;
   temporary?: boolean;
-  /** A side chat, which has no folder. */
-  side?: boolean;
+  /** For a side chat: the main chat, whose folder it reads in. */
+  about?: ChatMeta | null;
   autoFocus?: boolean;
 }) {
   const chat = useThisChat((s) => s.chat);
@@ -155,9 +155,14 @@ export function ChatComposer({
   const switches = (chat ? chat.tools : draft.tools) ?? {};
   const allow = chat?.allow_tools ?? allowed ?? [];
   // Every chat has a folder, its own or a picked one, except temporary ones.
-  const folder = !side && !(chat ? chat.temporary : rest.temporary);
+  const side = about !== undefined;
+  const home = side ? about : chat;
+  const folder = !(home ? home.temporary : side || rest.temporary);
   const tools = (toolList ?? [])
     .filter((t) => t.available && (folder || !t.needs_folder))
+    // The others are as in the main chat and only refused: without them the server would have
+    // to read the whole conversation again.
+    .filter((t) => !side || t.in_side !== false)
     .map((t) => ({
       name: t.name,
       title: t.title,
@@ -170,7 +175,7 @@ export function ChatComposer({
   const params = (chat ? chat.params : draft.params) ?? {};
 
   // The skills this chat uses, to pick one from with `/`: none when the skill tool is off.
-  const workDir = (chat ? (chat.temporary ? null : chat.work_dir) : draft.work_dir) ?? null;
+  const workDir = (home ? (home.temporary ? null : home.work_dir) : draft.work_dir) ?? null;
   const { data: skillList, refetch } = useQuery(chatSkillsQuery(workDir));
   const skillSwitches = (chat ? chat.skills : draft.skills) ?? {};
   const skills = tools.some((t) => t.name === "skill" && t.on)

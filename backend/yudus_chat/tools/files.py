@@ -18,6 +18,7 @@ import difflib
 import hashlib
 import os
 import re
+import tempfile
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
@@ -119,9 +120,10 @@ class Folder:
         if ctx.work_dir is None:
             raise FileToolError("This chat has no folder to work in.")
         folder = cls.at(ctx.work_dir, ctx.data_dir, ctx.files_seen)
-        if ctx.folder is None:
+        attached = ctx.folder / UPLOADS if ctx.folder is not None else ctx.attached
+        if attached is None:
             return folder
-        return replace(folder, attached=Path(os.path.realpath(ctx.folder / UPLOADS)))
+        return replace(folder, attached=Path(os.path.realpath(attached)))
 
     @classmethod
     def at(
@@ -181,6 +183,21 @@ class Folder:
         if not self.inside(path):  # attached to the chat
             return path.as_posix()
         return path.relative_to(self.root).as_posix()
+
+
+def side_upload(raw: Any, ctx: ToolContext) -> tuple[str, bytes] | None:
+    """The attached file (name, bytes) that a side chat's call means with `uploads/<name>`. Its
+    own files are only in memory. The main chat's go by their full paths, but run_python has them
+    in uploads/ too, so they are found there unless the folder has such a file itself."""
+    if not ctx.side:
+        return None
+    path = bare(raw).replace("\\", "/").removeprefix("./")
+    for name, _, data in ctx.uploads:
+        if path != f"{UPLOADS}/{name}":
+            continue
+        if name in ctx.side_files or ctx.work_dir is None or not (ctx.work_dir / path).exists():
+            return name, data
+    return None
 
 
 def _lock_key(path: Path) -> str:
@@ -475,12 +492,25 @@ def _numbered(
     return "\n".join(out) + "\n" + footer, meta
 
 
+def _read_upload(name: str, data: bytes, *how: Any) -> tuple[str, dict[str, Any], list[str]]:
+    """`read_text` of a file that is only in memory."""
+    with tempfile.TemporaryDirectory(prefix="yudus-side-", ignore_cleanup_errors=True) as tmp:
+        folder = Folder.at(tmp, None)
+        path = folder.root / UPLOADS / name
+        path.parent.mkdir()
+        path.write_bytes(data)
+        return read_text(folder, path, *how)
+
+
 async def read_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    folder = Folder.of(ctx)
-    path = folder.resolve(args.get("path"), reading=True)
     offset = int(args.get("offset") or 1)
     limit = max(1, min(int(args.get("limit") or READ_LINES), READ_LINES))
     pages = str(args.get("pages") or "").strip() or None
+    if upload := await asyncio.to_thread(side_upload, args.get("path"), ctx):
+        text, meta, images = await asyncio.to_thread(_read_upload, *upload, offset, limit, pages)
+        return ToolResult(text, summary=_what_was_read(meta), meta=meta, model_images=images)
+    folder = Folder.of(ctx)
+    path = folder.resolve(args.get("path"), reading=True)
     # Before reading: if it changes in between, the model is asked to read it again.
     seen = await asyncio.to_thread(file_hash, path) if path.is_file() else None
     text, meta, images = await asyncio.to_thread(read_text, folder, path, offset, limit, pages)
@@ -492,17 +522,19 @@ async def read_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     if extra:
         text += extra
         meta["instructions"] = sorted(ctx.instructions_shown - before)
+    return ToolResult(text, summary=_what_was_read(meta), meta=meta, model_images=images)
+
+
+def _what_was_read(meta: dict[str, Any]) -> str:
     if meta.get("image"):
-        summary = "Image"
-    elif "pages" in meta:
+        return "Image"
+    if "pages" in meta:
         numbers = meta["pages"]
-        summary = f"Page{'s' if len(numbers) > 1 else ''} {', '.join(map(str, numbers))}"
-    elif meta["total"] == 0:
-        summary = "Empty"
-    else:
-        a, b = meta["lines"]
-        summary = f"Lines {a}-{b} of {meta['total']}"
-    return ToolResult(text, summary=summary, meta=meta, model_images=images)
+        return f"Page{'s' if len(numbers) > 1 else ''} {', '.join(map(str, numbers))}"
+    if meta["total"] == 0:
+        return "Empty"
+    a, b = meta["lines"]
+    return f"Lines {a}-{b} of {meta['total']}"
 
 
 # --- search_files ----------------------------------------------------------------------

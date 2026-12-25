@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { XIcon } from "@/components/icons";
-import type { Params } from "@/lib/api";
+import type { ChatMeta, Params } from "@/lib/api";
 import { useSettings } from "./actions";
 import { useThisChat } from "./store";
 import { useTyped } from "./useTyped";
@@ -102,7 +102,14 @@ export function CommitTextarea({
 }
 
 /** Per-chat system prompt and sampling. Before the chat exists, edits the draft. */
-export function ChatSettingsPanel({ onClose }: { onClose: () => void }) {
+export function ChatSettingsPanel({
+  about,
+  onClose,
+}: {
+  /** For a side chat: the main chat, whose folder it reads in. */
+  about?: ChatMeta | null;
+  onClose: () => void;
+}) {
   const chat = useThisChat((s) => s.chat);
   const draft = useThisChat((s) => s.draft);
   const update = useThisChat((s) => s.update);
@@ -155,7 +162,7 @@ export function ChatSettingsPanel({ onClose }: { onClose: () => void }) {
 
       {/* Also here, as this panel may cover the one at the message box. */}
       <UnsavedSettings className="mt-3" />
-      <FolderField key={`folder ${place}`} />
+      {about === undefined && <FolderField key={`folder ${place}`} />}
 
       <div className="mt-4 flex flex-col gap-1.5 text-[12.5px] text-text-muted">
         <span className="flex items-center justify-between">
@@ -182,7 +189,7 @@ export function ChatSettingsPanel({ onClose }: { onClose: () => void }) {
       </div>
 
       <ChatSkills
-        workDir={(chat ? chat.work_dir : draft.work_dir) ?? null}
+        workDir={(about ?? chat ?? draft).work_dir ?? null}
         switches={(chat ? chat.skills : draft.skills) ?? {}}
         toolOff={
           settings?.tools_enabled.skill === false ||

@@ -6,6 +6,16 @@ The reports of the 32 reliability reviews aren't kept as files. Each is in git: 
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-25: Side questions reuse what the model has read
+
+A side question made the server read the whole conversation again: it had fewer tools and a shorter system prompt than its main chat, and both come before the messages. Now its request begins exactly as the main chat's, and what it may not do is refused when called.
+
+- **Live test** with Muse-Glimmer, in a chat of about 23,000 tokens: the first side question read 17,023 tokens before (4.8 s) and 76 after (0.3 s). The main chat's next turn still reads only what is new.
+- **New with it:** a side question can read files in the main chat's folder, run git's read-only commands and use the folder's skills. In the live test the model read a file there, and when refused a write it sent the user to the main chat.
+- **What a review found**, fixed: a side chat's settings could differ from the main chat's without the user having changed them; `read_file` couldn't open files attached to a side chat; and `calculate` could take an attached workbook for one of the same name in the folder.
+- **Still read again:** when the user changes the popup's tools, skills or system prompt.
+- **Not tested:** a server with a single slot, or other chats competing for slots.
+
 ## 2026-12-25: Boxes without lines, and schematics
 
 - **`diagram`, boxes that nothing connects** (teams by department) all stood in one row: 200 of them made a picture 45,000 px wide. Now they stand in a grid, in the order given, also inside groups and beside boxes that are connected.

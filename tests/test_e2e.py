@@ -68,7 +68,10 @@ class FakeModel(BaseHTTPRequestHandler):
             answer = {"choices": [{"message": {"content": "Tea origins"}}]}
             self._send("application/json", json.dumps(answer).encode())
             return
-        if "slow" in str(req["messages"][-1]["content"]):
+        asked = str(req["messages"][-1]["content"])
+        if "<passage>" in asked:
+            asked = asked.rsplit("\n\n", 1)[-1]  # what the user typed, after the app's words
+        if "slow" in asked:
             self._slow()
             return
         delta: dict[str, Any]
@@ -78,27 +81,27 @@ class FakeModel(BaseHTTPRequestHandler):
             if "chart.svg" in req["messages"][-1]["content"]:
                 text = "Here it is:\n\n![My chart](chart.svg)\n\nIt went up."
             delta, reason = {"content": text}, "stop"
-        elif "chart" in str(req["messages"][-1]["content"]):
+        elif "chart" in asked:
             fn = {"name": "run_python", "arguments": json.dumps({"code": CHART})}
             delta = {"tool_calls": [{"index": 0, "id": "c3", "type": "function", "function": fn}]}
             reason = "tool_calls"
-        elif "note" in str(req["messages"][-1]["content"]):
+        elif "note" in asked:
             text = f"note {len(req['messages'])}\n"
             args = json.dumps({"path": "notes.txt", "content": text})
             fn = {"name": "write_file", "arguments": args}
             delta = {"tool_calls": [{"index": 0, "id": "c5", "type": "function", "function": fn}]}
             reason = "tool_calls"
-        elif "press" in str(req["messages"][-1]["content"]):
+        elif "press" in asked:
             args = '{"steps": [{"action": "press", "text": "Enter"}]}'
             fn = {"name": "browser_act", "arguments": args}
             delta = {"tool_calls": [{"index": 0, "id": "c6", "type": "function", "function": fn}]}
             reason = "tool_calls"
-        elif "timer" in str(req["messages"][-1]["content"]):
+        elif "timer" in asked:
             code = "import time; time.sleep(8)"
             fn = {"name": "run_python", "arguments": json.dumps({"code": code})}
             delta = {"tool_calls": [{"index": 0, "id": "c4", "type": "function", "function": fn}]}
             reason = "tool_calls"
-        elif "python" in str(req["messages"][-1]["content"]):
+        elif "python" in asked:
             fn = {"name": "run_python", "arguments": '{"code": "print(1)"}'}
             delta = {"tool_calls": [{"index": 0, "id": "c2", "type": "function", "function": fn}]}
             reason = "tool_calls"
@@ -395,6 +398,10 @@ def test_side_question(base_url: str) -> None:
         inside(popup, menu)
         python = menu.get_by_role("menuitemcheckbox", name=re.compile("run_python"))
         expect(python).to_be_checked()
+        # It reads the chat's files; what it is refused isn't offered.
+        names = menu.get_by_role("menuitemcheckbox")
+        expect(names.filter(has_text="read_file")).to_have_count(1)
+        expect(names.filter(has_text=re.compile("write_file|browser_open"))).to_have_count(0)
         tools.press("Escape")
         expect(menu).to_have_count(0)
         ask.fill("Check it with python")

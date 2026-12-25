@@ -66,6 +66,29 @@ it("is a chat about the passage, with the main chat's settings", async () => {
   expect(useChat.getState().chat?.id).toBe("c1");
 });
 
+it("follows the main chat's settings until something is asked", async () => {
+  await chat().update({ tools: { web_search: false } }); // the user's own choice stays
+  main("c1", {
+    params: { think: "on" },
+    tools: { fetch_page: false },
+    skills: null,
+    system_prompt: null,
+    work_dir: "/project",
+  });
+  expect(sides().c1!.main?.work_dir).toBe("/project");
+  expect(chat().draft).toMatchObject({ params: { think: "on" }, tools: { web_search: false } });
+  await chat().send("Which part?", sel);
+  // The defaults are said too: what isn't given is taken from the main chat as it is saved.
+  expect(calls[0]!.body).toMatchObject({
+    params: { think: "on" },
+    tools: { web_search: false },
+    skills: null,
+    system_prompt: null,
+  });
+  main("c1", { params: { think: "off" } });
+  expect(chat().chat?.params).toEqual({ think: "on" });
+});
+
 it("takes another passage until something was asked, then starts over", async () => {
   const first = sides().c1!.store;
   useSide.getState().open({ chatId: "c1", messageId: "m2", quote: "tea" });

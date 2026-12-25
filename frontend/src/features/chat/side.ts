@@ -6,11 +6,14 @@
  */
 
 import { create } from "zustand";
+import type { ChatMeta } from "@/lib/api";
 import { createSideChat, useChat, type ChatStore, type Passage } from "./store";
 
 export interface Side {
   passage: Passage;
   store: ChatStore;
+  /** The main chat, as it was last open: its folder is the side chat's too. */
+  main: ChatMeta | null;
   /** Different for every side chat. */
   seq: number;
 }
@@ -51,6 +54,29 @@ export function placePopup(
   };
 }
 
+const settingsOf = (main: ChatMeta | null) => ({
+  system_prompt: main?.system_prompt ?? null,
+  params: main?.params ?? {},
+  tools: main?.tools ?? null,
+  skills: main?.skills ?? null,
+});
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * Until something is asked, a side chat's settings follow the main chat's, except those the user
+ * changed in the popup. With others the server would read the whole conversation again.
+ */
+function follow(side: Side, main: ChatMeta) {
+  const was = settingsOf(side.main);
+  const now = settingsOf(main);
+  const { chat, draft, update } = side.store.getState();
+  if (chat || hasDiscussion(side)) return;
+  const keys = Object.keys(now) as (keyof typeof now)[];
+  const changed = keys.filter((k) => !same(was[k], now[k]) && same(draft[k], was[k]));
+  if (changed.length) void update(Object.fromEntries(changed.map((k) => [k, now[k]])));
+}
+
 let seq = 0;
 
 export const useSide = create<SideState>()((set, get) => ({
@@ -69,13 +95,9 @@ export const useSide = create<SideState>()((set, get) => ({
     const side: Side = {
       passage,
       seq: ++seq,
+      main: own,
       // The main chat's settings, to start with.
-      store: createSideChat(() => get().sides[chatId]?.passage ?? passage, {
-        system_prompt: own?.system_prompt ?? null,
-        params: own?.params ?? {},
-        tools: own?.tools ?? null,
-        skills: own?.skills ?? null,
-      }),
+      store: createSideChat(() => get().sides[chatId]?.passage ?? passage, settingsOf(own)),
     };
     set((s) => ({ sides: { ...s.sides, [chatId]: side } }));
   },
@@ -93,6 +115,11 @@ export const useSide = create<SideState>()((set, get) => ({
 // A temporary chat is deleted when it's left, and its side chat with it.
 useChat.subscribe((s, prev) => {
   if (prev.chat?.temporary && s.chat?.id !== prev.chat.id) useSide.getState().close(prev.chat.id);
+  const main = s.chat;
+  const side = main && useSide.getState().sides[main.id];
+  if (!side || side.main === main) return;
+  follow(side, main);
+  useSide.setState(({ sides }) => ({ sides: { ...sides, [main.id]: { ...side, main } } }));
 });
 
 if (typeof window !== "undefined") {

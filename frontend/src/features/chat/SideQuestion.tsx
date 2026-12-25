@@ -261,7 +261,9 @@ function Popup({ side, shown }: { side: Side; shown: boolean }) {
           <XIcon size={15} />
         </button>
       </div>
-      {settingsOpen && <ChatSettingsPanel onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && (
+        <ChatSettingsPanel about={side.main} onClose={() => setSettingsOpen(false)} />
+      )}
       <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         <div className="flex flex-col gap-5 text-[14.5px] [--reply-size:15px]">
           <blockquote
@@ -279,7 +281,7 @@ function Popup({ side, shown }: { side: Side; shown: boolean }) {
           loadingModels={isLoading}
           onAct={stick}
           allowed={allowed}
-          side
+          about={side.main}
           placeholder={path.length ? "Ask a follow-up" : "Ask about the selected text"}
         />
       </div>

@@ -44,8 +44,11 @@ line numbers (path:line) and exact quotes where they matter. Say what you couldn
 sure of. Keep it under a page unless more was asked for. No greetings and no offers."""
 
 
-async def _git_only(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    run = await run_command.unasked(args, ctx)
+async def git_only(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    try:
+        run = await run_command.unasked(args, ctx)
+    except run_command.Refused as e:
+        return ToolResult(f"Error: {e}", summary=e.summary, ok=False)
     if run is None:
         return ToolResult(
             "Error: you can only run plain git status, git diff, git log, git show and git "
@@ -69,7 +72,7 @@ def helper_tools(tools: list[Tool], settings: dict[str, Any]) -> list[Tool]:
                 description="Run a read-only git command in the folder: git status, git diff, "
                 "git log, git show or git branch, without pipes, redirections or variables. "
                 "Nothing else is allowed.",
-                run=_git_only,
+                run=git_only,
                 preview=None,
                 unasked=None,
                 needs_approval=False,
@@ -135,6 +138,10 @@ def make_runner(
             data_dir=ctx.data_dir,
             folder=ctx.folder,
             work_dir=ctx.work_dir,
+            side=ctx.side,
+            attached=ctx.attached,
+            uploads=ctx.uploads,
+            side_files=ctx.side_files,
         )
         error = ""
         async with slots:

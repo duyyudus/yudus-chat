@@ -15,6 +15,7 @@ import base64
 import contextlib
 import json
 import logging
+import os
 import re
 import secrets
 import time
@@ -310,10 +311,17 @@ def next_picture(history: list[Message]) -> int:
     return top + 1
 
 
-def name_files(files: list[Attachment]) -> None:
-    """Give each a file name of its own, as write_upload does for stored ones."""
-    taken: set[str] = set()
+def name_files(
+    files: list[Attachment], named: Collection[str] = (), others: Collection[str] = ()
+) -> None:
+    """Give each a file name of its own, as write_upload does for stored ones. Those in
+    `named` (ids) keep the name they are stored under: the main chat's, in a side chat. The rest
+    get none of `others` either."""
+    kept = {a.stored.lower() for a in files if a.id in named and a.stored}
+    taken = kept | {o.lower() for o in others}
     for a in files:
+        if a.id in named and a.stored:
+            continue
         base = Path(safe_name(a.name, a.mime if a.document is None else ""))
         name, n = base.name, 1
         while name.lower() in taken:
@@ -321,6 +329,13 @@ def name_files(files: list[Attachment]) -> None:
             name = f"{base.stem} ({n}){base.suffix}"
         taken.add(name.lower())
         a.stored = name
+
+
+def _names_in(folder: Path | None) -> list[str]:
+    try:
+        return os.listdir(folder) if folder else []
+    except OSError:
+        return []
 
 
 # Text files are sent inline; past this many characters they are cut off.
@@ -362,8 +377,13 @@ class FilesAt:
     folder: str
     # Only `calculate` can open them, so only workbooks.
     only_workbooks: bool = False
+    # Attachments (ids) that are somewhere else: a side chat's own. None: no tool can open them.
+    elsewhere: frozenset[str] = frozenset()
+    there: FilesAt | None = None
 
     def path(self, a: Attachment) -> str:
+        if a.id in self.elsewhere:
+            return self.there.path(a) if self.there else ""
         if not a.stored or (self.only_workbooks and documents.kind_of(a.stored) != "xlsx"):
             return ""
         return f"{self.folder}/{a.stored}"
@@ -543,7 +563,9 @@ def build_body(
     notes: dict[str, str] | None = None,
     skills_section: str = "",
     own_folder: bool = False,
+    side_files: Collection[str] = (),
 ) -> dict[str, Any]:
+    """`side_files`: the attachments that are a side chat's own, not the main chat's."""
     info = model_info or {}
     override = (info.get("override") or {}).get("params") or {}
     system = chat.system_prompt if chat.system_prompt is not None else settings["system_prompt"]
@@ -553,11 +575,13 @@ def build_body(
         else None
     )
     # The folder of the attached files, if a tool can open them there.
-    names, files_at = {t.name for t in tools or []}, None
-    if work_dir is None and names & {"run_python", "calculate"}:
-        files_at = FilesAt(UPLOADS, only_workbooks="run_python" not in names)
+    names, files_at, loose = {t.name for t in tools or []}, None, None
+    if names & {"run_python", "calculate", "read_file"}:
+        loose = FilesAt(UPLOADS, only_workbooks=not names & {"run_python", "read_file"})
+    if work_dir is None:
+        files_at = loose
     elif uploads is not None and names & {"run_python", "run_command", "read_file"}:
-        files_at = FilesAt(uploads.as_posix())
+        files_at = FilesAt(uploads.as_posix(), elsewhere=frozenset(side_files), there=loose)
     guidance = (
         tool_guidance(
             tools,
@@ -995,6 +1019,8 @@ async def run_reply(
     `tools` are the tools the model may call; the reply loops through them (agent_loop).
     `model_info` is the model as detected, with the user's override (capabilities, params).
     `files` are attachments in `history` that belong to another chat (side chats).
+    For a side chat, `folder`, `work_dir` and `own_folder` are the main chat's, so that the request
+    begins as that chat's do; its `tools` are limited to reading there (side.py).
     `folder` is the chat's folder; None for a temporary chat.
     `work_dir` is the folder the chat works in, if it has one (work_dir.py), and `own_folder`
     says that it is the chat's own workspace.
@@ -1003,6 +1029,9 @@ async def run_reply(
     state = ReplyState()
     fit = ContextFit()
     run = gen.run
+    aside = chat.side is not None
+    # Where the reply's own files go: nothing of a side chat is stored, as of any temporary chat.
+    own_place = None if aside else folder
     gen.title_from = title_from
     started = time.perf_counter()
     finish_reason = "stop"
@@ -1043,11 +1072,15 @@ async def run_reply(
         nonlocal fit, tools, files
         tools = tools or []
         ids = [i for m in history for i in attachment_ids(m.content)]
-        own = await store.attachments(chat.id, ids, documents=folder is None) if ids else []
+        own = await store.attachments(chat.id, ids, documents=own_place is None) if ids else []
+        mains = set(files or {})
         files = {**(files or {}), **{a.id: a for a in own}}
-        if folder is None:
+        if own_place is None:
             # Nothing of a temporary chat is stored: run_python gets the files under these names.
-            name_files(list(files.values()))
+            # A side chat's own don't get the name of a file in the main chat's folder, where
+            # `uploads/<name>` would be another one.
+            there = work_dir / UPLOADS if work_dir is not None else None
+            name_files(list(files.values()), mains, await asyncio.to_thread(_names_in, there))
         if (model_info or {}).get("vision"):
             for a in files.values():
                 if a.document is not None and not a.data:
@@ -1057,7 +1090,12 @@ async def run_reply(
         # empty and has nothing to tell.
         context = (
             await to_end(
-                prepare, folder, work_dir, data_dir, [m.id for m in history if m.role == "user"]
+                prepare,
+                folder,
+                work_dir,
+                data_dir,
+                [m.id for m in history if m.role == "user"],
+                not aside,
             )
             if work_dir is not None and tools and not own_folder
             else Prepared("")
@@ -1098,6 +1136,7 @@ async def run_reply(
             notes=context.notes,
             skills_section=skills.prompt_section(found, [s for s in known if s not in found]),
             own_folder=own_folder,
+            side_files=[a.id for a in own] if aside else (),
         )
         override = ((model_info or {}).get("override") or {}).get("params") or {}
         text_tools = bool(override.get("text_tool_calls", settings.get("text_tool_calls")))
@@ -1111,20 +1150,23 @@ async def run_reply(
                 [c for m in history for r in m.tool_calls or [] for c in r.get("calls") or []]
             ),
             data_dir=data_dir,
-            folder=folder,
+            folder=own_place,
             work_dir=work_dir,
             own_folder=own_folder,
+            side=aside,
+            attached=folder / UPLOADS if aside and folder is not None else None,
+            side_files=frozenset(a.stored for a in own) if aside else frozenset(),
             instructions_shown=instructions_shown(seen, left_out=left_out),
             files_seen=files_seen(history),
             # Of the whole chat, not only this branch: what a call did outside the chat is there
             # whichever version of a message is shown.
             uncertain=_as_run(uncertain_calls(await store.messages(chat.id)), tools),
-            checkpoint=Checkpoint(folder, reply.id, work_dir)
-            if folder is not None and work_dir is not None
+            checkpoint=Checkpoint(own_place, reply.id, work_dir)
+            if own_place is not None and work_dir is not None
             else None,
             browser=browser,
             uploads=[]
-            if folder
+            if own_place
             else [
                 (a.stored, "", a.data if a.document is None else a.document) for a in files.values()
             ],

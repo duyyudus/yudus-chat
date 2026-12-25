@@ -6,6 +6,7 @@ import asyncio
 import base64
 import binascii
 import contextlib
+import copy
 import hashlib
 import logging
 import sqlite3
@@ -334,6 +335,11 @@ async def create_chat(request: Request, body: ChatCreate) -> dict[str, Any]:
             raise HTTPException(422, "A side chat can't have its own side chat")
         if await store.message(main.id, body.side.message_id) is None:
             raise HTTPException(404, "Message not found")
+        # What isn't given is as in the chat: a request that differs from that chat's has the
+        # server read the whole conversation again (side.py).
+        for name in ("system_prompt", "params", "tools", "skills"):
+            if name not in body.model_fields_set:
+                fields[name] = copy.deepcopy(getattr(main, name))
         # What the user allowed in the chat holds next to it too.
         fields.update(side=SideOf(**body.side.model_dump()), allow_tools=list(main.allow_tools))
     chat = await _chats(request).create(chat_id=body.new_id, temporary=body.temporary, **fields)
@@ -762,6 +768,16 @@ def _stream(gen: Generation) -> StreamingResponse:
     return StreamingResponse(gen.subscribe(), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
+async def _main_of(request: Request, store: Store, chat: Chat) -> tuple[Store, Chat]:
+    """The chat a side chat is about; any other chat itself."""
+    if not chat.side:
+        return store, chat
+    found = await _chats(request).find(chat.side.chat_id)
+    if found is None:
+        raise HTTPException(404, "The chat this is about no longer exists")
+    return found
+
+
 async def _start_reply(
     request: Request,
     store: Store,
@@ -775,14 +791,11 @@ async def _start_reply(
     reply_id: str | None = None,
 ) -> StreamingResponse:
     chat_files = _chats(request).files
-    work_dir = await asyncio.to_thread(folder_of, chat, chat_files)
+    # A side chat gets what the chat it is about has, so its requests begin the same (side.py).
+    main_store, main = await _main_of(request, store, chat)
+    work_dir = await asyncio.to_thread(folder_of, main, chat_files)
     history = await history_for(store, chat.id, parent.id)
     files: dict[str, Attachment] = {}
-    if chat.side:
-        found = await side.context(_chats(request), chat.side, history)
-        if found is None:
-            raise HTTPException(404, "The chat this is about no longer exists")
-        history, files = found
     db = request.app.state.db
     settings = await settings_store.for_reply(db)
     # The chat's own switches count over the app's, for the prompt and the skill tool alike.
@@ -790,16 +803,19 @@ async def _start_reply(
     info = await model_info(request, ep, model)
     # A model marked as not handling tools gets none (Settings, Models).
     tools = (
-        request.app.state.tools.enabled(settings, chat.tools, folder=has_folder(chat, chat_files))
+        request.app.state.tools.enabled(settings, chat.tools, folder=has_folder(main, chat_files))
         if model_store.caps_of(info)["tools"]
         else []
     )
-    # The pane shows the main chat's browser, so a side chat has none.
-    if chat.side or not await asyncio.to_thread(find_browser):
+    if not await asyncio.to_thread(find_browser):
         tools = [t for t in tools if t.group != "Browser"]
+    if chat.side:
+        told = side.limits(tools, settings, work_dir is not None)
+        tools = side.limited(tools, settings)
+        history, files = await side.context(main_store, chat.side, history, told)
 
     browser = None
-    if any(t.name == "browser_open" for t in tools):
+    if not chat.side and any(t.name == "browser_open" for t in tools):
         browser = request.app.state.browsers.of(chat.id, private=chat.temporary)
         browser.use_folder(
             work_dir,
@@ -809,7 +825,7 @@ async def _start_reply(
         )
 
     # Last, so that a failure before this leaves no empty reply behind.
-    where = None if work_dir is None else chat.work_dir or ""
+    where = None if work_dir is None or chat.side else chat.work_dir or ""
     reply = new_reply(chat.id, parent.id, model, where)
     reply.id = reply_id or reply.id
     await _add_message(store, reply)
@@ -843,9 +859,9 @@ async def _start_reply(
             data_dir=request.app.state.data_dir,
             model_info=info,
             files=files,
-            folder=chat_files.folder(chat.id) if chat_files and not chat.temporary else None,
+            folder=chat_files.folder(main.id) if chat_files and not main.temporary else None,
             work_dir=work_dir,
-            own_folder=not chat.work_dir and work_dir is not None,
+            own_folder=not main.work_dir and work_dir is not None,
             browser=browser,
         )
 
@@ -883,13 +899,16 @@ async def summarize_chat(request: Request, chat_id: str) -> dict[str, Any]:
     return {"summary": text, "title": chat.title}
 
 
-async def _picked_skill(request: Request, chat: Chat, text: str) -> dict[str, str] | None:
+async def _picked_skill(
+    request: Request, store: Store, chat: Chat, text: str
+) -> dict[str, str] | None:
     """The skill a message picks with `/name`, as a part of the message. Only one the chat uses:
     anything else is sent as it was typed."""
     if not text.lstrip().startswith("/"):
         return None
     settings = await settings_store.get_all(request.app.state.db)
-    work_dir = await asyncio.to_thread(folder_of, chat, _chats(request).files)
+    _, main = await _main_of(request, store, chat)  # a side chat has that one's skills
+    work_dir = await asyncio.to_thread(folder_of, main, _chats(request).files)
     on = request.app.state.tools.enabled(settings, chat.tools, folder=work_dir is not None)
     if not any(t.name == "skill" for t in on):
         return None
@@ -944,7 +963,7 @@ async def send_message(request: Request, chat_id: str, body: SendMessage) -> Str
         if not body.content.strip() and not body.attachments:
             raise HTTPException(422, "Write a message or attach a file")
         content: Any = body.content
-        picked = await _picked_skill(request, chat, body.content)
+        picked = await _picked_skill(request, store, chat, body.content)
         if picked:
             content = [{"type": "text", "text": body.content}, picked]
         if body.attachments:

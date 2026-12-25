@@ -20,6 +20,7 @@ from .workbook import check_formula
 
 MAX_FORMULAS = 50
 SECONDS = 5.0
+NOT_A_WORKBOOK = "path must be an Excel file (.xlsx). For others, use read_file."
 
 
 def _formulas(raw: Any) -> list[str]:
@@ -81,13 +82,18 @@ def _attached(path: str, ctx: ToolContext) -> tuple[str, bytes]:
 async def calculate(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     formulas = _formulas(args.get("formulas"))
     name, raw = "", None
-    if args.get("path") and ctx.work_dir is None:
-        name, raw = await asyncio.to_thread(_attached, str(args["path"]), ctx)
-    elif args.get("path"):
+    given = str(args.get("path") or "")
+    if given and (upload := await asyncio.to_thread(files.side_upload, given, ctx)):
+        name, raw = upload
+        if documents.kind_of(name) != "xlsx":
+            raise FileToolError(NOT_A_WORKBOOK)
+    elif given and ctx.work_dir is None:
+        name, raw = await asyncio.to_thread(_attached, given, ctx)
+    elif given:
         folder = Folder.of(ctx)
         path = folder.resolve(args["path"], reading=True)
         if documents.kind_of(path) != "xlsx":
-            raise FileToolError("path must be an Excel file (.xlsx). For others, use read_file.")
+            raise FileToolError(NOT_A_WORKBOOK)
         if not path.is_file():
             raise FileToolError(f"{folder.rel(path)} isn't there.")
         if path.stat().st_size > documents.MAX_DOCUMENT_BYTES:

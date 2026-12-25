@@ -4,6 +4,11 @@ A side chat is a temporary chat with `Chat.side` set, so tools, files, branches 
 else work as in any chat. The model also reads the chat it is about: that chat's conversation up
 to the passage's message comes first, and the side chat's first message gets the passage. Both
 are put together for each request only; the chat itself never changes, and nothing is stored.
+
+The request begins exactly as the main chat's do: the same tools and system prompt, then the same
+messages. A server reuses what it has read of a prompt only up to the first difference, so with
+tools of its own a side question would have it read the whole conversation again. What a side chat
+may not do is refused when it is called (`limited`), and said with the passage (`limits`).
 """
 
 from __future__ import annotations
@@ -11,8 +16,19 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-from .chat_store import Attachment, Chats, Message, SideOf, attachment_ids, path_to
+from .chat_store import (
+    Attachment,
+    MemoryChats,
+    Message,
+    SideOf,
+    SqliteChats,
+    attachment_ids,
+    path_to,
+)
+from .helper import git_only
 from .summary import shorten
+from .tools import run_command
+from .tools.registry import Tool, ToolContext, ToolResult
 
 QUOTE_LIMIT = 8_000  # characters; the whole message is in the conversation anyway
 
@@ -21,6 +37,66 @@ SIDE_PROMPT = (
     "<passage>\n{quote}\n</passage>\n\n"
     "Answer the question itself, briefly. Don't carry on with the main conversation.\n\n"
 )
+
+
+async def _refuse(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    return ToolResult(
+        "Error: this can't be done in a side question. Answer without it, or tell the user to ask "
+        "for it in the main chat.",
+        summary="Not in a side question",
+        ok=False,
+    )
+
+
+def refuses(t: Tool) -> bool:
+    """The browser is the main chat's, and so is the folder: here it is only for reading."""
+    return t.group == "Browser" or (t.changes and t.needs_folder)
+
+
+def limited(tools: list[Tool], settings: dict[str, Any]) -> list[Tool]:
+    """The main chat's tools as a side chat may use them. The model is told the same of each."""
+    git = run_command.settings_of(settings)["git_unasked"]
+    return [
+        replace(
+            t,
+            run=git_only if t.name == "run_command" and git else _refuse,
+            preview=None,
+            unasked=None,
+            always_ask=None,
+            needs_approval=False,
+            changes=False,
+            reports=False,
+        )
+        if refuses(t)
+        else t
+        for t in tools
+    ]
+
+
+def limits(tools: list[Tool], settings: dict[str, Any], in_folder: bool) -> str:
+    """What the model is told a side chat can't do with the main chat's `tools`; "" if nothing."""
+    names = {t.name for t in tools}
+    refused = [t for t in tools if refuses(t)]
+    parts = []
+    if any(t.group != "Browser" and t.name != "run_command" for t in refused):
+        parts.append("Files in the folder can be read but not changed.")
+    if any(t.group == "Browser" for t in refused):
+        parts.append("The browser can't be used.")
+    if "run_command" in names:
+        git = run_command.settings_of(settings)["git_unasked"]
+        parts.append(
+            "Of commands, only plain git status, diff, log, show and branch can be run."
+            if git
+            else "Commands can't be run."
+        )
+    if "run_python" in names and in_folder:
+        parts.append(
+            "run_python starts in an empty temporary folder instead of the chat's, with attached "
+            "files in uploads/."
+        )
+    if not parts:
+        return ""
+    return "In a side question some tools are limited. " + " ".join(parts) + "\n\n"
 
 
 def _parts(content: Any) -> list[Any]:
@@ -35,7 +111,9 @@ def _says_nothing(m: Message) -> bool:
     return not m.tool_calls and (failed or not m.text().strip())
 
 
-def join_history(before: list[Message], quote: str, history: list[Message]) -> list[Message]:
+def join_history(
+    before: list[Message], quote: str, history: list[Message], limits: str = ""
+) -> list[Message]:
     """The chat up to the passage, then the side chat, its first message with the passage."""
     if not history:
         return before
@@ -43,26 +121,23 @@ def join_history(before: list[Message], quote: str, history: list[Message]) -> l
     while before and _says_nothing(before[-1]):
         before.pop()
     first = history[0]
-    intro = {"type": "text", "text": SIDE_PROMPT.format(quote=shorten(quote, QUOTE_LIMIT))}
+    said = SIDE_PROMPT.format(quote=shorten(quote, QUOTE_LIMIT)) + limits
+    intro = {"type": "text", "text": said}
     content = [intro, *_parts(first.content)]
     if before and before[-1].role == "user":
         # Some chat templates refuse two user messages in a row: put both in one.
-        content = [*_parts(before.pop().content), *content]
+        # It keeps the main chat's id, by which a notice belongs to it (folder_context.py).
+        first = before.pop()
+        content = [*_parts(first.content), *content]
     return [*before, replace(first, content=content), *history[1:]]
 
 
 async def context(
-    chats: Chats, side: SideOf, history: list[Message]
-) -> tuple[list[Message], dict[str, Attachment]] | None:
-    """What the model reads for a side chat, and the main chat's files it refers to.
-
-    None when the main chat is gone.
-    """
-    found = await chats.find(side.chat_id)
-    if found is None:
-        return None
-    store, _ = found
+    store: SqliteChats | MemoryChats, side: SideOf, history: list[Message], limits: str = ""
+) -> tuple[list[Message], dict[str, Attachment]]:
+    """What the model reads for a side chat, and the main chat's files it refers to. `store` is
+    where the main chat is."""
     before = path_to(await store.messages(side.chat_id), side.message_id)
     ids = [i for m in before for i in attachment_ids(m.content)]
     files = {a.id: a for a in await store.attachments(side.chat_id, ids, True)} if ids else {}
-    return join_history(before, side.quote, history), files
+    return join_history(before, side.quote, history, limits), files

@@ -443,6 +443,8 @@ export interface ToolInfo {
   group?: string | null;
   /** Only for chats that work in a folder. */
   needs_folder?: boolean;
+  /** Whether a side question can use it. Those that can't are refused when called. */
+  in_side?: boolean;
 }
 
 export type ToolPolicy = "auto" | "ask" | "off";

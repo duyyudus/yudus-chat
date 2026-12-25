@@ -17,7 +17,7 @@ import {
 } from "@/components/icons";
 import { Markdown } from "@/components/Markdown";
 import type { Answer } from "./permissions";
-import { isPending, useThisChat, type ToolCall } from "./store";
+import { isPending, useChat, useChatStore, useThisChat, type ToolCall } from "./store";
 import { useFileLink, usePreview } from "@/features/preview/store";
 import { FILE_WRITERS } from "./derive";
 import { QuestionCard } from "./QuestionCard";
@@ -212,7 +212,9 @@ const BROWSER_TOOLS = ["browser_open", "browser_read", "browser_act"];
 export function BrowserCard({ call }: { call: ToolCall }) {
   const chat = useThisChat((s) => s.chat);
   const { browser, showBrowser } = usePreview();
-  const chatId = chat?.id ?? null;
+  // The browser is the main chat's: a side chat is refused it, so there is nothing to show.
+  const refused = useChatStore() !== useChat;
+  const chatId = refused ? null : (chat?.id ?? null);
 
   const waiting = call.status === "needs_approval";
   const m = call.meta ?? {};
@@ -227,8 +229,9 @@ export function BrowserCard({ call }: { call: ToolCall }) {
   const running = isPending(call);
   const wantsLocal = waiting && !!m.local;
   const find = m.find as string | undefined;
-  const title =
-    call.name === "browser_open"
+  const title = refused
+    ? "Browser"
+    : call.name === "browser_open"
       ? wantsLocal
         ? "Wants to open"
         : running
@@ -256,14 +259,18 @@ export function BrowserCard({ call }: { call: ToolCall }) {
         <span className="max-w-[60%] shrink-0 truncate" title={title}>
           {title}
         </span>
-        <button
-          type="button"
-          onClick={() => chatId && showBrowser(chatId)}
-          title={`Show the browser: ${(m.title as string | undefined) || url}`}
-          className="min-w-0 truncate font-mono text-[12.5px] text-text-muted hover:text-text"
-        >
-          {label}
-        </button>
+        {refused ? (
+          <span className="min-w-0 truncate font-mono text-[12.5px] text-text-muted">{label}</span>
+        ) : (
+          <button
+            type="button"
+            onClick={() => chatId && showBrowser(chatId)}
+            title={`Show the browser: ${(m.title as string | undefined) || url}`}
+            className="min-w-0 truncate font-mono text-[12.5px] text-text-muted hover:text-text"
+          >
+            {label}
+          </button>
+        )}
         <Status
           call={call}
           extra={
