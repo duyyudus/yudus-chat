@@ -55,13 +55,14 @@ from ..generation import (
     provisional_title,
     run_reply,
 )
+from ..guard import is_loopback
 from ..llm.client import UpstreamError
 from ..settle import settled
 from ..tools import question
 from ..tools import skill as skill_tool
 from ..tools.files import lock
 from ..tools.registry import SETTLED
-from ..work_dir import FolderError, check_folder, folder_of, has_folder
+from ..work_dir import FolderError, check_folder, folder_of, has_folder, show_folder
 from .endpoints import model_info
 
 log = logging.getLogger(__name__)
@@ -675,6 +676,37 @@ async def get_attachment(request: Request, chat_id: str, attachment_id: str) -> 
         media_type=a.mime if a.is_image else "text/plain; charset=utf-8",
         headers=FILE_HEADERS,
     )
+
+
+def _same_computer(request: Request) -> bool:
+    """Whether the browser runs on the computer the app runs on."""
+    if request.client is None:
+        return False
+    server = request.scope.get("server")
+    host = request.client.host
+    return is_loopback(host) or (server is not None and host == server[0])
+
+
+@router.post("/chats/{chat_id}/open-folder", status_code=204)
+async def open_folder(request: Request, chat_id: str) -> Response:
+    """Show the folder the chat works in, picked or its own, in the system's file manager."""
+    _, chat = await _find(request, chat_id)
+    if not _same_computer(request):
+        raise HTTPException(403, "The folder can only be opened on the computer the app runs on")
+
+    def show() -> None:
+        folder = folder_of(chat, _chats(request).files)
+        if folder is None:
+            raise HTTPException(422, "This chat has no folder")
+        if not folder.is_dir():
+            raise HTTPException(404, f"There's no folder {folder} anymore")
+        show_folder(folder)
+
+    try:
+        await asyncio.to_thread(show)
+    except OSError as exc:
+        raise HTTPException(500, f"The folder couldn't be opened: {exc}") from None
+    return Response(status_code=204)
 
 
 @router.get("/chats/{chat_id}/made-files")

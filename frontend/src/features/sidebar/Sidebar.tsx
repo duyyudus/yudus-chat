@@ -7,6 +7,7 @@ import {
   CheckSquareIcon,
   DotsIcon,
   DownloadIcon,
+  FolderIcon,
   GearIcon,
   KeyboardIcon,
   PencilIcon,
@@ -22,6 +23,7 @@ import {
   exportMarkdown,
   goNewChat,
   goToChat,
+  openFolder,
   pinChat,
   renameChat,
 } from "@/features/chat/actions";
@@ -396,6 +398,14 @@ function ChatRow({
           }}
         >
           <PinIcon size={15} /> {chat.pinned ? "Unpin" : "Pin"}
+        </MenuItem>
+        <MenuItem
+          onClick={() => {
+            setMenu(false);
+            void openFolder(chat.id);
+          }}
+        >
+          <FolderIcon size={15} /> Open chat folder
         </MenuItem>
         <MenuItem
           onClick={() => {

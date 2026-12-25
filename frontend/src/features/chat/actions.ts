@@ -8,6 +8,7 @@ import {
   getChat,
   getSettings,
   listTools,
+  openChatFolder,
   putSettings,
   type ChatSummary,
   type Settings,
@@ -146,6 +147,20 @@ export async function pinChat(chatId: string, pinned: boolean) {
   if (store.chat?.id === chatId) await store.update({ pinned });
   else await updateChat(chatId, { pinned });
   await refreshChatList();
+}
+
+/** Show the chat's folder in the file manager; if that fails, say why and offer to try again. */
+export async function openFolder(chatId: string) {
+  try {
+    await openChatFolder(chatId);
+  } catch (e) {
+    useUi.getState().askConfirm({
+      title: "Couldn't open the chat's folder",
+      body: e instanceof Error ? e.message : String(e),
+      confirmLabel: "Try again",
+      onConfirm: () => openChatFolder(chatId),
+    });
+  }
 }
 
 export function chatToMarkdown(title: string, path: Msg[]): string {

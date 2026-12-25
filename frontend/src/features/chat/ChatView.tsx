@@ -11,6 +11,7 @@ import {
   DotsIcon,
   DownloadIcon,
   EyeIcon,
+  FolderIcon,
   GlobeIcon,
   PencilIcon,
   PinIcon,
@@ -23,6 +24,7 @@ import { findModel, formatTokens, useModels, visibleModels } from "@/lib/models"
 import {
   confirmDelete,
   exportMarkdown,
+  openFolder,
   goNewChat,
   pinChat,
   renameChat,
@@ -352,6 +354,14 @@ function HeaderActions({
               }}
             >
               <PinIcon size={15} /> {chat.pinned ? "Unpin" : "Pin"}
+            </MenuItem>
+            <MenuItem
+              onClick={() => {
+                setMenu(false);
+                void openFolder(chat.id);
+              }}
+            >
+              <FolderIcon size={15} /> Open chat folder
             </MenuItem>
             <MenuItem
               onClick={() => {

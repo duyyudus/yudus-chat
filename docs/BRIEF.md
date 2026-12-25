@@ -142,6 +142,7 @@ JSON under `/api`; the generated reference is at `/api/docs`.
 | `GET/POST /chats/{id}/messages/{message_id}/undo` | What undoing a reply's file changes does (`replies`, `files`, `token`); do it (`{token, keep}`: that plan, for the files as they were then, or 409) |
 | `GET /chats/{id}/messages/{message_id}/run` | What a reply did and when, without content: its phases, requests and tool calls |
 | `POST /chats/{id}/attachments`, `GET …/{attachment_id}` | Upload (base64 JSON), then send by id; serve a file |
+| `POST /chats/{id}/open-folder` | Show the folder the chat works in, in the system's file manager; 403 from another computer |
 | `GET /chats/{id}/made-files?path=` | A file made in the chat's own workspace |
 | `GET /chats/{id}/tool-images/{file}` | An image a tool returned |
 | `POST /document-text` | The text of a PDF, Word, Excel or PowerPoint file (name and base64 JSON), and whether it is a scan: the composer shows its size and problems before the file is uploaded |

@@ -7,6 +7,9 @@ workspace (chat_files.py). Temporary chats have none: nothing of them is meant t
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -30,6 +33,21 @@ def folder_of(chat: Chat, files: ChatFiles | None) -> Path | None:
     if chat.work_dir:
         return Path(chat.work_dir)
     return files.workspace(chat.id) if files else None
+
+
+def show_folder(folder: Path) -> None:
+    """Open the folder in the system's file manager, or OSError."""
+    if sys.platform == "win32":
+        # With the separator at the end, `site` can't start a `site.exe` or `site.bat` beside it.
+        os.startfile(os.path.join(folder, ""))
+        return
+    subprocess.Popen(
+        ["open" if sys.platform == "darwin" else "xdg-open", str(folder)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
 
 
 def check_folder(path: str, data_dir: Path | None = None) -> str:

@@ -508,6 +508,8 @@ export const createChat = (
 export const checkFolder = (path: string, signal?: AbortSignal) =>
   apiPost<{ path: string }>("/folders/check", { path }, { signal });
 export const getChat = (id: string) => apiGet<ChatFull>(`/chats/${id}`);
+/** Show the folder the chat works in, in the file manager of the computer the app runs on. */
+export const openChatFolder = (id: string) => apiPost<void>(`/chats/${id}/open-folder`);
 export const updateChat = (id: string, patch: ChatPatch, signal?: AbortSignal) =>
   apiPatch<ChatMeta>(`/chats/${id}`, patch, { signal });
 /** Delete a chat unless it is a saved one (by now). */

@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from test_more_tools import answer, send_in_background
 from test_tools import call_chunks, chat, client, llm  # noqa: F401 (fixtures)
 from yudus_chat.generation import tool_guidance
+from yudus_chat.main import create_app
 from yudus_chat.tools import run_python as rp
 from yudus_chat.tools.registry import ToolContext
 from yudus_chat.work_dir import FolderError, check_folder
@@ -187,3 +188,42 @@ def test_the_folder_prompt_fits_the_tools(tmp_path: Path) -> None:
 
     # A chat without a folder keeps the one short paragraph.
     assert "\n" not in tool_guidance([rp.TOOL, *ft.TOOLS])
+
+
+def test_open_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "data").mkdir()
+    with TestClient(create_app(static_dir=None, data_dir=tmp_path / "data")) as c:
+        _open_folder(c, tmp_path, monkeypatch)
+
+
+def _open_folder(client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    shown: list[Path] = []
+    monkeypatch.setattr("yudus_chat.routes.chats.show_folder", shown.append)
+    site = tmp_path / "site"
+    site.mkdir()
+    picked = client.post("/api/chats", json={"work_dir": str(site)}).json()["id"]
+    own = client.post("/api/chats", json={}).json()["id"]
+    temp = client.post("/api/chats", json={"temporary": True}).json()["id"]
+
+    # From another computer the window would open where nobody sees it.
+    assert client.post(f"/api/chats/{own}/open-folder").status_code == 403
+    monkeypatch.setattr("yudus_chat.routes.chats._same_computer", lambda _: True)
+
+    assert client.post(f"/api/chats/{picked}/open-folder").status_code == 204
+    assert client.post(f"/api/chats/{own}/open-folder").status_code == 204
+    assert shown[0] == site.resolve()
+    assert shown[1].name == "workspace" and shown[1].is_dir()  # made if it wasn't there
+
+    assert client.post(f"/api/chats/{temp}/open-folder").status_code == 422
+    assert client.post("/api/chats/nope/open-folder").status_code == 404
+    site.rmdir()
+    r = client.post(f"/api/chats/{picked}/open-folder")
+    assert r.status_code == 404 and "no folder" in r.json()["detail"]
+    assert len(shown) == 2
+
+    def fail(_: Path) -> None:
+        raise OSError("no file manager")
+
+    monkeypatch.setattr("yudus_chat.routes.chats.show_folder", fail)
+    r = client.post(f"/api/chats/{own}/open-folder")
+    assert r.status_code == 500 and "no file manager" in r.json()["detail"]
