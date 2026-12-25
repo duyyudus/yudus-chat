@@ -71,6 +71,8 @@
   --radius: 0.75rem;
   --reply-size: 16.5px;
   --reply-font: var(--font-serif);
+  /* The message column and the message box (Settings › Appearance). */
+  --chat-width: 760px;
   color-scheme: dark;
 }
 :root[data-reply-font="sans"] {

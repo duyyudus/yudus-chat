@@ -139,7 +139,7 @@ function ContextBar({
   return (
     <div
       role="status"
-      className={`pointer-events-auto mx-auto mb-2 flex max-w-[760px] items-center gap-3 rounded-xl border px-4 py-2 text-[12.5px] text-text-soft ${tone}`}
+      className={`pointer-events-auto mx-auto mb-2 flex max-w-(--chat-width) items-center gap-3 rounded-xl border px-4 py-2 text-[12.5px] text-text-soft ${tone}`}
     >
       <span className="flex-1">{text}</span>
       {!mine(busy) && (
@@ -533,7 +533,7 @@ export function ChatView() {
     body = (
       <>
         <div ref={scrollRef} onScroll={onScroll} className="flex-1 overflow-y-auto px-6 pt-8 pb-48">
-          <div className="mx-auto flex max-w-[760px] flex-col gap-7">
+          <div className="mx-auto flex max-w-(--chat-width) flex-col gap-7">
             <Thread path={path} selection={ready ? selection : null} onAct={stick} />
           </div>
         </div>

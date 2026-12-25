@@ -191,7 +191,7 @@ export function ChatComposer({
 
   return (
     <>
-      <UnsavedSettings className="mx-auto mb-2 max-w-[760px] px-4" />
+      <UnsavedSettings className="mx-auto mb-2 max-w-(--chat-width) px-4" />
       <Composer
         {...rest}
         typed={typed}

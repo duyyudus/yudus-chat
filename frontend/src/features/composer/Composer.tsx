@@ -406,7 +406,7 @@ export function Composer({
         setDragging(false);
         addFiles(e.dataTransfer.files);
       }}
-      className={`relative mx-auto w-full max-w-[760px] rounded-[20px] border bg-surface pt-3 pr-3 pb-2.5 pl-4 shadow-[0_6px_24px_rgba(0,0,0,0.25)] ${
+      className={`relative mx-auto w-full max-w-(--chat-width) rounded-[20px] border bg-surface pt-3 pr-3 pb-2.5 pl-4 shadow-[0_6px_24px_rgba(0,0,0,0.25)] ${
         dragging ? "border-accent" : temporary ? "border-dashed border-accent/70" : "border-border"
       }`}
     >

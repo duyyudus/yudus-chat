@@ -56,7 +56,7 @@ export function TaskPanel({ path }: { path: Msg[] }) {
   if (!todos || todos.length === 0 || finished(todos)) return null;
   const current = todos.find((t) => t.status === "in_progress");
   return (
-    <div className="pointer-events-auto mx-auto mb-2 max-w-[760px] overflow-hidden rounded-xl border border-border bg-surface text-[13px] shadow-[0_8px_24px_rgba(0,0,0,0.25)]">
+    <div className="pointer-events-auto mx-auto mb-2 max-w-(--chat-width) overflow-hidden rounded-xl border border-border bg-surface text-[13px] shadow-[0_8px_24px_rgba(0,0,0,0.25)]">
       <button
         type="button"
         onClick={() => setOpen(!open)}

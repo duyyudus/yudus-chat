@@ -16,7 +16,13 @@ import {
   TrashIcon,
   WrenchIcon,
 } from "@/components/icons";
-import { useAppearance, REPLY_SIZES, type ReplyFont, type Theme } from "@/app/appearance";
+import {
+  useAppearance,
+  CHAT_WIDTHS,
+  REPLY_SIZES,
+  type ReplyFont,
+  type Theme,
+} from "@/app/appearance";
 import { MOD } from "@/app/shortcuts";
 import {
   createEndpoint,
@@ -986,7 +992,7 @@ function Segmented<T extends string>({
 }
 
 function AppearanceRows() {
-  const { theme, replyFont, replySize, set } = useAppearance();
+  const { theme, replyFont, replySize, chatWidth, set } = useAppearance();
   return (
     <>
       <SettingRow title="Theme" sub="Warm dark by default; System follows your OS.">
@@ -1043,6 +1049,32 @@ function AppearanceRows() {
           The quick brown fox jumps over the lazy dog. Replies look like this.
         </p>
       </div>
+      <SettingRow
+        title="Chat width"
+        sub={`Messages and the message box: ${chatWidth}px, or less if the window is narrower.`}
+      >
+        <div className="flex items-center gap-3">
+          <input
+            type="range"
+            aria-label="Chat width"
+            min={CHAT_WIDTHS.min}
+            max={CHAT_WIDTHS.max}
+            step={20}
+            value={chatWidth}
+            onChange={(e) => set({ chatWidth: Number(e.target.value) })}
+            className="w-[180px] accent-[var(--color-accent)]"
+          />
+          {chatWidth !== CHAT_WIDTHS.default && (
+            <button
+              type="button"
+              className="text-[12.5px] text-link hover:underline"
+              onClick={() => set({ chatWidth: CHAT_WIDTHS.default })}
+            >
+              Reset
+            </button>
+          )}
+        </div>
+      </SettingRow>
     </>
   );
 }

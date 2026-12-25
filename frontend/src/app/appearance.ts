@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
 /**
- * Theme and reply font. Kept in this browser (localStorage), not on the backend: it is applied
+ * Theme, reply font and chat width. Kept in this browser (localStorage), not on the backend: it is applied
  * before the first paint (see index.html), so there is no flash of the wrong theme.
  */
 
@@ -10,13 +10,19 @@ export type Theme = "dark" | "light" | "system";
 export type ReplyFont = "serif" | "sans";
 
 export const REPLY_SIZES = { min: 14, max: 20, default: 16.5 };
+/** Width of the message column and the message box, in px. A narrower window still wins. */
+export const CHAT_WIDTHS = { min: 600, max: 1600, default: 760 };
 export const STORAGE_KEY = "yudus.appearance";
 
-interface Appearance {
+interface Look {
   theme: Theme;
   replyFont: ReplyFont;
   replySize: number;
-  set: (patch: Partial<Pick<Appearance, "theme" | "replyFont" | "replySize">>) => void;
+  chatWidth: number;
+}
+
+interface Appearance extends Look {
+  set: (patch: Partial<Look>) => void;
 }
 
 export const useAppearance = create<Appearance>()(
@@ -25,6 +31,7 @@ export const useAppearance = create<Appearance>()(
       theme: "dark",
       replyFont: "serif",
       replySize: REPLY_SIZES.default,
+      chatWidth: CHAT_WIDTHS.default,
       set: (patch) => set(patch),
     }),
     { name: STORAGE_KEY },
@@ -39,13 +46,14 @@ export function resolveTheme(theme: Theme): "dark" | "light" {
   return theme;
 }
 
-export function applyAppearance(a: Pick<Appearance, "theme" | "replyFont" | "replySize">) {
+export function applyAppearance(a: Look) {
   const root = document.documentElement;
   const theme = resolveTheme(a.theme);
   root.dataset.theme = theme;
   root.style.colorScheme = theme;
   root.dataset.replyFont = a.replyFont;
   root.style.setProperty("--reply-size", `${a.replySize}px`);
+  root.style.setProperty("--chat-width", `${a.chatWidth}px`);
 }
 
 if (typeof window !== "undefined") {
