@@ -15,7 +15,9 @@ if not (PKG / "static" / "index.html").is_file():
     raise SystemExit("Frontend not built: run `npm run build` in frontend/ first")
 
 datas = [(str(PKG / "static"), "yudus_chat/static"), (str(PKG / "icon.ico"), "yudus_chat"),
-         (str(PKG / "browser" / "page.js"), "yudus_chat/browser")]
+         (str(PKG / "browser" / "page.js"), "yudus_chat/browser"),
+         (str(PKG / "elk" / "elk-worker.min.js"), "yudus_chat/elk"),
+         (str(PKG / "elk" / "LICENSE.md"), "yudus_chat/elk")]
 binaries = []
 hiddenimports = collect_submodules("yudus_chat") + collect_submodules("uvicorn")
 

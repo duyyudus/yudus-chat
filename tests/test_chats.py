@@ -28,6 +28,7 @@ NO_TOOLS = [
     "browser_open",
     "browser_read",
     "browser_act",
+    "diagram",
     "draw",
     "calculate",
 ]

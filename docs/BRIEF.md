@@ -43,6 +43,8 @@ Browser or window (React SPA) ──HTTP/SSE──▶ Python backend (FastAPI) �
 | LLM client | httpx, plain REST | No SDK needed, and it tolerates server quirks |
 | Search / pages / PDFs | `ddgs` / `trafilatura` / `pypdf` | Keyless metasearch / clean article text / pure Python |
 | Documents | `openpyxl`, `lxml`, `pypdfium2`, `mammoth`, `python-docx`, `markdown-it-py` | Excel / Word and PowerPoint, which are zips of XML / pictures of PDF pages / Word as HTML for the preview / making Word files / reading the Markdown for them |
+| Drawings | `resvg-py` | SVG to PNG, for the model to check what it drew |
+| Diagram layout | ELK (`elkjs`) in QuickJS (`quickjs-ng`) | Best at right-angled lines, groups and labels. No Node, Java or Graphviz to install; 2 MB in all |
 | Storage | SQLite through `aiosqlite` | Nothing to set up |
 | Frontend | React 19, Vite, TypeScript, Tailwind v4 | Streaming Markdown and a lot of UI state; Node only at build time |
 | Markdown | `streamdown` (Shiki, KaTeX) | Copes with half-finished code fences while streaming |
@@ -80,7 +82,8 @@ backend/yudus_chat/
   llm/                client (streaming), discovery (models), reasoning (<think>)
   folder_prompt.py    the system prompt for a chat in a folder
   folder_context.py   the folder's file tree and instruction files, for that prompt
-  tools/              registry, web_search, fetch_page, run_python, run_command, draw, files, todo, mcp_tools
+  tools/              registry, web_search, fetch_page, run_python, run_command, diagram, draw, files, todo, mcp_tools
+  elk/                the layout engine for diagrams (elkjs, EPL-2.0, unchanged)
   routes/             the HTTP API; preview.py serves the folder's files to the preview pane
 frontend/src/
   app/                shell, shortcuts, appearance
@@ -377,7 +380,12 @@ Three screens: conversation, new chat, settings (Endpoints, Models, Tools, Chat 
   - **What it can reach.** All its traffic goes through the guard of `fetch_page`, so neither the model nor a page reaches private addresses. On this computer (`browser/local.py`) it opens files (`file:///`) and ports of `localhost`: files in the chat's folder freely, the rest once the user allows the call or types the address in the pane. A port stays open for every page until the browser stops; a file is allowed by itself. A page that leads to a file that isn't allowed, also in a frame, is closed. Never: the app's own port (a page there could use the app as the user), its data folder, the browser's own controls, and files on other computers. Downloads are refused, and the model gets their address.
   - **Its data.** The profile is in the data folder (`browser/`), apart from the user's own browser and not in backups. Sign-ins there hold for all chats; Settings deletes them. Temporary chats get a private context that leaves nothing.
   - **The pane** gets the page as pictures (the DevTools screencast) and sends mouse and keyboard back. A page is at least 1000 pixels wide and made smaller to fit, so sites don't switch to their phone layout. Menus of drop-down lists and a page's questions aren't in the pictures, so the pane draws them. It never opens by itself: the browser works in the background until the user opens the pane, with Show on a browser card or the globe button in the header.
-- **Pictures made again** (`tools/pictures.py`, `features/chat/pictures.ts`): a model that sees images checks what `draw` and `run_python` made and may make it again. Pictures are numbered across the conversation, and a call can name those of the same reply that it `replaces`.
+- **Diagrams** (`tools/diagram.py`, `elk/`): the model names the boxes, groups and lines, and gives no positions. The app measures the texts, ELK finds the places and routes the lines around the boxes, and the app draws the SVG. Without a direction it lays out both ways and takes the one that can be shown larger in a chat. One the model names is changed too if its text would be too small, and the model is told; `keep_direction` is for when the user asked for it. The order the model lists the boxes in counts: a line against it is the one that goes back. At most 200 boxes and 400 lines (150 boxes take about 2 seconds). To change a diagram the model gives the whole of it again.
+- **Drawings** (`tools/draw.py`): an SVG the model writes, cleaned of scripts and outside links. What boxes and lines can't say: infographics, icons, illustrations.
+  - It can change passages of an earlier drawing (`picture`, `edits`) instead of writing it all again, also one from an earlier reply. The passages are looked for in the SVG as the model wrote it, which is found in the calls of the conversation, with the same matching as `edit_file`.
+  - The model gets a picture of 1024 to 1568 pixels to check, and of a drawing longer than 1960 also up to four parts, closer up. resvg leaves out CSS variables and CSS transforms, which browsers do show, so the model is told not to use them.
+- **Pictures at their own size** (`ToolImages.tsx`): a click opens a picture over the window, and if it was made smaller to fit, another click shows it at its own size, to scroll.
+- **Pictures made again** (`tools/pictures.py`, `features/chat/pictures.ts`): a model that sees images checks what `diagram`, `draw` and `run_python` made and may make it again. Pictures are numbered across the conversation, and a call can name those of the same reply that it `replaces`.
   - The chat shows only the last version. The one before is inside its tool card ("Earlier version"). A call that fails replaces nothing.
   - While the model checks a picture, "Checking the picture…" stands in its place. The picture comes with the model's next step, once its answer is longer than 280 characters (a short text may just say what it will fix), or when the reply ends. A model that can't see images doesn't make it wait.
   - A picture made again without `replaces` shows beside the first: it may be another picture. MCP tools' images are always shown.

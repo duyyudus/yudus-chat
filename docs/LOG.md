@@ -6,6 +6,19 @@ The reports of the 32 reliability reviews aren't kept as files. Each is in git: 
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-25: Diagrams that lay themselves out
+
+A new tool, `diagram`: the model says which boxes there are and what leads where, and ELK finds the places. Before, it guessed every coordinate in `draw`, which goes wrong with many boxes. `draw` stays for infographics and illustrations, and can now change passages of an earlier drawing. The model also gets a sharper picture to check, and large drawings in parts.
+
+- **Why ELK in QuickJS:** the lines go around boxes at right angles, groups can be nested, and labels get room. It needs no Node, Java or Graphviz, and adds 2 MB. elkjs is under the EPL-2.0: its file is unchanged, with its licence beside it.
+- **Live test** with Muse-Glimmer, over the API: a purchasing process of 23 steps, an org chart of 16 people, a poster, and changes to two of them. It picked the right tool each time without being told. Changing the poster's headline and background took 6 to 10 seconds, where drawing it had taken about 50, and changed nothing else. The second run used the packaged app.
+- **What the test found**, fixed: a direction the model named though nobody asked made an org chart 2,100 px wide, too small to read, so now the other one is used then; and boxes outside groups were placed before all groups, so a process didn't begin at its start.
+- **What a review found**, fixed: in diagrams that run down, a group was as tall as its name is long, and the name was cut off; `null` for an argument left out counted as a value (now for no tool, unless its schema takes null); the same edit of "the last drawing" gave the first one's result again; arrows written as text broke at hyphens in names; the old drawing flashed up while it was edited; the warning about CSS also came for words in a text; and very long diagrams were refused.
+- **A direction the user asked for:** the review wanted the model told when its direction is changed. In the live test that wasn't enough: asked for a chart from left to right, it gave up on `diagram` and drew by hand. With `keep_direction` it got it right at once, twice out of two.
+- **Pictures at their own size:** opened over the window, a picture was only ever made to fit, so a tall flowchart couldn't be read. A click on it now shows it at its own size, to scroll.
+- **Not tested:** macOS and Linux, and a model that can't see images.
+- **Limits:** a process that goes back and forth between groups still gets long lines around them; a color per department reads better, and the model is told so. There are no real swimlanes.
+
 ## 2026-12-25: One picture instead of every draft
 
 The model checks what it drew and often draws it again, and each version stayed in the chat. Now a call of `draw` or `run_python` can say which pictures it makes again, and only the last version shows. A picture waits until the model has looked at it, so drafts don't flash by.

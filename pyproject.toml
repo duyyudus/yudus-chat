@@ -26,6 +26,7 @@ dependencies = [
     "python-docx>=1.2.0",
     "markdown-it-py>=3",
     "websockets>=14",
+    "quickjs-ng>=0.18",
 ]
 
 [project.scripts]

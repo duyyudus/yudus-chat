@@ -80,6 +80,29 @@ describe("picturesOf", () => {
       expect(view(reply([call("c1", [1]), undone(2, status)]))).toEqual(["c1:  | 1"]);
   });
 
+  it("doesn't show a drawing while it is edited", () => {
+    const edits = [{ old_text: "a", new_text: "b" }];
+    const editing = (args: object, more: Partial<ToolCall> = {}) =>
+      call("e", [], { status: "running", ok: undefined, meta: {}, arguments: args, ...more });
+    const two = [call("c1", [1]), call("c2", [2])];
+    // The one it names, else the last one.
+    expect(view(reply([...two, editing({ picture: 1, edits })]))).toEqual(["c1:  | 1", "c2: 2 | "]);
+    expect(view(reply([...two, editing({ edits })]))).toEqual(["c1: 1 | ", "c2:  | 2"]);
+    // An edit that failed may be tried again.
+    const failed = editing({ edits }, { status: "error", ok: false });
+    expect(view(reply([...two, failed]))).toEqual(["c1: 1 | ", "c2:  | 2"]);
+    expect(view(reply([...two, failed], { status: "done" }))).toEqual(["c1: 1 | ", "c2: 2 | "]);
+    // A new drawing takes no one's place, nor does a diagram.
+    for (const c of [
+      editing({ svg: "<svg/>", edits: [] }),
+      editing({ edits }, { name: "diagram" }),
+    ])
+      expect(view(reply([...two, c]))).toEqual(["c1: 1 | ", "c2: 2 | "]);
+    // The last drawing isn't a picture that something else made.
+    const chart = call("c2", [2], { name: "run_python" });
+    expect(view(reply([two[0]!, chart, editing({ edits })]))).toEqual(["c1:  | 1", "c2: 2 | "]);
+  });
+
   it("brings the old one back if there is no new one", () => {
     const failed = undone(2, "error");
     failed.ok = false;

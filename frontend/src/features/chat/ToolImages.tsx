@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { DownloadIcon, XIcon } from "@/components/icons";
+import { DownloadIcon, SearchIcon, XIcon } from "@/components/icons";
 import { toolImageUrl } from "@/lib/api";
 import { useThisChat } from "./store";
 
@@ -27,9 +27,35 @@ function nameOf(img: ToolImage, i: number): string {
   return `image-${i + 1}.${ext === "jpeg" ? "jpg" : ext}`;
 }
 
-/** One image over the whole window. Esc, the button and a click beside the image close it. */
+/**
+ * One image over the whole window. Esc, the button and a click beside the image close it. One
+ * that had to be made smaller to fit (a tall flowchart) can be seen at its own size, to scroll.
+ */
 function Viewer({ src, name, onClose }: { src: string; name: string; onClose: () => void }) {
   const closeRef = useRef<HTMLButtonElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const [shrunk, setShrunk] = useState(false);
+  // At its own size, around this point of it (0 to 1 each way).
+  const [full, setFull] = useState<{ x: number; y: number } | null>(null);
+  const measure = () => {
+    const img = imgRef.current;
+    if (img)
+      setShrunk(img.naturalWidth > img.clientWidth + 1 || img.naturalHeight > img.clientHeight + 1);
+  };
+  useLayoutEffect(() => {
+    if (full) return;
+    measure(); // the window may have changed meanwhile
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [full]);
+  useLayoutEffect(() => {
+    const box = scrollRef.current;
+    const img = imgRef.current;
+    if (!full || !box || !img) return;
+    box.scrollLeft = img.offsetLeft + full.x * img.offsetWidth - box.clientWidth / 2;
+    box.scrollTop = img.offsetTop + full.y * img.offsetHeight - box.clientHeight / 2;
+  }, [full]);
   useEffect(() => {
     const before = document.activeElement;
     closeRef.current?.focus();
@@ -52,13 +78,49 @@ function Viewer({ src, name, onClose }: { src: string; name: string; onClose: ()
       role="dialog"
       aria-modal="true"
       aria-label={name}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-14"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      className="fixed inset-0 z-50 bg-black/75"
     >
-      <img src={src} alt={name} className="max-h-full max-w-full rounded-lg bg-white" />
-      <div className="absolute top-3 right-3 flex gap-2">
+      <div
+        ref={scrollRef}
+        className={`flex h-full p-14 ${full ? "overflow-auto" : ""}`}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        <img
+          ref={imgRef}
+          src={src}
+          alt={name}
+          onLoad={measure}
+          onClick={(e) => {
+            if (full) return setFull(null);
+            if (!shrunk) return;
+            const at = e.currentTarget.getBoundingClientRect();
+            setFull({
+              x: (e.clientX - at.left) / at.width,
+              y: (e.clientY - at.top) / at.height,
+            });
+          }}
+          className={`m-auto rounded-lg bg-white ${
+            full
+              ? "max-w-none shrink-0 cursor-zoom-out"
+              : `max-h-full max-w-full ${shrunk ? "cursor-zoom-in" : ""}`
+          }`}
+        />
+      </div>
+      <div className="absolute top-3 right-5 flex gap-2">
+        {(shrunk || full) && (
+          <button
+            type="button"
+            aria-label="Actual size"
+            aria-pressed={!!full}
+            data-tip={full ? "Fit to window" : "Actual size"}
+            onClick={() => setFull(full ? null : { x: 0.5, y: 0 })}
+            className={btn}
+          >
+            <SearchIcon size={17} />
+          </button>
+        )}
         <a href={src} download={name} aria-label="Save image" data-tip="Save image" className={btn}>
           <DownloadIcon size={17} />
         </a>

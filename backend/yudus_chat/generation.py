@@ -53,6 +53,7 @@ from .lifecycle import Phase, Run
 from .llm.client import UpstreamError, complete
 from .settle import to_end, unbroken
 from .tools import run_command
+from .tools.draw import drawings
 from .tools.registry import (
     ArgumentError,
     Tool,
@@ -154,9 +155,15 @@ PYTHON_GUIDANCE = (
 
 DRAW_GUIDANCE = (
     "The draw tool shows an SVG you write in the chat, by itself, so don't embed or link it. It "
-    "suits diagrams, illustrations and simple schematics, where you decide where things go. It "
+    "suits illustrations, infographics and layouts, where you decide where things go. It "
     "is a poor fit for what has to be placed exactly from data, like a map of real places, or "
     "is better explored than looked at."
+)
+
+
+DIAGRAM_GUIDANCE = (
+    "For boxes joined by lines (processes, org charts, systems), call diagram: it finds the "
+    "places itself and shows the picture in the chat, so don't embed or link it."
 )
 
 
@@ -210,6 +217,8 @@ def tool_guidance(
         parts.append(WEB_GUIDANCE)
     if "browser_open" in names:
         parts.append(BROWSER_GUIDANCE + (SAVE_GUIDANCE if "browser_save" in names else ""))
+    if "diagram" in names:
+        parts.append(DIAGRAM_GUIDANCE)
     if "draw" in names:
         parts.append(DRAW_GUIDANCE)
     if "calculate" in names:
@@ -1097,6 +1106,9 @@ async def run_reply(
             settings=settings,
             next_cite=next_citation(history),
             next_picture=next_picture(history),
+            drawings=drawings(
+                [c for m in history for r in m.tool_calls or [] for c in r.get("calls") or []]
+            ),
             data_dir=data_dir,
             folder=folder,
             work_dir=work_dir,

@@ -1078,6 +1078,7 @@ function kindOf(call: ToolCall): string {
   if (call.name === "run_command") return "command";
   if (call.name === "skill") return "skill";
   if (call.name === "draw") return "drawing";
+  if (call.name === "diagram") return "diagram";
   if (call.name === "todo_write") return "task list";
   if (call.name === "calculate") return "calculation";
   if (call.name === "question") return "question";

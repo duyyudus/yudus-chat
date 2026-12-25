@@ -5,6 +5,7 @@ import json
 import socket
 import threading
 from collections.abc import Iterator
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 from typing import Any, ClassVar
@@ -27,8 +28,8 @@ from yudus_chat.generation import Generation, Generations, new_reply, run_reply
 from yudus_chat.llm.client import _Turn, parse_text_tool_calls
 from yudus_chat.main import create_app
 from yudus_chat.settings_store import DEFAULTS
+from yudus_chat.tools import calculate, search_apis
 from yudus_chat.tools import fetch_page as fp
-from yudus_chat.tools import search_apis
 from yudus_chat.tools import web_search as ws
 from yudus_chat.tools.registry import (
     ArgumentError,
@@ -934,7 +935,7 @@ def test_tools_listed_and_toggled(client: TestClient) -> None:
     files += ["write_workbook", "edit_workbook", "format_workbook", "write_document"]
     names = [
         *("web_search", "fetch_page", "browser_open", "browser_read", "browser_act"),
-        *("browser_save", "run_python", "run_command", "draw", "calculate"),
+        *("browser_save", "run_python", "run_command", "diagram", "draw", "calculate"),
         *(*files, "todo_write", "question", "task", "skill"),
     ]
     assert [t["name"] for t in tools] == names
@@ -942,13 +943,13 @@ def test_tools_listed_and_toggled(client: TestClient) -> None:
     assert all(t["available"] and t["default_on"] and not t["needs_approval"] for t in web)
     command = tools[7]
     assert not command["available"] and command["needs_approval"] and command["needs_folder"]
-    assert all(t["group"] == "Files" and t["needs_folder"] for t in tools[10:20])
-    assert tools[20]["needs_folder"] and tools[20]["group"] is None
+    assert all(t["group"] == "Files" and t["needs_folder"] for t in tools[11:21])
+    assert tools[21]["needs_folder"] and tools[21]["group"] is None
     client.put("/api/settings", json={"tools_enabled": {"fetch_page": False}})
     available = [t["available"] for t in client.get("/api/tools").json()]
-    assert available == [True, False, *[True] * 4, False, False, *[True] * 16]
-    assert all(t["needs_folder"] and not t["needs_approval"] for t in tools[21:23])
-    assert tools[23]["name"] == "skill" and not tools[23]["needs_folder"]
+    assert available == [True, False, *[True] * 4, False, False, *[True] * 17]
+    assert all(t["needs_folder"] and not t["needs_approval"] for t in tools[22:24])
+    assert tools[24]["name"] == "skill" and not tools[24]["needs_folder"]
     r = client.put("/api/settings", json={"search": {"max_results": 99}})
     assert r.status_code == 422
 
@@ -1011,7 +1012,7 @@ def test_reply_with_a_tool_round(
 
     first, second = llm.requests[0], llm.requests[1]
     names = [t["function"]["name"] for t in first["tools"]]
-    assert names == ["web_search", "fetch_page", *BROWSER, "draw", "calculate"]
+    assert names == ["web_search", "fetch_page", *BROWSER, "diagram", "draw", "calculate"]
     assert "cite them inline" in first["messages"][0]["content"]
     assert "tool_choice" not in first
     tail = second["messages"][-2:]
@@ -1078,16 +1079,32 @@ def test_parallel_duplicate_and_bad_calls(
     assert "no tool named 'nope'" in tools_msgs[2]["content"]
 
 
+def test_null_arguments_are_left_out_unless_null_is_a_value() -> None:
+    props = {
+        "a": {"type": "string"},
+        "b": {"type": ["string", "null"]},
+        "c": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+        "d": {"anyOf": [{"type": "integer"}, {"type": "string"}]},
+        "e": {},
+    }
+    tool = replace(calculate.TOOL, parameters={"type": "object", "properties": props}, aliases={})
+    given = dict.fromkeys(props)
+    assert normalize_arguments(tool, given) == {"b": None, "c": None, "e": None}
+    tool.parameters["required"] = ["a"]
+    with pytest.raises(ArgumentError, match="Missing required argument: a"):
+        normalize_arguments(tool, given)
+
+
 def test_chat_tool_switches(client: TestClient, llm: FakeLLM, chat: dict) -> None:
     client.patch(f"/api/chats/{chat['id']}", json={"tools": {"web_search": False}})
     send(client, chat["id"], "hi")
     names = [t["function"]["name"] for t in llm.requests[-1]["tools"]]
-    assert names == ["fetch_page", *BROWSER, "draw", "calculate"]
+    assert names == ["fetch_page", *BROWSER, "diagram", "draw", "calculate"]
     client.patch(
         f"/api/chats/{chat['id']}",
         json={
             "tools": dict.fromkeys(
-                ["web_search", "fetch_page", *BROWSER, "draw", "calculate"], False
+                ["web_search", "fetch_page", *BROWSER, "diagram", "draw", "calculate"], False
             )
         },
     )
@@ -1096,12 +1113,12 @@ def test_chat_tool_switches(client: TestClient, llm: FakeLLM, chat: dict) -> Non
     assert llm.requests[-1]["messages"][0]["role"] == "user"  # no tool guidance either
     client.patch(f"/api/chats/{chat['id']}", json={"tools": None})
     send(client, chat["id"], "hi")
-    assert len(llm.requests[-1]["tools"]) == 7
+    assert len(llm.requests[-1]["tools"]) == 8
     # Off app-wide wins over the chat.
     client.put("/api/settings", json={"tools_enabled": {"web_search": False}})
     send(client, chat["id"], "hi")
     names = [t["function"]["name"] for t in llm.requests[-1]["tools"]]
-    assert names == ["fetch_page", *BROWSER, "draw", "calculate"]
+    assert names == ["fetch_page", *BROWSER, "diagram", "draw", "calculate"]
 
 
 async def test_stop_during_a_tool_saves_the_round() -> None:

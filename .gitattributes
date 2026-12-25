@@ -1,3 +1,5 @@
 * text=auto eol=lf
 *.png binary
 *.bat text eol=crlf
+# elkjs, as published
+backend/yudus_chat/elk/elk-worker.min.js -text -diff linguist-vendored

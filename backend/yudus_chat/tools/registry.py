@@ -75,6 +75,8 @@ class ToolContext:
     # So are the pictures the user sees; `pictures` are the numbers of this reply's (pictures.py).
     next_picture: int = 1
     pictures: set[int] = field(default_factory=set)
+    # What `draw` drew in the conversation, as the model wrote it, by picture number (draw.py).
+    drawings: dict[int, str] = field(default_factory=dict)
     # The app's data directory (run_python keeps its venv there). None in tests.
     data_dir: Path | None = None
     # The chat's folder (chat_files.py). None for temporary chats: nothing of them is kept on
@@ -163,11 +165,17 @@ class Tool:
     needs_folder: bool = False
     # An identical call within a reply reuses the first result. Off for tools whose result
     # can change during the reply (reading a file that a later call edits). Has no effect on
-    # tools that change something: making a call twice then does something twice.
-    cache: bool = True
+    # tools that change something: making a call twice then does something twice. A function
+    # decides by the arguments.
+    cache: bool | Callable[[dict[str, Any]], bool] = True
     # The tool keeps its results to a size of its own; the app-wide result limit is for
     # web pages and the like.
     own_limits: bool = False
+
+    def reuses(self, args: dict[str, Any]) -> bool:
+        """Whether the result of this call also stands for the next one like it."""
+        cache = self.cache(args) if callable(self.cache) else self.cache
+        return cache and not self.changes
 
     def spec(self) -> dict[str, Any]:
         return {
@@ -247,6 +255,19 @@ def parse_arguments(raw: Any) -> dict[str, Any]:
     return value
 
 
+def _takes_null(schema: Any) -> bool:
+    """Whether null is a value of its own for this parameter (some MCP tools)."""
+    if not isinstance(schema, dict):
+        return True
+    kind = schema.get("type")
+    if kind is not None:
+        return kind == "null" or (isinstance(kind, list) and "null" in kind)
+    if "enum" in schema:
+        return None in schema["enum"]
+    options = schema.get("anyOf") or schema.get("oneOf")
+    return any(map(_takes_null, options)) if options else True
+
+
 def normalize_arguments(tool: Tool, args: dict[str, Any]) -> dict[str, Any]:
     """Map aliases to parameter names, drop unknown keys, coerce simple types."""
     props: dict[str, Any] = tool.parameters.get("properties", {})
@@ -258,6 +279,9 @@ def normalize_arguments(tool: Tool, args: dict[str, Any]) -> dict[str, Any]:
         name = key if key in props else tool.aliases.get(key.lower().replace("-", "_"))
         if name is None and key.lower() in props:
             name = key.lower()
+        # Models give null for what they leave out.
+        if value is None and name and not _takes_null(props[name]):
+            continue
         if name and name not in out:
             out[name] = value
     for name, value in list(out.items()):
@@ -496,7 +520,7 @@ class CallRunner:
             return done(ToolResult(f"Error: {exc}", summary=str(exc), ok=False), raw_args)
 
         key = call_key(name, args)
-        if tool.cache and not tool.changes and key in self._cache:
+        if tool.reuses(args) and key in self._cache:
             return done(self._cache[key], args, cached=True)
         run = partial(tool.run, args, self.ctx)
         if tool.reports and self.report is not None:
@@ -632,7 +656,7 @@ class CallRunner:
         if result.uncertain:
             result.text += UNCERTAIN_TEXT
             self.ctx.uncertain.append(call)
-        if result.ok and tool.cache and not tool.changes:
+        if result.ok and tool.reuses(args):
             self._cache[key] = result
         outcome = done(result, args, since=started)
         outcome.confirmed, outcome.settled = uncertain, settled

@@ -345,7 +345,7 @@ def unindented_lines(source: str, old: str) -> list[int]:
     return list(range(starts[0] + 1, starts[0] + len(want) + 1))
 
 
-def miss_hint(source: str, old: str, new: str) -> str | None:
+def miss_hint(source: str, old: str, new: str, drawing: bool = False) -> str | None:
     """What's in the file where `old` was probably meant to be, numbered like read_file; or that
     `new` is in the file already (often an edit that was made before). None if unclear.
 
@@ -355,7 +355,8 @@ def miss_hint(source: str, old: str, new: str) -> str | None:
     view = source.replace(CRLF, "\n")
     replacement = new.replace(CRLF, "\n")
     if len(replacement.strip()) >= 20 and plain(replacement) in plain(view):
-        return "new_text is already in the file, so this edit may have been made already."
+        where = "drawing" if drawing else "file"
+        return f"new_text is already in the {where}, so this edit may have been made already."
 
     def key(line: str) -> str:
         return re.sub(r"\s+", " ", plain(line)).strip()
@@ -401,4 +402,5 @@ def miss_hint(source: str, old: str, new: str) -> str | None:
         if len(line) > HINT_LINE_CHARS:
             line = line[:HINT_LINE_CHARS] + "…"
         shown.append(f"{n + 1:>6}\t{line}")
-    return "The closest lines in the file (numbered as read_file shows them):\n" + "\n".join(shown)
+    where = "drawing, numbered" if drawing else "file (numbered as read_file shows them)"
+    return f"The closest lines in the {where}:\n" + "\n".join(shown)

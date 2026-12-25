@@ -16,11 +16,21 @@ const ANSWERING = 280;
 
 const imagesOf = (c: ToolCall) => (c.meta?.images as ToolImage[] | undefined) ?? [];
 
-/** The numbers in a call's `replaces` as the model wrote it: 3, "3" or [3]. */
-function asked(c: ToolCall): number[] {
+/** Numbers as the model wrote them: 3, "3" or [3]. */
+const numbers = (given: unknown) => (JSON.stringify(given ?? "").match(/\d+/g) ?? []).map(Number);
+
+/**
+ * The pictures a call is meant to take the place of: those in `replaces`, and the drawing that
+ * `edits` change, which is the last one (`lastDrawing`) unless the call names it.
+ */
+function asked(c: ToolCall, lastDrawing: number | undefined): number[] {
   const a = c.arguments as Record<string, unknown> | null;
-  const given = a && typeof a === "object" ? a.replaces : undefined;
-  return (JSON.stringify(given ?? "").match(/\d+/g) ?? []).map(Number);
+  if (!a || typeof a !== "object") return [];
+  const old = numbers(a.replaces);
+  if (c.name !== "draw" || !a.edits || a.edits === "[]" || (a.edits as unknown[]).length === 0)
+    return old;
+  if (a.picture !== undefined && a.picture !== null) return [...old, ...numbers(a.picture)];
+  return lastDrawing === undefined ? old : [...old, lastDrawing];
 }
 
 /** By call id, for calls that made pictures. */
@@ -34,13 +44,16 @@ export function picturesOf(m: Msg): Map<string, CallPictures> {
   // By number: the last call with it. The same drawing asked for twice comes back as it was.
   const newest = new Map<number, string>();
   const replaced = new Set<number>();
+  let lastDrawing: number | undefined;
   for (const c of calls) {
     for (const i of imagesOf(c)) if (i.number !== undefined) newest.set(i.number, c.id);
     // What it really took the place of; until it is done, or if it failed and the model may
     // try once more, what it is meant to.
     const trying = working && (isPending(c) || (c.ok === false && c.status !== "skipped"));
-    const old = trying ? asked(c) : ((c.meta?.replaces as number[] | undefined) ?? []);
+    const old = trying ? asked(c, lastDrawing) : ((c.meta?.replaces as number[] | undefined) ?? []);
     for (const n of old) replaced.add(n);
+    if (c.name === "draw")
+      for (const i of imagesOf(c)) lastDrawing = Math.max(lastDrawing ?? 0, i.number ?? 0);
   }
   for (const c of calls) {
     const images = imagesOf(c);

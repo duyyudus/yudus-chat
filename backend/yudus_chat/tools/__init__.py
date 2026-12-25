@@ -5,6 +5,7 @@ from __future__ import annotations
 from . import (
     browser,
     calculate,
+    diagram,
     document,
     draw,
     fetch_page,
@@ -31,6 +32,7 @@ def default_registry() -> Registry:
             *browser.TOOLS,
             run_python.TOOL,
             run_command.TOOL,
+            diagram.TOOL,
             draw.TOOL,
             calculate.TOOL,
             *files.TOOLS,
