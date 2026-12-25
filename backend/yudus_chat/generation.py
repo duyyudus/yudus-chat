@@ -44,7 +44,7 @@ from .chat_store import (
     path_to,
 )
 from .checkpoints import Checkpoint
-from .context_fit import ContextFit, from_stats
+from .context_fit import CHARS_PER_TOKEN, ContextFit, from_stats, request_parts
 from .endpoint_store import Endpoint
 from .folder_context import Prepared, prepare
 from .folder_prompt import folder_prompt
@@ -1252,3 +1252,55 @@ def new_reply(chat_id: str, parent_id: str, model: str, folder: str | None = Non
 
 async def history_for(store: Store, chat_id: str, leaf_id: str) -> list[Message]:
     return path_to(await store.messages(chat_id), leaf_id)
+
+
+def estimate_parts(path: list[Message], files: dict[str, Attachment]) -> dict[str, int]:
+    """`context_parts` for a reply saved without them, the last message of `path`. The
+    conversation is measured as it was sent; what is left of the reply's `context_tokens` is
+    `fixed`: the system prompt and the tools, which aren't saved with the chat (0: not known)."""
+    reply = path[-1]
+    total = (reply.stats or {})["context_tokens"]
+    left_out, ratio = from_stats([m.stats or {} for m in path])
+    seen, _ = compact.view(path)
+    messages = build_messages(None, seen, attachments=files, vision=True)
+    messages, _ = ContextFit(left_out=left_out).apply(messages)
+    chars = request_parts({"messages": messages})
+    # Its own thinking counts, unlike that of the replies before it.
+    own = [reply.reasoning, *(r.get("reasoning") for r in seen[-1].tool_calls or [])]
+    chars["replies"] += sum(len(t or "") for t in own)
+    # Not more than there is.
+    least = sum(chars.values()) / total
+    parts = {k: int(n / max(ratio or CHARS_PER_TOKEN, least)) for k, n in chars.items()}
+    parts = {k: n for k, n in parts.items() if n > 0}
+    # Without the chat's own ratio, what is left says more about the guess than about the prompt.
+    parts["fixed"] = total - sum(parts.values()) if ratio and ratio > least else 0
+    return parts
+
+
+async def older_parts(store: Store, chat_id: str, messages: list[Message]) -> dict[str, Any]:
+    """`estimate_parts` by message id, for the reply that the context meter goes by on each
+    branch, if it was saved without its parts."""
+    parents = {m.parent_id for m in messages}
+    paths: dict[str, list[Message]] = {}
+    for leaf in messages:
+        if leaf.id in parents:
+            continue
+        path = path_to(messages, leaf.id)
+        while path and not (path[-1].role == "assistant" and _context_tokens(path[-1])):
+            path.pop()
+        if path and "context_parts" not in (path[-1].stats or {}):
+            paths[path[-1].id] = path
+    if not paths:
+        return {}
+    ids = list({i for p in paths.values() for m in p for i in attachment_ids(m.content)})
+    files = {a.id: a for a in await store.attachments(chat_id, ids)} if ids else {}
+
+    def work() -> dict[str, Any]:
+        return {i: estimate_parts(p, files) for i, p in paths.items()}
+
+    return await asyncio.to_thread(work)
+
+
+def _context_tokens(m: Message) -> int:
+    n = (m.stats or {}).get("context_tokens")
+    return n if isinstance(n, int) else 0

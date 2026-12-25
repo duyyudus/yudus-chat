@@ -21,6 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from .compact import INTRO, OUTRO
 from .llm.client import ContextFullError
 from .tools.registry import LEFT_OUT_TEXT
 
@@ -62,6 +63,41 @@ def message_chars(m: dict[str, Any]) -> int:
         f = c.get("function") or {}
         n += len(f.get("name") or "") + len(f.get("arguments") or "")
     return n
+
+
+def _summary_chars(m: dict[str, Any]) -> int:
+    """How much of a user message is the summary in front of it (compact.with_summary)."""
+    content = m.get("content")
+    texts = [content] if isinstance(content, str) else [p.get("text") for p in content or []]
+    for text in texts:
+        start = (text or "").find(INTRO)
+        end = text.find(OUTRO, start) if start >= 0 else -1
+        if end >= 0:
+            return end + len(OUTRO) - start
+    return 0
+
+
+def request_parts(request: dict[str, Any], from_app: int = 0) -> dict[str, int]:
+    """What a request consists of, in characters. `from_app`: how many messages at its end the
+    app added for the tools (pictures they drew, that they are off now)."""
+    parts = dict.fromkeys(("system", "tools", "messages", "summary", "replies", "tool_calls"), 0)
+    parts["tools"] = tools_chars(request.get("tools"))
+    messages = request["messages"]
+    for i, m in enumerate(messages):
+        n, role = message_chars(m), m.get("role")
+        if role == "system":
+            parts["system"] += n
+        elif role == "tool" or i >= len(messages) - from_app:
+            parts["tool_calls"] += n
+        elif role == "assistant":
+            calls = message_chars({"tool_calls": m.get("tool_calls")})
+            parts["tool_calls"] += calls
+            parts["replies"] += n - calls
+        else:
+            summary = _summary_chars(m)
+            parts["summary"] += summary
+            parts["messages"] += n - summary
+    return parts
 
 
 def _is_long(v: Any) -> bool:
@@ -138,7 +174,7 @@ class ContextFit:
         self.left_out = self._before = left_out
         self.chars_per_token = chars_per_token or CHARS_PER_TOKEN
         self.on_change = on_change
-        self._sent = 0  # characters in the last request
+        self._sent: dict[str, int] = {}  # characters in the last request (request_parts)
 
     def apply(self, messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
         """The messages without what is left out, and how many results this reply added to it."""
@@ -217,10 +253,20 @@ class ContextFit:
             room = min(size, int(self.context_len * self.chars_per_token))
         return self._leave_out(messages, size - TARGET * room)
 
-    def sending(self, request: dict[str, Any]) -> None:
-        self._sent = sum(message_chars(m) for m in request["messages"]) + tools_chars(
-            request.get("tools")
-        )
+    def sending(self, request: dict[str, Any], from_app: int = 0) -> None:
+        self._sent = request_parts(request, from_app)
+
+    def breakdown(self, usage: dict[str, Any]) -> dict[str, int] | None:
+        """About how many tokens each part of the context takes after an answer. The server only
+        counts the whole prompt, so that is shared out by characters; what the model just wrote
+        goes to its replies. Adds up to the prompt and the answer."""
+        prompt, chars = usage.get("prompt_tokens"), sum(self._sent.values())
+        if not isinstance(prompt, int) or not chars:
+            return None
+        parts = {k: round(prompt * n / chars) for k, n in self._sent.items()}
+        parts[max(parts, key=lambda k: parts[k])] += prompt - sum(parts.values())
+        parts["replies"] += usage.get("completion_tokens") or 0
+        return {k: n for k, n in parts.items() if n > 0}
 
     def answered(self, usage: dict[str, Any]) -> None:
         if isinstance(usage.get("prompt_tokens"), int):
@@ -228,7 +274,7 @@ class ContextFit:
 
     def _learn(self, tokens: int) -> None:
         """How many characters a token has in this chat: code and other languages differ a lot."""
-        ratio = self._sent / tokens if tokens > 0 else 0
+        ratio = sum(self._sent.values()) / tokens if tokens > 0 else 0
         # Ollama cuts a long prompt and counts what is left, which would look like huge tokens.
         if 0.3 <= ratio <= 6:
             self.chars_per_token = ratio

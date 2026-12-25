@@ -51,6 +51,7 @@ from ..generation import (
     Store,
     history_for,
     new_reply,
+    older_parts,
     provisional_title,
     run_reply,
 )
@@ -277,9 +278,14 @@ async def _chat_json(
     messages = await store.messages(chat.id)
     running = running or gens.get(chat.id)  # one may have begun meanwhile
     preparing = preparing or gens.preparing(chat.id)
+    shown = [_message_json(m, running) for m in messages]
+    parts = await older_parts(store, chat.id, messages)
+    for m in shown:
+        if m["id"] in parts:
+            m["stats"] = {**m["stats"], "context_parts": parts[m["id"]]}
     return {
         **settings,
-        "messages": [_message_json(m, running) for m in messages],
+        "messages": shown,
         "generating": running is not None,
         "generating_id": running.message_id if running else None,
         # The `new_id` it was sent for.

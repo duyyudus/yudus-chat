@@ -233,6 +233,13 @@ export interface ChatSummary {
   updated_at: string;
 }
 
+/** About how many tokens each part of the context takes. A part that takes none is left out.
+ * `fixed` is `system` and `tools` together, for older replies, where only the sum is known,
+ * or not even that (0). */
+export type ContextParts = Partial<
+  Record<"fixed" | "system" | "tools" | "messages" | "summary" | "replies" | "tool_calls", number>
+>;
+
 export interface MessageStats {
   status?: "streaming" | "done" | "stopped" | "error";
   finish_reason?: string;
@@ -242,6 +249,7 @@ export interface MessageStats {
   tok_per_s?: number;
   /** How much of the context the conversation fills after this reply. */
   context_tokens?: number;
+  context_parts?: ContextParts;
   think_ms?: number | null;
   duration_ms?: number;
   /** Older tool results left out of the request because the conversation didn't fit. */

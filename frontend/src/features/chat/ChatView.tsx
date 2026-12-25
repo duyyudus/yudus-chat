@@ -18,6 +18,7 @@ import {
   SlidersIcon,
   TrashIcon,
 } from "@/components/icons";
+import type { ContextParts } from "@/lib/api";
 import { findModel, formatTokens, useModels, visibleModels } from "@/lib/models";
 import {
   confirmDelete,
@@ -40,7 +41,7 @@ import { TaskPanel } from "./TaskList";
 import { ChatComposer, Thread } from "./Thread";
 import { pathTo } from "./tree";
 import { useFollowScroll } from "./useFollowScroll";
-import { CONTEXT_WARN, contextUsed, pageMade } from "./derive";
+import { CONTEXT_WARN, contextTip, contextUse, pageMade } from "./derive";
 import { continueInNewChat, useContinue } from "./continue";
 
 /** Keep the open chat in step with the URL (sidebar clicks, back/forward, reloads). */
@@ -160,7 +161,15 @@ function ContextBar({
   );
 }
 
-function ContextMeter({ used, size }: { used: number; size: number | null }) {
+function ContextMeter({
+  used,
+  size,
+  parts,
+}: {
+  used: number;
+  size: number | null;
+  parts: ContextParts | null;
+}) {
   const frac = size ? Math.min(1, used / size) : 0;
   const color =
     frac > 0.9
@@ -173,11 +182,7 @@ function ContextMeter({ used, size }: { used: number; size: number | null }) {
   return (
     <div
       className="flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] whitespace-nowrap text-text-muted tabular-nums"
-      data-tip={
-        size
-          ? `Context: ${used.toLocaleString()} of ${size.toLocaleString()} tokens (${Math.round(frac * 100)}%)`
-          : `Context: ${used.toLocaleString()} tokens`
-      }
+      data-tip={contextTip(used, size, parts)}
       aria-label="Context used"
     >
       {size && (
@@ -458,7 +463,8 @@ export function ChatView() {
 
   const ready = !!(selection && current);
   const model = current?.model;
-  const used = contextUsed(path);
+  const context = contextUse(path);
+  const used = context?.used ?? null;
 
   const composer = (
     <ChatComposer
@@ -573,9 +579,7 @@ export function ChatView() {
             </button>
           )}
           <ModelPicker />
-          {used !== null && !empty && (
-            <ContextMeter used={used} size={model?.context_len ?? null} />
-          )}
+          {context && !empty && <ContextMeter {...context} size={model?.context_len ?? null} />}
           <HeaderActions
             onSettings={() => setSettingsOpen(!settingsOpen)}
             settingsOpen={settingsOpen}

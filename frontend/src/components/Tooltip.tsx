@@ -4,7 +4,8 @@ import { createPortal } from "react-dom";
 /*
  * The app's tooltips. An element with `data-tip="…"` gets one, in place of the browser's
  * `title` box; `data-tip-side="right" | "left" | "bottom"` places it (default: above, or below
- * if there's no room). One <TooltipLayer /> at the root shows them all.
+ * if there's no room). A line "label⇥value" (with a tab) becomes a row with the value at the
+ * right. One <TooltipLayer /> at the root shows them all.
  *
  * `title` stays only where the text comes from the model (links in a reply). An element whose
  * tooltip was its only name needs an `aria-label`; the layer adds `aria-describedby` while the
@@ -159,6 +160,17 @@ function place(side: Side, r: DOMRect, w: number, h: number): { left: number; to
   };
 }
 
+function Line({ line }: { line: string }) {
+  const [label, value] = line.split("\t");
+  if (value === undefined) return <div className="mb-1">{line}</div>;
+  return (
+    <div className="flex justify-between gap-6 text-text-muted">
+      <span>{label} </span>
+      <span className="tabular-nums">{value}</span>
+    </div>
+  );
+}
+
 function Bubble({ id, el, text, side }: Shown & { id: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
@@ -181,7 +193,7 @@ function Bubble({ id, el, text, side }: Shown & { id: string }) {
           : "max-w-[260px] px-2 py-1 text-[12px] leading-tight"
       }`}
     >
-      {text}
+      {text.includes("\t") ? text.split("\n").map((line, i) => <Line key={i} line={line} />) : text}
     </div>,
     document.body,
   );

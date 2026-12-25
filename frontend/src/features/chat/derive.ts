@@ -1,5 +1,7 @@
 /** Things worked out from messages: text to copy, context used. */
 
+import type { ContextParts } from "@/lib/api";
+import { formatTokens } from "@/lib/models";
 import type { Msg, ToolCall } from "./store";
 
 /** Everything the reply wrote, for copying: each round's text and the final text. */
@@ -10,15 +12,43 @@ export function replyText(m: Msg): string {
     .join("\n\n");
 }
 
-/** How much of the context the conversation fills, from the latest reply's token counts. */
-export function contextUsed(path: Msg[]): number | null {
+/** How much of the context the conversation fills, from the latest reply's token counts, and
+ * what with. */
+export function contextUse(path: Msg[]): { used: number; parts: ContextParts | null } | null {
   for (let i = path.length - 1; i >= 0; i--) {
     const u = path[i]!.usage;
     if (path[i]!.role !== "assistant" || !u) continue;
-    if (u.context_tokens != null) return u.context_tokens;
-    if (u.prompt_tokens != null) return u.prompt_tokens + (u.completion_tokens ?? 0);
+    const parts = u.context_parts ?? null;
+    if (u.context_tokens != null) return { used: u.context_tokens, parts };
+    if (u.prompt_tokens != null)
+      return { used: u.prompt_tokens + (u.completion_tokens ?? 0), parts: null };
   }
   return null;
+}
+
+export const contextUsed = (path: Msg[]): number | null => contextUse(path)?.used ?? null;
+
+const PART_LABELS: [keyof ContextParts, string][] = [
+  ["fixed", "System prompt and tools"],
+  ["system", "System prompt"],
+  ["tools", "Tool definitions"],
+  ["summary", "Summary of older messages"],
+  ["messages", "Your messages and files"],
+  ["replies", "Replies"],
+  ["tool_calls", "Tool calls and results"],
+];
+
+/** The context meter's tooltip: the total, then a "label⇥value" row for each part. */
+export function contextTip(used: number, size: number | null, parts: ContextParts | null): string {
+  const total = size
+    ? `Context: ${used.toLocaleString()} of ${size.toLocaleString()} tokens (${Math.round(Math.min(1, used / size) * 100)}%)`
+    : `Context: ${used.toLocaleString()} tokens`;
+  if (!parts) return total;
+  const rows = PART_LABELS.filter(([k]) => parts[k] || (k === "fixed" && parts[k] === 0)).map(
+    ([k, label]) => `${label}\t${parts[k] ? `~${formatTokens(parts[k])}` : "not known"}`,
+  );
+  if (size) rows.push(`Free\t${formatTokens(Math.max(0, size - used))}`);
+  return [total, ...rows].join("\n");
 }
 
 /** Share of the context at which the composer warns that the chat is nearly full. */

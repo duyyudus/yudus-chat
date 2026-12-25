@@ -492,6 +492,36 @@ def test_context_tokens_are_reported_and_saved(client: TestClient, llm: FakeLLM,
     assert usage["context_tokens"] == 127
     reply = client.get(f"/api/chats/{chat['id']}").json()["messages"][-1]
     assert reply["stats"]["context_tokens"] == 127
+    assert sum(usage["context_parts"].values()) == 127
+    assert reply["stats"]["context_parts"] == usage["context_parts"]
+
+
+def test_context_parts_of_older_replies(client: TestClient, llm: FakeLLM, new_chat) -> None:
+    chat = new_chat()
+    counts = {"choices": [], "usage": {"prompt_tokens": 1_000, "completion_tokens": 100}}
+    llm.reply(delta(reasoning_content="t" * 100), delta(content="a" * 300), counts)
+    send(client, chat["id"], "q" * 600)
+
+    async def forget(ratio: float | None) -> None:
+        """As a reply from before the parts were saved."""
+        db = client.app.state.db
+        await db.execute(
+            "UPDATE messages SET stats_json = json_set(json_remove(stats_json, '$.context_parts'),"
+            " '$.chars_per_token', ?) WHERE role = 'assistant'",
+            (ratio,),
+        )
+        await db.commit()
+
+    def parts() -> dict:
+        reply = client.get(f"/api/chats/{chat['id']}").json()["messages"][-1]
+        return reply["stats"]["context_parts"]
+
+    client.portal.call(forget, 2)
+    assert parts() == {"messages": 300, "replies": 200, "fixed": 600}
+    client.portal.call(forget, None)  # older still, so the ratio is a guess
+    assert parts() == {"messages": 171, "replies": 114, "fixed": 0}
+    client.portal.call(forget, 0.5)  # can't be right: more than all of it
+    assert parts() == {"messages": 660, "replies": 440, "fixed": 0}
 
 
 # --- export / import -------------------------------------------------------------------

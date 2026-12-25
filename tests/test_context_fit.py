@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from test_cut_short import app, ask, folder_chat  # noqa: F401 (fixture)
 from test_tools import call_chunks, llm  # noqa: F401 (fixture)
+from yudus_chat.compact import with_summary
 from yudus_chat.context_fit import (
     TRIMMED_RESULT,
     ContextFit,
@@ -245,3 +246,28 @@ def test_a_subfolders_instructions_come_again_when_they_were_left_out(
     first, _, again = results(llm.requests[-1])
     assert first == TRIMMED_RESULT
     assert "Use tabs here." in again
+
+
+def test_breakdown_shares_out_the_prompt() -> None:
+    fit = ContextFit()
+    assert fit.breakdown({"prompt_tokens": 10}) is None  # nothing sent
+    messages = [
+        {"role": "system", "content": "s" * 1_000},
+        with_summary("n" * 2_000, {"role": "user", "content": "u" * 500}),
+        *talk(("read_file", 3_000))[1:],
+        {"role": "user", "content": "x" * 400},  # the app's own, for the tools
+    ]
+    request = {"messages": messages, "tools": [{"name": "t" * 700}]}
+    fit.sending(request, from_app=1)
+    chars = sum(message_chars(m) for m in messages) + tools_chars(request["tools"])
+    parts = fit.breakdown({"prompt_tokens": chars, "completion_tokens": 50})
+    assert parts is not None
+    assert parts["system"] == 1_000 and parts["tools"] == tools_chars(request["tools"])
+    assert parts["messages"] == 502  # and the blank line before it
+    assert 2_000 < parts["summary"] < 2_500
+    assert parts["tool_calls"] == 3_400 + len("read_file{}")
+    assert parts["replies"] == 1 + 50
+    # Rounding doesn't change the sum.
+    small = fit.breakdown({"prompt_tokens": 101, "completion_tokens": 7})
+    assert small is not None and sum(small.values()) == 108
+    assert fit.breakdown({"completion_tokens": 7}) is None

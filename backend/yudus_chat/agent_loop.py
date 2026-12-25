@@ -119,11 +119,14 @@ class ReplyState:
         if self.think_started is not None and self.think_ms is None:
             self.think_ms = round((time.perf_counter() - self.think_started) * 1000)
 
-    def add_usage(self, data: dict[str, Any]) -> dict[str, Any]:
+    def add_usage(
+        self, data: dict[str, Any], parts: dict[str, int] | None = None
+    ) -> dict[str, Any]:
         """Totals across rounds: tokens written add up; the prompt size is the latest.
 
         `context_tokens` is how much of the context the conversation fills after this round:
-        the round's prompt plus what it wrote.
+        the round's prompt plus what it wrote. `parts` is about what that consists of
+        (ContextFit.breakdown).
         """
         if isinstance(data.get("completion_tokens"), int):
             self.completion_tokens += data["completion_tokens"]
@@ -135,11 +138,13 @@ class ReplyState:
             self.usage["context_tokens"] = data["prompt_tokens"] + (
                 data.get("completion_tokens") or 0
             )
+            self.usage["context_parts"] = parts
         return {
             "prompt_tokens": self.usage.get("prompt_tokens"),
             "completion_tokens": self.usage.get("completion_tokens"),
             "tok_per_s": self.usage.get("tok_per_s"),
             "context_tokens": self.usage.get("context_tokens"),
+            "context_parts": self.usage.get("context_parts"),
         }
 
     def close_round(self) -> Round:
@@ -639,6 +644,7 @@ async def run_loop(
         if fit.is_full(everything, extra) and await squeeze(everything):
             continue
         messages, trimmed = fit.apply(everything)
+        conversation = len(messages)
         # After making room, which keeps the results at the very end.
         if seen and vision and not last:
             messages.append(images_message(seen))
@@ -651,7 +657,7 @@ async def run_loop(
                 request["tool_choice"] = "none"
         calls: list[dict[str, Any]] = []
         streamed = False
-        fit.sending(request)
+        fit.sending(request, len(messages) - conversation)
         sent = time.perf_counter()
         run.record("request", round=len(state.rounds), messages=len(messages), left_out=trimmed)
         try:
@@ -677,7 +683,7 @@ async def run_loop(
                     calls = data["calls"]
                 elif event == "usage":
                     fit.answered(data)
-                    await emit("usage", state.add_usage(data))
+                    await emit("usage", state.add_usage(data, fit.breakdown(data)))
                 elif event == "done":
                     finish_reason = data.get("finish_reason") or "stop"
         except ContextFullError as exc:

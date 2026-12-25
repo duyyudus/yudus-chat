@@ -162,7 +162,7 @@ tool_call        {round, call_id, name, arguments, think_ms}        # complete a
 tool_status      {call_id, status: queued | running | needs_approval, approval_id?, always_id?, arguments?, meta?, started_at?}
 tool_progress    {call_id, meta}   (what a helper has done so far)
 tool_result      {call_id, ok, status, summary, meta, duration_ms, cached}
-usage            {prompt_tokens, completion_tokens, tok_per_s, context_tokens}
+usage            {prompt_tokens, completion_tokens, tok_per_s, context_tokens, context_parts}  # parts: estimated tokens by kind; for older replies worked out when the chat is read
 context_trimmed  {count}
 compacting       {}                                                 # summing up older messages
 compacted        {summary}                                          # null: it didn't work

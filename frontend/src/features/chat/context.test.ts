@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contextNotes } from "./derive";
+import { contextNotes, contextTip, contextUse } from "./derive";
 import type { Msg } from "./store";
 
 const reply = (over: Partial<Msg>): Msg => ({
@@ -43,5 +43,32 @@ describe("contextNotes", () => {
     expect(contextNotes(reply({ contextTrimmed: 3 }), null)).toEqual([
       "3 older tool calls shortened to fit",
     ]);
+  });
+});
+
+describe("the context meter", () => {
+  it("lists what fills the context", () => {
+    const parts = { system: 2000, tools: 6000, messages: 65, replies: 1700 };
+    const m = reply({ usage: { ...usage(9765), context_parts: parts } });
+    expect(contextUse([m])).toEqual({ used: 9765, parts });
+    expect(contextTip(9765, 524_000, parts).split("\n").slice(1)).toEqual([
+      "System prompt\t~2k",
+      "Tool definitions\t~6k",
+      "Your messages and files\t~65",
+      "Replies\t~1.7k",
+      "Free\t514k",
+    ]);
+  });
+
+  it("says when the system prompt's share isn't known", () => {
+    expect(contextTip(500, null, { fixed: 0, replies: 400 }).split("\n").slice(1)).toEqual([
+      "System prompt and tools\tnot known",
+      "Replies\t~400",
+    ]);
+  });
+
+  it("shows only the total for replies from before that", () => {
+    expect(contextUse([reply({ usage: usage(50) })])).toEqual({ used: 50, parts: null });
+    expect(contextTip(50, 100, null)).toBe("Context: 50 of 100 tokens (50%)");
   });
 });

@@ -360,6 +360,7 @@ export function fromServer(m: ServerMessage): Msg | null {
       completion_tokens: s.completion_tokens ?? null,
       tok_per_s: s.tok_per_s ?? null,
       context_tokens: s.context_tokens ?? null,
+      context_parts: s.context_parts ?? null,
     };
   }
   return msg;
@@ -1209,6 +1210,7 @@ const chatState =
                   completion_tokens: ev.completion_tokens,
                   tok_per_s: ev.tok_per_s,
                   context_tokens: ev.context_tokens ?? null,
+                  context_parts: ev.context_parts ?? null,
                 };
                 patch(() => ({ usage }));
               }

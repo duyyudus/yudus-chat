@@ -1,6 +1,6 @@
 /** Streamed replies: `POST /chats/{id}/messages`, `/regenerate`, and `GET /chats/{id}/stream`. */
 
-import { errorFrom, type ServerMessage, type ToolCallStatus } from "./api";
+import { errorFrom, type ContextParts, type ServerMessage, type ToolCallStatus } from "./api";
 import { parseSse } from "./sse";
 
 export interface Usage {
@@ -8,6 +8,7 @@ export interface Usage {
   completion_tokens: number | null;
   tok_per_s: number | null;
   context_tokens?: number | null;
+  context_parts?: ContextParts | null;
 }
 
 export type ChatEvent =
