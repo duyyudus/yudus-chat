@@ -49,6 +49,7 @@ describe("sidebar groups", () => {
       pinned: false,
       work_dir: null,
       generating: false,
+      generating_id: null,
       needs_approval: false,
       created_at: d.toISOString(),
       updated_at: d.toISOString(),

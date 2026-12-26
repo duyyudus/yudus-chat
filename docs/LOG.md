@@ -6,6 +6,10 @@ The reports of the 32 reliability reviews aren't kept as files. Each is in git: 
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-26: "New reply" only for replies the user hasn't seen
+
+Leaving a chat right after its reply ended could put the "New reply" dot on it, with a notification if the window wasn't in front. The chat list said only that a chat was writing, not which reply, so a list from just before the end made a reply the user had watched look like news. The list now names the reply (`generating_id`), and one that had ended on screen when the user left is no news.
+
 ## 2026-12-25: Fork a chat from a reply
 
 "Fork into a new chat" under a reply opens a new chat with the same history up to there. How it works: "Forking a chat" in the brief.

@@ -312,6 +312,7 @@ async def list_chats(request: Request, q: str | None = None) -> list[dict[str, A
             {
                 **c.summary(),
                 "generating": gen is not None,
+                "generating_id": gen.message_id if gen else None,
                 "needs_approval": gen is not None and bool(gen.approvals.pending()),
             }
         )

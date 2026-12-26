@@ -317,6 +317,41 @@ def test_conveniences(base_url: str) -> None:
             page.screenshot(path=path)
 
 
+def test_a_reply_that_was_seen_to_end_is_not_new(base_url: str) -> None:
+    """The chat list may still say that it is being written when the user leaves the chat."""
+    from playwright.sync_api import expect
+
+    late = True
+
+    def chats(route: Any) -> None:
+        if route.request.method != "GET":
+            route.continue_()
+            return
+        rows = httpx.get(f"{base_url}/api/chats").json()
+        for row in rows if late else []:
+            [*_, reply] = httpx.get(f"{base_url}/api/chats/{row['id']}").json()["messages"]
+            row |= {"generating": True, "generating_id": reply["id"]}
+        route.fulfill(json=rows)
+
+    with open_app(base_url) as page:
+        page.route(re.compile(r"/api/chats(\?.*)?$"), chats)
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        box = page.get_by_role("textbox", name="Message")
+        box.fill("Where does tea come from?")
+        box.press("Enter")
+        nav = page.get_by_role("navigation")
+        expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+        expect(nav).to_contain_text("Tea origins")
+        expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
+        nav.get_by_role("button", name="New chat").first.click()
+        writing = nav.get_by_role("img", name="Writing a reply")
+        expect(writing).to_be_visible()
+        late = False
+        expect(writing).to_have_count(0)
+        page.wait_for_timeout(500)
+        expect(nav.get_by_role("img", name="New reply")).to_have_count(0)
+
+
 def test_attach_documents(base_url: str) -> None:
     from playwright.sync_api import expect
 

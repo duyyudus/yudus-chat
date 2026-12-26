@@ -25,6 +25,10 @@ export const useNotify = create<{ enabled: boolean; set: (enabled: boolean) => v
 /** Other chats whose reply finished since they were last open. */
 export const useUnseen = create<{ ids: string[] }>()(() => ({ ids: [] }));
 
+/** Per chat, the messages that were finished when the user last left it. The chat list may still
+ * say that one of them is being written: that it no longer is, then, is no news. */
+const seenOver = new Map<string, ReadonlySet<string>>();
+
 export type NewsKind = "finished" | "failed" | "approval";
 interface News {
   kind: NewsKind;
@@ -74,11 +78,13 @@ export async function enableNotifications(): Promise<string | null> {
   return null;
 }
 
-/** What changed in chats other than the open one, between two versions of the chat list. */
+/** What changed in chats other than the open one, between two versions of the chat list. `over`:
+ * the replies the user saw the end of, per chat. */
 export function listNews(
   prev: ChatSummary[],
   next: ChatSummary[],
   openId: string | null | undefined,
+  over: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
 ): News[] {
   const before = new Map(prev.map((c) => [c.id, c]));
   const news: News[] = [];
@@ -86,6 +92,7 @@ export function listNews(
     const old = before.get(c.id);
     if (!old || c.id === openId) continue;
     if (old.generating && !c.generating) {
+      if (old.generating_id && over.get(c.id)?.has(old.generating_id)) continue;
       news.push({ kind: "finished", chatId: c.id, title: c.title });
     } else if (c.needs_approval && !old.needs_approval) {
       news.push({ kind: "approval", chatId: c.id, title: c.title });
@@ -107,7 +114,7 @@ export function useChatListNews() {
   const last = useRef<ChatSummary[]>([]);
   useEffect(() => {
     if (!data || data === last.current) return;
-    const news = listNews(last.current, data, openId);
+    const news = listNews(last.current, data, openId, seenOver);
     last.current = data;
     for (const n of news) announce(n);
     const done = news.filter((n) => n.kind === "finished").map((n) => n.chatId);
@@ -135,6 +142,10 @@ function announceReply(s: ChatState, prev: ChatState, chatId: string, title: str
 export function watchOpenChat() {
   useChat.subscribe((s, prev) => {
     const chat = s.chat;
+    if (prev.chat && prev.chat.id !== chat?.id) {
+      const over = Object.values(prev.messages).filter((m) => m.status !== "streaming");
+      seenOver.set(prev.chat.id, new Set(over.map((m) => m.id)));
+    }
     if (!chat) return;
     if (chat.id !== prev.chat?.id) {
       useUnseen.setState((u) =>

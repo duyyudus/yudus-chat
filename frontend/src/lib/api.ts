@@ -228,6 +228,8 @@ export interface ChatSummary {
   pinned: boolean;
   /** A reply is being written, and whether it waits for the user to allow a tool. */
   generating: boolean;
+  /** That reply. */
+  generating_id: string | null;
   needs_approval: boolean;
   created_at: string;
   updated_at: string;

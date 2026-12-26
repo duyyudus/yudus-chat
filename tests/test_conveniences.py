@@ -167,6 +167,7 @@ def test_list_says_which_chats_are_writing(client: TestClient) -> None:
 
     def state() -> tuple[bool, bool]:
         row = client.get("/api/chats").json()[0]
+        assert row["generating_id"] == ("m" if row["generating"] else None)
         return row["generating"], row["needs_approval"]
 
     async def waits(gen: Generation) -> None:
