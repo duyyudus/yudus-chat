@@ -15,7 +15,7 @@ Events, beyond the plain streaming ones:
                  # such as a diff) with needs_approval
     tool_result  {call_id, ok, status, summary, meta, duration_ms, cached}
     compacting   {}  # the conversation's older part is being summarised, to fit the context…
-    compacted    {summary}  # …and this stands for it now (null: it didn't work out)
+    compacted    {summary, before, after}  # …and this stands for it now (null: it didn't work out)
 
 `call_id` is unique in the reply. Models may reuse ids or give none, so what they gave is kept
 apart (`provider_id`) and only used in requests.
@@ -43,7 +43,7 @@ from typing import Any
 import httpx
 
 from .compact import with_summary
-from .context_fit import ContextFit, tools_chars
+from .context_fit import WORTH_SUMMARY, ContextFit, message_chars, tools_chars
 from .endpoint_store import Endpoint
 from .lifecycle import Phase, Run
 from .llm.client import ContextFullError, UpstreamError, new_call_id, stream_chat
@@ -105,6 +105,8 @@ class ReplyState:
         # rounds (compact.py). All of it is still kept with the chat.
         self.summary: str | None = None
         self.compacted = 0
+        # About how many tokens the request had before and after that.
+        self.compacted_sizes: dict[str, int] = {}
 
     def add(self, event: str, text: str) -> None:
         if event == "reasoning_delta":
@@ -587,35 +589,51 @@ async def run_loop(
             await emit("tool_status", {"call_id": call_id, "status": "queued"})
         return answer
 
-    async def squeeze(messages: list[dict[str, Any]]) -> bool:
+    async def squeeze(messages: list[dict[str, Any]], refused: bool = False) -> bool:
         """Put a summary in place of the older part of `messages`, all of the conversation. False
-        if that isn't possible."""
+        if that isn't possible or doesn't make it shorter. `refused`: the server didn't take it as
+        it is, so any gain is worth a try."""
         nonlocal base_messages, squeezed_at
         open_rounds = len(state.rounds) - state.compacted
         cut = max(open_rounds - KEEP_ROUNDS, 0)
         head = 1 if base_messages[0].get("role") == "system" else 0
-        end = len(base_messages) + sum(
-            1 + len(r.calls) for r in state.rounds[state.compacted : state.compacted + cut]
-        )
+        at = len(base_messages) - 1  # the message being answered, which stays as it is
+        # The notes are on it too only if they are on what was done about it.
+        end = at + (1 if cut else 0)
+        end += sum(1 + len(r.calls) for r in state.rounds[state.compacted : state.compacted + cut])
         # Once per round: if it didn't help, it won't the next time either.
-        if compact is None or squeezed_at == len(state.rounds) or end - head < 2:
+        if compact is None or squeezed_at == len(state.rounds) or end <= head:
+            return False
+        older = fit.apply(messages)[0][head:end]
+        gain = sum(message_chars(m) for i, m in enumerate(older, head) if i != at)
+        size = (fit.context_len or 0) * fit.chars_per_token
+        if not refused and gain < WORTH_SUMMARY * size:
             return False
         squeezed_at = len(state.rounds)
         await emit("compacting", {})
         started = time.perf_counter()
-        summary = await compact(fit.apply(messages)[0][head:end], cut)
+        before = fit.tokens(messages, extra)
+        summary = await compact(older, cut)
         ms = round((time.perf_counter() - started) * 1000)
-        run.record("compacted", ok=summary is not None, rounds=cut, ms=ms)
-        if summary is None:
+        after = 0
+        if summary is not None:
+            shorter = [*base_messages[:head], with_summary(summary, asked)]
+            rest = [r.to_json() for r in state.rounds[state.compacted + cut :]]
+            gone = sum(1 for m in messages[head:end] if m.get("role") == "tool")
+            after = fit.tokens(shorter + round_messages(rest, reasoning=True), extra, gone)
+        ok = summary is not None and after < before
+        run.record("compacted", ok=ok, rounds=cut, ms=ms, before=before, after=after)
+        if not ok:
             await emit("compacted", {"summary": None})
             return False
         state.summary = summary
         state.compacted += cut
-        base_messages = [*base_messages[:head], with_summary(summary, asked)]
-        fit.dropped(sum(1 for m in messages[head:end] if m.get("role") == "tool"))
+        state.compacted_sizes = {"before": before, "after": after}
+        base_messages = shorter
+        fit.dropped(gone)
         if progress:
             await progress()
-        await emit("compacted", {"summary": summary})
+        await emit("compacted", {"summary": summary, **state.compacted_sizes})
         return True
 
     runner = CallRunner(tools, ctx, approve, ask, report, running)
@@ -691,7 +709,7 @@ async def run_loop(
             run.record("context_full", tokens=exc.prompt_tokens, limit=exc.n_ctx)
             if streamed:
                 raise
-            if fit.refused(everything, exc, extra) or await squeeze(everything):
+            if fit.refused(everything, exc, extra) or await squeeze(everything, refused=True):
                 continue
             raise
         except UpstreamError as exc:

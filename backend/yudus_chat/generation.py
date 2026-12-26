@@ -52,6 +52,7 @@ from .folder_prompt import folder_prompt
 from .helper import helper_tools, make_runner, reach, with_helpers
 from .lifecycle import Phase, Run
 from .llm.client import UpstreamError, complete
+from .llm.thinking import think_fields
 from .settle import to_end, unbroken
 from .tools import run_command
 from .tools.draw import drawings
@@ -103,23 +104,6 @@ def effective_params(
 # --- thinking control ------------------------------------------------------------------
 
 THINK_MODES = ("auto", "on", "off")
-
-
-def think_fields(mode: str | None, model_id: str, kind: str | None) -> dict[str, Any]:
-    """Request fields that switch thinking on or off. "auto" (or unset) sends nothing.
-
-    - gpt-oss: `reasoning_effort` low / high (it can't be switched off).
-    - Ollama: `reasoning_effort` none / high (its OpenAI API maps it to `think`).
-    - Qwen3-style templates on llama.cpp, vLLM, LM Studio: `chat_template_kwargs.enable_thinking`.
-    """
-    if mode not in ("on", "off"):
-        return {}
-    on = mode == "on"
-    if "gpt-oss" in model_id.lower():
-        return {"reasoning_effort": "high" if on else "low"}
-    if kind == "ollama":
-        return {"reasoning_effort": "high" if on else "none"}
-    return {"chat_template_kwargs": {"enable_thinking": on}}
 
 
 WEB_GUIDANCE = (
@@ -1076,7 +1060,11 @@ async def run_reply(
             **({"context_trimmed": state.context_trimmed} if state.context_trimmed else {}),
         }
         if state.summary is not None:
-            stats["compaction"] = {"summary": state.summary, "rounds": state.compacted}
+            stats["compaction"] = {
+                "summary": state.summary,
+                "rounds": state.compacted,
+                **state.compacted_sizes,
+            }
         if ended:
             if "folder" in (reply.stats or {}):
                 stats["folder"] = reply.stats["folder"]
@@ -1224,24 +1212,26 @@ async def run_reply(
 
         def forget_instructions(left_out: int) -> None:
             rounds = [r.to_json() for r in state.rounds[state.compacted :]]
-            ctx.instructions_shown = instructions_shown(seen, rounds, left_out)
+            # Once summed up, the model sees none of the messages before this reply any more.
+            shown = seen if state.summary is None else []
+            ctx.instructions_shown = instructions_shown(shown, rounds, left_out)
 
         async def summarise(messages: list[dict[str, Any]], rounds: int) -> str | None:
-            nonlocal seen
             log.info("Summarising the older part of a conversation that got too long")
             done = [r.to_json() for r in state.rounds]
-            text = await compact.write(
+            return await compact.write(
                 http,
                 ep,
                 model,
                 messages,
-                compact.facts(history, done, uncertain_calls(history)),
+                compact.facts(
+                    history, done, uncertain_calls(history), fit.context_len, fit.chars_per_token
+                ),
                 context_len=fit.context_len,
+                chars_per_token=fit.chars_per_token,
+                kind=(model_info or {}).get("kind"),
                 seconds=float((settings.get("timeouts") or {}).get("first_token") or 600),
             )
-            if text is not None:
-                seen = []  # the model sees none of it any more
-            return text
 
         fit = ContextFit(
             (model_info or {}).get("context_len"), left_out, chars_per_token, forget_instructions

@@ -258,7 +258,7 @@ export interface MessageStats {
   context_trimmed?: number;
   /** The older part of the conversation (and the reply's first `rounds`) as the model sees it from
    * this reply on: a summary, because all of it didn't fit. */
-  compaction?: { summary: string; rounds: number };
+  compaction?: Compaction & { rounds: number };
   /** The picked folder the reply worked in, "" for the chat's own; not known for older ones. */
   folder?: string;
   /** The user undid this reply's file changes: when, and which files it had changed. */
@@ -533,6 +533,14 @@ export const keepChat = (id: string, attempt: number) =>
 /** A new saved chat with this one's history up to a reply. */
 export const forkChat = (id: string, messageId: string) =>
   apiPost<ChatMeta>(`/chats/${id}/fork`, { message_id: messageId });
+/** What stands for the older messages, and about how many tokens the request had before and after
+ * (not known for older chats). */
+export interface Compaction {
+  summary: string;
+  before?: number;
+  after?: number;
+}
+
 /** A summary of the chat's active branch, to start a new chat from. Can take a while. */
 export const summarizeChat = (id: string) =>
   apiPost<{ summary: string; title: string }>(`/chats/${id}/summary`);

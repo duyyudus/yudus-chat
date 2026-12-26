@@ -963,6 +963,7 @@ async def summarize_chat(request: Request, chat_id: str) -> dict[str, Any]:
             history,
             context_len=info.get("context_len"),
             seconds=seconds,
+            kind=info.get("kind"),
         )
     except UpstreamError as exc:
         raise HTTPException(502, f"Couldn't write the summary: {exc}") from exc

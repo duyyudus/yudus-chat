@@ -8,8 +8,8 @@ outcome is uncertain. A conversation that fills the context doesn't fit in the r
 summary, so it is summed up in parts, each with the notes on the parts before it.
 
 Nothing is deleted. The summary is saved with the reply that needed it
-(`stats.compaction = {summary, rounds}`), so it holds for the branches that contain that reply, and
-the chat still shows everything.
+(`stats.compaction = {summary, rounds, before, after}`), so it holds for the branches that contain
+that reply, and the chat still shows everything.
 """
 
 from __future__ import annotations
@@ -26,10 +26,12 @@ from .chat_store import Message
 from .endpoint_store import Endpoint
 from .llm.client import UpstreamError
 from .summary import (
+    CHARS_PER_TOKEN,
     DEFAULT_CONTEXT,
     attachment_names,
     budget_for,
     fit_transcript,
+    second_try_tokens,
     shorten,
     write_summary,
 )
@@ -61,10 +63,14 @@ INTRO = (
     "relying on memory.]"
 )
 OUTRO = "[End of the notes. The user's message you are answering:]"
-NOTES_TOKENS = 2_500  # at most, for the notes on one part
+NOTES_TOKENS = 2_500  # at most, for the notes on one part…
+WRITING_TOKENS = 8_000  # …and with the thinking of a model that can't be stopped from it
+# Kept of the reply before the message being answered: at most this, and this share of the context.
+LAST_REPLY_CHARS = 12_000
+LAST_REPLY_SHARE = 0.15
 MAX_PARTS = 8
 # What is kept of a message, tried in turn until the conversation fits in that many parts.
-MESSAGE_CHARS = (200_000, 50_000, 20_000, 6_000)
+MESSAGE_CHARS = (10_000_000, 200_000, 50_000, 20_000, 6_000)
 RESULT_CHARS = 1_500  # kept of a tool result, for the model that writes the notes
 ARGUMENT_CHARS = 400
 ASKED_CHARS = 1_000  # kept of each earlier message of the user
@@ -196,8 +202,36 @@ def _calls(rounds: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     return [c for r in rounds for c in r.get("calls") or []]
 
 
+def _last_reply(history: list[Message], limit: int) -> str:
+    """The last reply that the model sees (generation.build_messages), word for word: the message
+    being answered is often about it ("make the second line shorter")."""
+    for m in reversed(history):
+        text, stats = m.text().strip(), m.stats or {}
+        broken = stats.get("status") in ("error", "streaming")
+        if m.role != "assistant" or not (m.tool_calls or (text and not broken)):
+            continue
+        if not text:
+            return ""  # it ended among its tool calls: an older one isn't what the user means
+        notes = [
+            *(["it was cut short"] if broken or stats.get("status") == "stopped" else []),
+            *(
+                ["the user has undone changes to files that it made"]
+                if stats.get("undone") or stats.get("undone_part")
+                else []
+            ),
+        ]
+        note = f" ({'; '.join(notes)})" if notes else ""
+        head = f"### Your last reply before the user's message, word for word{note}"
+        return f"{head}\n\n{shorten(text, limit)}"
+    return ""
+
+
 def facts(
-    history: list[Message], rounds: list[dict[str, Any]], uncertain: list[dict[str, Any]]
+    history: list[Message],
+    rounds: list[dict[str, Any]],
+    uncertain: list[dict[str, Any]],
+    context_len: int | None = None,
+    chars_per_token: float | None = None,
 ) -> str:
     """What the app itself knows of the conversation: `history` ends with the message being
     answered, and `rounds` are those of the reply to it."""
@@ -236,6 +270,9 @@ def facts(
             for c in uncertain[-10:]
         )
         parts.append(f"Interrupted calls, which may have done all, some or none of it:\n{lines}")
+    room = (context_len or DEFAULT_CONTEXT) * (chars_per_token or CHARS_PER_TOKEN)
+    if last := _last_reply(history, min(LAST_REPLY_CHARS, int(room * LAST_REPLY_SHARE))):
+        parts.append(last)
     return "## Facts from the app\n\n" + "\n\n".join(parts) if parts else ""
 
 
@@ -248,28 +285,37 @@ async def write(
     *,
     context_len: int | None,
     seconds: float,
+    chars_per_token: float | None = None,
+    kind: str | None = None,
 ) -> str | None:
     """Notes on `messages`, followed by `known` (`facts`). None if the model couldn't write them:
-    the reply goes on without, as far as it gets."""
-    tokens = min(NOTES_TOKENS, (context_len or DEFAULT_CONTEXT) // 5)
-    budget = budget_for(context_len, tokens)
+    the reply goes on without, as far as it gets. `chars_per_token`: as learned in this chat;
+    `kind`: the server software."""
+    tokens = min(WRITING_TOKENS, (context_len or DEFAULT_CONTEXT) // 5)
+    # What fits with a second try's longer answer too: a piece that doesn't fit is cut.
+    budget = budget_for(context_len, second_try_tokens(tokens, context_len))
+    # Other languages have fewer characters a token than the budget goes by.
+    dense = min(0.9 * (chars_per_token or CHARS_PER_TOKEN) / CHARS_PER_TOKEN, 1)
+    budget = int(budget * dense)
     # The notes so far go along with each part, at about 4 characters a token.
-    pieces = parts(messages, max(budget - 4 * tokens, budget // 2))
+    pieces = parts(messages, max(budget - 4 * min(NOTES_TOKENS, tokens), budget // 2))
     text = ""
     try:
         for n, piece in enumerate(pieces, 1):
             log.info("Summing up part %d of %d", n, len(pieces))
-            before = [f"Your notes on the part before this:\n{text}"] if text else []
+            # One text: if it has to be shortened after all, the middle goes, not all of the part.
+            before = f"Your notes on the part before this:\n{text}\n\n" if text else ""
             text = await write_summary(
                 http,
                 ep,
                 model,
-                [*before, piece],
+                [before + piece],
                 system=SYSTEM,
                 prompt=PROMPT,
                 context_len=context_len,
                 seconds=seconds,
                 tokens=tokens,
+                kind=kind,
             )
     except UpstreamError as exc:
         log.warning("The conversation couldn't be summarised: %s", exc)

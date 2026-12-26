@@ -19,11 +19,12 @@ import {
 import { BlobImage } from "@/components/BlobImage";
 import { Markdown } from "@/components/Markdown";
 import { FileLinkContext, useLinksIn } from "@/features/preview/store";
-import { attachmentUrl } from "@/lib/api";
+import { attachmentUrl, type Compaction } from "@/lib/api";
 import type { Sources } from "@/lib/citations";
 import { copyText } from "@/lib/clipboard";
 import { formatBytes } from "@/lib/files";
 import { focusComposer } from "@/lib/focus";
+import { formatTokens } from "@/lib/models";
 import { toPlainText } from "@/lib/plainText";
 import { contextNotes, replyText, waitLabel } from "./derive";
 import { continueInNewChat, useContinue } from "./continue";
@@ -422,21 +423,31 @@ function ContinueLink() {
   );
 }
 
-/** The dots before the first token (and between tool rounds), with the time waited so far. */
-/** Says that the model has a summary of the older conversation, and shows it. */
-function Compacted({ summary }: { summary: string }) {
+/** A line across the chat: from here on the model has a summary of the older messages. */
+function Compacted({ compacted }: { compacted: Compaction }) {
   const [open, setOpen] = useState(false);
+  const { summary, before, after } = compacted;
   return (
     <div className="flex flex-col gap-2">
       <button
         type="button"
         onClick={() => setOpen(!open)}
         aria-expanded={open}
-        className="flex items-center gap-1.5 self-start py-1 text-[13px] text-text-muted hover:text-text"
+        title="Older messages were summed up for the model, to make room. You still see all of them. Click for the summary."
+        className="flex w-full items-center gap-3 py-1 text-[13px] text-text-muted hover:text-text"
       >
-        <ChecklistIcon size={14} />
-        Older messages summed up for the model
-        <ChevronDownIcon size={12} strokeWidth={2.4} className={open ? "rotate-180" : ""} />
+        <span className="h-px flex-1 bg-border" />
+        <span className="flex items-center gap-1.5 tabular-nums">
+          <ChecklistIcon size={14} className="shrink-0" />
+          Compacted
+          {before && after ? ` · ~${formatTokens(before)} → ~${formatTokens(after)} tokens` : ""}
+          <ChevronDownIcon
+            size={12}
+            strokeWidth={2.4}
+            className={`shrink-0 ${open ? "rotate-180" : ""}`}
+          />
+        </span>
+        <span className="h-px flex-1 bg-border" />
       </button>
       {open && (
         <div className="reply border-l-2 border-border py-0.5 pl-3.5 text-[13.5px] text-text-muted">
@@ -447,6 +458,7 @@ function Compacted({ summary }: { summary: string }) {
   );
 }
 
+/** The dots before the first token (and between tool rounds), with the time waited so far. */
 function WaitingForModel({ progress }: { progress?: number }) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
@@ -642,6 +654,7 @@ function ReplyBody({
 
   return (
     <article className="flex flex-col gap-3" aria-busy={streaming}>
+      {message.compacted && <Compacted compacted={message.compacted} />}
       {segmentsOf(message.rounds).map((seg, i) => (
         <RoundView key={i} segment={seg} sources={sources} pictures={pictures} />
       ))}
@@ -653,7 +666,6 @@ function ReplyBody({
           live={streaming}
         />
       )}
-      {message.compacted && !message.compacting && <Compacted summary={message.compacted} />}
       {message.compacting && (
         <p role="status" className="thinking-shimmer py-1 text-[13px] text-text-muted">
           The conversation is getting too long: summing up the older part…

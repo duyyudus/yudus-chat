@@ -6,6 +6,27 @@ The reports of the 32 reliability reviews aren't kept as files. Each is in git: 
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-26: Automatic summing up, tried for real and fixed
+
+Summing up older messages when leaving out tool results isn't enough (`compact.py`) was built but never tried with a real model. Tried now with Muse-Glimmer on llama.cpp at 131,072 tokens: two pasted logs of 47,000 tokens each with facts hidden in them, an email the model wrote, then a third paste that filled the context and "repeat the email, changing only line 3". The first try failed badly: the model made up another email and knew none of the facts. What was wrong:
+
+- **Notes cut off in the middle of a sentence.** This model thinks even with thinking switched off, and that took most of the 2,500 tokens for the notes. Only empty notes were written again. Now it is also asked for low effort, which it follows, has up to 8,000 tokens, and notes that were cut off are written again with more room. "Continue in a new chat" had the same fault.
+- **The last reply was only in the notes**, while the next message is often about it. It now goes along word for word, up to 12,000 characters.
+- **The middle of any message over 200,000 characters was left out**, also when there was room for it.
+- By reading the code: a part too big for the request was left out whole when notes went before it, and parts didn't take into account that some languages have fewer characters a token.
+
+After that the same conversation went on correctly: the email with only line 3 changed, the contact's name, the standing instruction and all the facts asked for. The context went from about 106,000 tokens before the third paste to 30,000 with it. Writing the notes took 39 s (55 s before), and 24 s once the message being answered was left out of them.
+
+A review of this found more, now fixed: a summary request refused as too long could be sent again unchanged, up to five times; a summary could make the request longer (it is then not used, and not written at all when the older part is under 10 % of the context); the message being answered was summed up too, though it stays as it is; the "last reply" could be an older one when the last had failed; and Ollama and gpt-oss didn't get the switch for less thinking in the form they know.
+
+The small line "Older messages summed up for the model" was easy to miss. It is now a divider above the reply, "Compacted · ~125k → ~28.1k tokens", which opens the summary. Both sizes are estimates, saved with the summary; chats summed up before this show "Compacted" only.
+
+One conversation, run once with the final code and twice shortly before; a run just before it, still without the third fix, went well except for the contact's name.
+
+**Long jobs in a folder**, summed up in the middle of a reply: four chats, each reading 10 to 14 invoices one at a time with a comment on each, then writing a table of their codes and totals. Two of them did a second batch in the same chat. The app was told that the context is 18,000 or 20,000 tokens, so that it fills up in a minute or two; the server had 131,072. There were seven summaries: two within one reply (in two chats), one in each of two replies in a row (in one chat), and a single one. All 68 rows in the six tables were right, no invoice was read twice, and asked afterwards without opening a file, all four chats knew an early code, the files written and the user's rule. Nothing had to be fixed. The notes can call the step just before the kept rounds unfinished, as they don't cover those; the model wasn't misled by it.
+
+Not tried: such a job at the full 131,072 tokens, one that edits files or runs commands, and other models.
+
 ## 2026-12-26: Helpers search the web, four at once
 
 Helpers get `web_search` and `fetch_page`, also in temporary chats. Four work at once (a new setting, up to 8) where it was three, and they have as many rounds as a reply in a folder (100) where it was 40.

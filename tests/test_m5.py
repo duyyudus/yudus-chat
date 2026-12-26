@@ -16,8 +16,9 @@ from test_tools import make_pdf
 from yudus_chat import db as dbmod
 from yudus_chat.chat_store import Attachment, Chat, now
 from yudus_chat.endpoint_store import Endpoint
-from yudus_chat.generation import build_body, think_fields, user_content
+from yudus_chat.generation import build_body, user_content
 from yudus_chat.llm.discovery import discover, scan_localhost, server_root
+from yudus_chat.llm.thinking import least_thinking, think_fields
 from yudus_chat.main import create_app
 from yudus_chat.routes import chats
 
@@ -277,6 +278,12 @@ def test_think_fields_per_model_family() -> None:
     }
     assert think_fields("on", "openai/gpt-oss-20b", "vllm") == {"reasoning_effort": "high"}
     assert think_fields("off", "qwen3:8b", "ollama") == {"reasoning_effort": "none"}
+    # Notes and summaries: low effort too, for templates that can't switch it off.
+    assert least_thinking("qwen", "llamacpp") == {
+        "chat_template_kwargs": {"enable_thinking": False, "reasoning_effort": "low"}
+    }
+    assert least_thinking("gpt-oss-20b", "vllm") == {"reasoning_effort": "low"}
+    assert least_thinking("qwen3:8b", "ollama") == {"reasoning_effort": "none"}
 
 
 def test_build_body_layers_params_and_extra_body() -> None:

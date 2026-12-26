@@ -29,6 +29,7 @@ from yudus_chat import generation as gm
 from yudus_chat.agent_loop import NEVER_RAN_RESULT, UNCERTAIN_RESULT
 from yudus_chat.chat_store import Message, SqliteChats, now
 from yudus_chat.context_fit import ContextFit
+from yudus_chat.endpoint_store import Endpoint
 from yudus_chat.generation import ChatBusyError, Generation, Generations
 from yudus_chat.lifecycle import Phase, Run
 from yudus_chat.llm.client import UpstreamError, stream_chat
@@ -2287,17 +2288,21 @@ def full(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
 def test_a_summary_takes_the_place_of_older_messages(
     app: TestClient, llm: FakeLLM, cid: str, full: dict[str, bool]
 ) -> None:
-    llm.say("Green tea, called heliotrope.")
+    llm.say("Green tea, called heliotrope. " + "It is fine. " * 500)
     send(app, cid, "Which tea?")
+    llm.say("Water at 80 degrees, two minutes.")
+    send(app, cid, "How?")
     llm.title = "The user picked green tea."  # the answer to any request that isn't streamed
     llm.title_requests.clear()
     full["full"] = True
     llm.say("Brewed.")
     events = send(app, cid, "Brew it")
     assert [e for e, _ in events if e.startswith("compact")] == ["compacting", "compacted"]
-    assert "heliotrope" in str(llm.title_requests[0]["messages"])
+    asked = str(llm.title_requests[0]["messages"])
+    assert "heliotrope" in asked and "Brew it" not in asked  # that one stays as it is
     sent = str(llm.requests[-1]["messages"])
     assert "picked green tea" in sent and "Brew it" in sent and "heliotrope" not in sent
+    assert "Water at 80 degrees, two minutes." in sent  # the last reply, word for word
 
     # The next reply goes on from the summary; the chat still has every message.
     llm.say("Enjoy.")
@@ -2306,7 +2311,10 @@ def test_a_summary_takes_the_place_of_older_messages(
     assert "picked green tea" in sent and "Brewed." in sent and "heliotrope" not in sent
     messages = app.get(f"/api/chats/{cid}").json()["messages"]
     assert "heliotrope" in messages[1]["content"]
-    assert "green tea" in messages[3]["stats"]["compaction"]["summary"]
+    made = messages[5]["stats"]["compaction"]
+    assert "green tea" in made["summary"] and 0 < made["after"] < made["before"]
+    [(_, told)] = [e for e in events if e[0] == "compacted"]
+    assert told == {k: made[k] for k in ("summary", "before", "after")}
 
     # A branch from before it has nothing to do with it.
     llm.say("Black tea.")
@@ -2323,7 +2331,7 @@ def test_undo_of_what_a_summary_covers(
     for name in ("first.txt", "second.txt"):
         llm.reply(*call_chunks((name, "write_file", {"path": name, "content": "x\n"})))
         llm.say("Made it.")
-        send(app, cid, f"make {name}")
+        send(app, cid, f"make {name} " + "please " * 1_000)
         ids.append(app.get(f"/api/chats/{cid}").json()["messages"][-1]["id"])
     llm.title = "first.txt and second.txt were made."
     full["full"] = True
@@ -2367,10 +2375,86 @@ def test_a_long_conversation_is_summed_up_in_parts() -> None:
     assert " ".join(" ".join(pieces).split()) == " ".join(
         " ".join(f"User: {m['content']}" for m in said).split()
     )
+    # Nor of one very long message, if there is room for it.
+    one = [{"role": "user", "content": f"{long} heliotrope {long}"}]
+    assert "heliotrope" in "".join(compact.parts(one, 60_000))
+    assert len(one[0]["content"]) > 200_000
     # Far too long: the middle of long messages goes, but every message is there.
     pieces = compact.parts(said, 5_000)
     assert len(pieces) <= compact.MAX_PARTS
     assert all(f"end{n}" in "".join(pieces) for n in range(3))
+
+
+async def test_parts_are_smaller_where_a_token_has_fewer_characters(llm: FakeLLM) -> None:
+    endpoint = Endpoint("e", "e", LLM, None, True, "auto", 0, now())
+    said = [{"role": "user", "content": "word " * 6_000}]
+
+    async def sizes(chars_per_token: float) -> list[int]:
+        llm.title_requests.clear()
+        async with httpx.AsyncClient() as http:
+            assert await compact.write(
+                http,
+                endpoint,
+                "m",
+                said,
+                "",
+                context_len=8_000,
+                seconds=5,
+                chars_per_token=chars_per_token,
+            )
+        return [len(r["messages"][1]["content"]) for r in llm.title_requests]
+
+    usual, dense = await sizes(4.0), await sizes(1.5)
+    assert len(dense) > len(usual) and max(dense) < max(usual)
+
+
+def test_a_summary_that_makes_it_longer_is_not_used(
+    app: TestClient, llm: FakeLLM, cid: str, full: dict[str, bool]
+) -> None:
+    llm.say("Heliotrope.")
+    send(app, cid, "Which word?")
+    llm.title = "Notes longer than what they are on. " * 50
+    full["full"] = True
+    events = send(app, cid, "Go on")
+    assert ("compacted", {"summary": None}) in events and events[-1][0] == "done"
+    sent = str(llm.requests[-1]["messages"])
+    assert "Which word?" in sent and "Notes longer" not in sent
+    last = app.get(f"/api/chats/{cid}").json()["messages"][-1]
+    assert "compaction" not in last["stats"]
+
+
+def test_no_summary_when_the_new_message_is_what_fills_the_context(
+    app: TestClient, llm: FakeLLM, cid: str, full: dict[str, bool]
+) -> None:
+    ep = app.get("/api/endpoints").json()[0]["id"]
+    app.put(f"/api/models/{ep}/m", json={"context_len": 8_000})
+    send(app, cid, "Hello")
+    llm.title_requests.clear()
+    full["full"] = True
+    events = send(app, cid, "x " * 12_000)
+    assert not [e for e, _ in events if e.startswith("compact")]
+    assert not [r for r in llm.title_requests if "handover notes" in str(r)]
+
+
+def test_the_last_reply_is_the_one_the_model_sees() -> None:
+    def msg(role: str, content: str, status: str = "done", **kw: Any) -> Message:
+        stats = {"status": status, **kw.pop("stats", {})}
+        return Message("x", "c", None, role, content, created_at="", stats=stats, **kw)
+
+    def last(*more: Message) -> str:
+        history = [msg("user", "a"), msg("assistant", "First."), msg("user", "b"), *more]
+        return compact._last_reply(history, 1_000)
+
+    calls = [{"calls": [{"name": "t"}]}]
+    assert last(msg("assistant", "Second.")).endswith("word for word\n\nSecond.")
+    # A failed reply isn't sent to the model, unless its tools did something.
+    assert last(msg("assistant", "Sec", "error")).endswith("First.")
+    assert last(msg("assistant", "", "stopped")).endswith("First.")
+    assert "cut short)\n\nSec" in last(msg("assistant", "Sec", "error", tool_calls=calls))
+    # Stopped among its calls: the one before is not the last.
+    assert last(msg("assistant", "", "stopped", tool_calls=calls)) == ""
+    undone = msg("assistant", "Made it.", stats={"undone": {"files": ["a"]}})
+    assert "undone changes to files" in last(undone)
 
 
 def test_each_part_gets_the_notes_so_far(

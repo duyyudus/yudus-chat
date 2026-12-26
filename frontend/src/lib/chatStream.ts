@@ -64,7 +64,7 @@ export type ChatEvent =
   /** The conversation is full: the model sums up its older part. Then `compacted`, with null if
    * that didn't work. */
   | { type: "compacting" }
-  | { type: "compacted"; summary: string | null }
+  | { type: "compacted"; summary: string | null; before?: number; after?: number }
   /** Stop was asked for; `done` follows once nothing of the reply runs any more. */
   | { type: "stopping" }
   /** llama.cpp: prompt tokens read so far, of those not already cached. */

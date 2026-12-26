@@ -46,6 +46,7 @@ MIN_TEXT = 2 * len(LEFT_OUT_TEXT)
 START = 0.8  # share of the context at which results are left out…
 TARGET = 0.6  # …until it is down to this
 FULL = 0.9  # if it is still above this, the older part is summarised (compact.py)
+WORTH_SUMMARY = 0.1  # …unless that is less than this: notes on it would take as much
 WORTH = 0.05  # not for less than this: the server would read the prompt again for nothing
 
 CHARS_PER_TOKEN = 3.5  # until the server has said how many tokens a request had
@@ -176,11 +177,14 @@ class ContextFit:
         self.on_change = on_change
         self._sent: dict[str, int] = {}  # characters in the last request (request_parts)
 
-    def apply(self, messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
-        """The messages without what is left out, and how many results this reply added to it."""
+    def apply(
+        self, messages: list[dict[str, Any]], gone: int = 0
+    ) -> tuple[list[dict[str, Any]], int]:
+        """The messages without what is left out, and how many results this reply added to it.
+        `gone`: this many of the conversation's first results aren't among them (`dropped`)."""
         out = list(messages)
         new = 0
-        for n, t in enumerate(_trims(messages)[: self.left_out]):
+        for n, t in enumerate(_trims(messages)[: max(self.left_out - gone, 0)]):
             if t.result:
                 out[t.at] = {**messages[t.at], "content": TRIMMED_RESULT}
             if t.call:
@@ -191,7 +195,7 @@ class ContextFit:
                     "function": {**calls[k]["function"], "arguments": t.arguments},
                 }
                 out[at] = {**out[at], "tool_calls": calls}
-            new += n >= self._before and bool(t.saved)
+            new += n >= self._before - gone and bool(t.saved)
         return out, new
 
     def _leave_out(self, messages: list[dict[str, Any]], chars: float, least: float = 0) -> bool:
@@ -214,8 +218,12 @@ class ContextFit:
             self.on_change(upto)
         return True
 
-    def _size(self, messages: list[dict[str, Any]], extra: int) -> int:
-        return extra + sum(message_chars(m) for m in self.apply(messages)[0])
+    def _size(self, messages: list[dict[str, Any]], extra: int, gone: int = 0) -> int:
+        return extra + sum(message_chars(m) for m in self.apply(messages, gone)[0])
+
+    def tokens(self, messages: list[dict[str, Any]], extra: int = 0, gone: int = 0) -> int:
+        """About how many tokens a request with these messages has. `gone`: see `apply`."""
+        return round(self._size(messages, extra, gone) / self.chars_per_token)
 
     def make_room(self, messages: list[dict[str, Any]], extra: int = 0) -> None:
         """Before a request: leave results out if it would fill most of the context. `extra`:

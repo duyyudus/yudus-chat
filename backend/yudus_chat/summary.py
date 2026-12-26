@@ -16,7 +16,8 @@ import httpx
 
 from .chat_store import Message
 from .endpoint_store import Endpoint
-from .llm.client import ContextFullError, UpstreamError, complete
+from .llm.client import ContextFullError, UpstreamError, complete_or_cut
+from .llm.thinking import least_thinking
 
 log = logging.getLogger("yudus_chat.summary")
 
@@ -34,7 +35,8 @@ SUMMARY_PROMPT = (
     "</conversation>"
 )
 MAX_SUMMARY_TOKENS = 1500
-# For the second try, when a model that can't stop thinking spent the first one's tokens on it.
+# For the second try, when a model that can't stop thinking spent the first one's tokens on it and
+# wrote nothing, or only the start.
 THINKING_TOKENS = 8000
 DEFAULT_CONTEXT = 32_768  # when the model's context size isn't known
 CHARS_PER_TOKEN = 3  # cautious: most text is nearer 4
@@ -116,16 +118,22 @@ def budget_for(context_len: int | None, reply: int = MAX_SUMMARY_TOKENS) -> int:
     return max(room, 500) * CHARS_PER_TOKEN
 
 
-def smaller_budget(budget: int, exc: ContextFullError) -> int:
-    """The next try's budget after the server said the request didn't fit.
+def second_try_tokens(tokens: int, context_len: int | None) -> int:
+    """Room for a longer answer; `tokens` again if the context has no more to give."""
+    room = (context_len or DEFAULT_CONTEXT) // 3
+    return max(tokens, min(max(THINKING_TOKENS, 2 * tokens), room))
+
+
+def smaller_budget(size: int, exc: ContextFullError, reply: int = MAX_SUMMARY_TOKENS) -> int:
+    """The next try's budget after the server said a transcript of `size` characters didn't fit.
 
     When the server gives both sizes (llama.cpp does), scale by how far over it was, with room
     for the summary; else halve.
     """
     if exc.prompt_tokens and exc.n_ctx and exc.prompt_tokens > 0:
-        room = max(exc.n_ctx - MAX_SUMMARY_TOKENS - 600, 200)
-        return min(int(budget * room / exc.prompt_tokens * 0.9), budget * 9 // 10)
-    return budget // 2
+        room = max(exc.n_ctx - reply - 600, 200)
+        return min(int(size * room / exc.prompt_tokens * 0.9), size * 9 // 10)
+    return size // 2
 
 
 def clean_summary(raw: str) -> str:
@@ -135,19 +143,26 @@ def clean_summary(raw: str) -> str:
 
 
 async def complete_without_thinking(
-    http: httpx.AsyncClient, ep: Endpoint, body: dict[str, Any], seconds: float
-) -> str:
-    """`complete` with thinking switched off; sent again without the switch if it's refused."""
-    body = {**body, "chat_template_kwargs": {"enable_thinking": False}}
+    http: httpx.AsyncClient,
+    ep: Endpoint,
+    body: dict[str, Any],
+    seconds: float,
+    kind: str | None = None,
+) -> tuple[str, bool]:
+    """`complete_or_cut` with thinking switched off, or low where it can't be; sent again without
+    the switches if they are refused. `kind`: the server software."""
+    switches = least_thinking(body["model"], kind)
+    body = {**body, **switches}
     try:
-        return await complete(http, ep, body, seconds)
+        return await complete_or_cut(http, ep, body, seconds)
     except ContextFullError:
         raise
     except UpstreamError as exc:
         if not str(exc).startswith(("HTTP 400", "HTTP 422")):
             raise
-        body.pop("chat_template_kwargs")
-        return await complete(http, ep, body, seconds)
+        for k in switches:
+            body.pop(k)
+        return await complete_or_cut(http, ep, body, seconds)
 
 
 async def summarize(
@@ -158,10 +173,17 @@ async def summarize(
     *,
     context_len: int | None = None,
     seconds: float = 600.0,
+    kind: str | None = None,
 ) -> str:
     """The summary text. Raises UpstreamError (ContextFullError if nothing fits)."""
     return await write_summary(
-        http, ep, model, transcript_turns(history), context_len=context_len, seconds=seconds
+        http,
+        ep,
+        model,
+        transcript_turns(history),
+        context_len=context_len,
+        seconds=seconds,
+        kind=kind,
     )
 
 
@@ -176,6 +198,7 @@ async def write_summary(
     context_len: int | None = None,
     seconds: float = 600.0,
     tokens: int = MAX_SUMMARY_TOKENS,
+    kind: str | None = None,
 ) -> str:
     """Ask the model to sum up a transcript, shortened to what fits, in at most `tokens`. Raises
     UpstreamError."""
@@ -183,32 +206,45 @@ async def write_summary(
         raise UpstreamError("There's nothing to summarise yet.")
     budget = budget_for(context_len, tokens)
     max_tokens = tokens
-    for _ in range(5):
+    more_room = False
+    started = ""  # an answer that was cut off: better than none
+    refused = 0
+    while refused < 5:
+        transcript = fit_transcript(turns, budget)
         body = {
             "model": model,
             "messages": [
                 {"role": "system", "content": system},
                 {
                     "role": "user",
-                    "content": prompt.format(transcript=fit_transcript(turns, budget)),
+                    "content": prompt.format(transcript=transcript),
                 },
             ],
             "max_tokens": max_tokens,
             "temperature": 0.3,
         }
         try:
-            text = clean_summary(await complete_without_thinking(http, ep, body, seconds))
+            raw, cut = await complete_without_thinking(http, ep, body, seconds, kind)
         except ContextFullError as exc:
-            budget = smaller_budget(budget, exc)
+            refused += 1
+            if exc.n_ctx:
+                context_len = min(context_len or exc.n_ctx, exc.n_ctx)
+                max_tokens = min(max_tokens, max(context_len // 3, 1))
+            # From what was sent: the budget may have been far more.
+            budget = smaller_budget(min(budget, len(transcript)), exc, max_tokens)
             log.info("summary didn't fit; trying %s characters", budget)
             continue
-        if not text and max_tokens == tokens:
-            max_tokens = max(
-                tokens + 1, min(THINKING_TOKENS, (context_len or DEFAULT_CONTEXT) // 3)
-            )
+        text = clean_summary(raw)
+        longer = second_try_tokens(max_tokens, context_len)
+        if (cut or not text) and not more_room and longer > max_tokens:
+            more_room, started = True, text
+            log.info("summary cut off or empty; trying again with more room")
+            max_tokens = longer
             budget = min(budget, budget_for(context_len, max_tokens))
             continue
-        if not text:
+        if not (text or started):
             raise UpstreamError("The model wrote an empty summary. Try again.")
-        return text
+        return text or started
+    if started:
+        return started
     raise ContextFullError("Even a shortened transcript doesn't fit in the model's context.")

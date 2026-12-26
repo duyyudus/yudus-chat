@@ -3380,7 +3380,9 @@ describe("chat store", () => {
               c.enqueue(ev("compacting", {}));
               c.enqueue(ev("tool_call", { round: 0, call_id: "t1", name: "x__a", arguments: {} }));
               await gate;
-              c.enqueue(ev("compacted", { summary: "Earlier: tea." }));
+              c.enqueue(
+                ev("compacted", { summary: "Earlier: tea.", before: 118_000, after: 30_000 }),
+              );
               c.enqueue(ev("stopping", {}));
               const cut = { call_id: "t1", ok: false, status: "unknown", summary: "Interrupted" };
               c.enqueue(ev("tool_result", { ...cut, meta: {} }));
@@ -3400,7 +3402,10 @@ describe("chat store", () => {
     end();
     await sending;
     const reply = state().messages["a1"]!;
-    expect(reply).toMatchObject({ compacting: false, compacted: "Earlier: tea." });
+    expect(reply).toMatchObject({
+      compacting: false,
+      compacted: { summary: "Earlier: tea.", before: 118_000, after: 30_000 },
+    });
     expect(reply.rounds[0]!.calls[0]!.status).toBe("unknown");
     expect(state().stopping).toBe(false);
   });

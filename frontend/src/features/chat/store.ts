@@ -34,6 +34,7 @@ import {
   isNotSaved,
   isRefusal,
   undoReply,
+  type Compaction,
 } from "@/lib/api";
 import { streamChat, type ChatEvent, type StreamRequest, type Usage } from "@/lib/chatStream";
 import type { PendingFile } from "@/lib/files";
@@ -107,7 +108,7 @@ export interface Msg {
   /** Older tool results left out of the request to fit the context. */
   contextTrimmed?: number;
   /** What the model has of the older conversation from this reply on, instead of all of it. */
-  compacted?: string;
+  compacted?: Compaction;
   /** The model is summing up the older conversation. */
   compacting?: boolean;
   /** While waiting: how much of the prompt the server has read (0 to 1), if it says. */
@@ -354,7 +355,10 @@ export function fromServer(m: ServerMessage): Msg | null {
   if (s.error) msg.error = s.error;
   if (s.finish_reason) msg.finishReason = s.finish_reason;
   if (s.context_trimmed) msg.contextTrimmed = s.context_trimmed;
-  if (s.compaction) msg.compacted = s.compaction.summary;
+  if (s.compaction) {
+    const { summary, before, after } = s.compaction;
+    msg.compacted = { summary, before, after };
+  }
   if (s.undone) msg.undone = true;
   if (s.forked) msg.forked = true;
   if (s.folder !== undefined) msg.folder = s.folder;
@@ -1251,7 +1255,9 @@ const chatState =
               if (replyId) {
                 patch(() => ({
                   compacting: false,
-                  ...(ev.summary ? { compacted: ev.summary } : {}),
+                  ...(ev.summary
+                    ? { compacted: { summary: ev.summary, before: ev.before, after: ev.after } }
+                    : {}),
                 }));
               }
               break;

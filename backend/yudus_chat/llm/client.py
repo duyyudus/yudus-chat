@@ -412,6 +412,13 @@ async def complete(
     client: httpx.AsyncClient, ep: Endpoint, body: dict[str, Any], seconds: float = 30.0
 ) -> str:
     """One non-streamed completion; returns the reply text with any `<think>` part removed."""
+    return (await complete_or_cut(client, ep, body, seconds))[0]
+
+
+async def complete_or_cut(
+    client: httpx.AsyncClient, ep: Endpoint, body: dict[str, Any], seconds: float = 30.0
+) -> tuple[str, bool]:
+    """`complete`, and whether the text was cut off at `max_tokens`."""
     url = f"{api_base(ep.base_url)}/chat/completions"
     try:
         r = await client.post(
@@ -424,9 +431,11 @@ async def complete(
             f"HTTP {r.status_code}: {error_message(r.text)}"
         )
     try:
-        content = r.json()["choices"][0]["message"].get("content") or ""
+        choice = r.json()["choices"][0]
+        content = choice["message"].get("content") or ""
+        cut = choice.get("finish_reason") == "length"
     except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
         raise UpstreamError("Unexpected completion response") from exc
     splitter = ThinkSplitter()
     parts = splitter.feed(str(content)) + splitter.flush()
-    return "".join(t for kind, t in parts if kind == "content")
+    return "".join(t for kind, t in parts if kind == "content"), cut

@@ -11,8 +11,15 @@ from fastapi.testclient import TestClient
 from test_chats import COMPLETIONS, LLM, FakeLLM
 from test_context import LLAMACPP
 from yudus_chat.chat_store import Message
+from yudus_chat.endpoint_store import Endpoint
 from yudus_chat.main import create_app
-from yudus_chat.summary import clean_summary, fit_transcript, shorten, transcript_turns
+from yudus_chat.summary import (
+    clean_summary,
+    fit_transcript,
+    shorten,
+    transcript_turns,
+    write_summary,
+)
 
 
 def msg(role: str, content: object, **kw: object) -> Message:
@@ -75,7 +82,8 @@ class SummaryLLM(FakeLLM):
     def __init__(self) -> None:
         super().__init__()
         self.limit = 10**9
-        self.needs_tokens = 0  # with fewer it only thinks: an empty answer
+        self.needs_tokens = 0  # with fewer it only thinks: an empty answer…
+        self.starts = ""  # …or this much of one
         self.summary_bodies: list[dict] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -88,8 +96,12 @@ class SummaryLLM(FakeLLM):
                 # Like llama.cpp: the prompt's size and the context, in tokens (~3 chars each).
                 err["error"].update(n_prompt_tokens=size // 3 + 600, n_ctx=self.limit // 3 + 2100)
                 return httpx.Response(400, json=err)
-            text = "" if body["max_tokens"] < self.needs_tokens else "Summary:\nTea talk so far."
-            return httpx.Response(200, json={"choices": [{"message": {"content": text}}]})
+            short = body["max_tokens"] < self.needs_tokens
+            choice = {
+                "message": {"content": self.starts if short else "Summary:\nTea talk so far."},
+                "finish_reason": "length" if short else "stop",
+            }
+            return httpx.Response(200, json={"choices": [choice]})
         return super().__call__(request)
 
 
@@ -117,7 +129,7 @@ def test_summary_of_the_active_branch(setup: tuple[TestClient, SummaryLLM, str])
     assert res.status_code == 200, res.text
     assert res.json()["summary"] == "Tea talk so far."
     (body,) = llm.summary_bodies
-    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+    assert body["chat_template_kwargs"] == {"enable_thinking": False, "reasoning_effort": "low"}
     assert body["max_tokens"] == 1500
     prompt = body["messages"][1]["content"]
     assert "User: Where does tea come from?\n\nAssistant: Tea comes from China." in prompt
@@ -136,14 +148,15 @@ def test_summary_shrinks_until_it_fits(setup: tuple[TestClient, SummaryLLM, str]
     assert "Question 0" in last and "Question 5" in last and "left out to fit" in last
 
 
+@pytest.mark.parametrize("starts", ["", "Tea talk so"])
 def test_a_model_that_only_thought_gets_more_room(
-    setup: tuple[TestClient, SummaryLLM, str],
+    setup: tuple[TestClient, SummaryLLM, str], starts: str
 ) -> None:
     """Some models think whatever they're told, and spend all of the summary's tokens on it."""
     client, llm, chat_id = setup
     llm.say("Tea comes from China.")
     say(client, chat_id, "Where does tea come from?")
-    llm.needs_tokens = 5000
+    llm.needs_tokens, llm.starts = 5000, starts
     res = client.post(f"/api/chats/{chat_id}/summary")
     assert res.status_code == 200, res.text
     assert res.json()["summary"] == "Tea talk so far."
@@ -160,3 +173,70 @@ def test_summary_errors(setup: tuple[TestClient, SummaryLLM, str]) -> None:
     res = client.post(f"/api/chats/{chat_id}/summary")
     assert res.status_code == 502
     assert res.json()["detail"].startswith("Couldn't write the summary:")
+
+
+async def test_each_try_is_shorter_than_what_was_sent() -> None:
+    """Also when the text was far shorter than what should have fitted, and the server's context
+    is smaller than the app thought. The answer has to fit too."""
+    n_ctx, sent = 9_000, []
+
+    def server(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        size = len(body["messages"][1]["content"])  # a token a character
+        sent.append((size, body["max_tokens"]))
+        if size + body["max_tokens"] > n_ctx:
+            err = json.loads(LLAMACPP)
+            err["error"].update(n_prompt_tokens=size, n_ctx=n_ctx)
+            return httpx.Response(400, json=err)
+        cut = body["max_tokens"] == 2_500
+        choice = {"message": {"content": "Notes"}, "finish_reason": "length" if cut else "stop"}
+        return httpx.Response(200, json={"choices": [choice]})
+
+    endpoint = Endpoint("e", "e", LLM, None, True, "auto", 0, "")
+    with respx.mock:
+        respx.post(COMPLETIONS).mock(side_effect=server)
+        async with httpx.AsyncClient() as http:
+            text = await write_summary(
+                http, endpoint, "m", ["x" * 25_000], context_len=32_768, tokens=2_500
+            )
+    assert text == "Notes"
+    # Refused, then shorter and cut off, then with more room: a third of the server's real context.
+    assert len(sent) == 3 and sent[1][0] < sent[0][0]
+    assert [tokens for _, tokens in sent] == [2_500, 2_500, n_ctx // 3]
+
+
+@pytest.mark.parametrize(
+    ("answers", "context_len", "text", "tokens"),
+    [
+        # Already as much as the context gives: not asked again for the same.
+        (["cut"], 4_096, "Start", [1_500]),
+        # Four refusals, then cut off: it still gets its second try.
+        ([*["full"] * 4, "cut", "done"], 32_768, "All of it", [*[1_500] * 5, 8_000]),
+        # That one doesn't fit any more: the start is better than nothing.
+        ([*["full"] * 4, "cut", "full"], 32_768, "Start", [*[1_500] * 5, 8_000]),
+    ],
+)
+async def test_an_answer_that_was_cut_off(
+    answers: list[str], context_len: int, text: str, tokens: list[int]
+) -> None:
+    asked: list[int] = []
+
+    def server(request: httpx.Request) -> httpx.Response:
+        asked.append(json.loads(request.content)["max_tokens"])
+        answer = answers[len(asked) - 1]
+        if answer == "full":
+            error = {"code": "context_length_exceeded", "message": "too long"}
+            return httpx.Response(400, json={"error": error})
+        cut = answer == "cut"
+        choice = {
+            "message": {"content": "Start" if cut else "All of it"},
+            "finish_reason": "length" if cut else "stop",
+        }
+        return httpx.Response(200, json={"choices": [choice]})
+
+    endpoint = Endpoint("e", "e", LLM, None, True, "auto", 0, "")
+    with respx.mock:
+        respx.post(COMPLETIONS).mock(side_effect=server)
+        async with httpx.AsyncClient() as http:
+            made = await write_summary(http, endpoint, "m", ["x" * 60_000], context_len=context_len)
+    assert (made, asked) == (text, tokens)
