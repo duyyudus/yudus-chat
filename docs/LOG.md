@@ -10,6 +10,15 @@ M0 to M6 were the milestones of the original implementation plan, and `§` numbe
 
 Leaving a chat right after its reply ended could put the "New reply" dot on it, with a notification if the window wasn't in front. The chat list said only that a chat was writing, not which reply, so a list from just before the end made a reply the user had watched look like news. The list now names the reply (`generating_id`), and one that had ended on screen when the user left is no news.
 
+## 2026-12-26: The backend and e2e tests run in four processes
+
+The suite took 11:42, 64% of it in `tests/test_browser.py`. With `pytest-xdist` and four workers it takes about 4 minutes (command in the README).
+
+- **Not the browser's start**, as was thought: starting and stopping it 127 times is about 60 of the browser tests' 450 seconds, so one shared browser isn't worth resetting it between tests. About 300 seconds are the app's own waits: for a page to stop changing, and for more files after a click. Many tests are about files that come late, so those waits stay as they are.
+- **Not more workers:** with 8 the full suite passed once (2:56), but the browser tests alone had 4 failures, all about files. They passed with 4; each failure wasn't looked into.
+- **The `e2e` tests too:** 83 tests in about 3 minutes, where one at a time took up to 30. Each has its own server, port and data folder. The first two runs had one failure each, both at Playwright's limit of 5 seconds for `expect`; with 15 seconds, two runs passed. The tests' own `until` helpers had the same limit, and now wait as long. One of the two led to a bug in the app (entry above).
+- **Not in pytest's default options**, so that the two `live` tests still run one at a time: search engines are quick to answer with a bot check.
+
 ## 2026-12-25: Fork a chat from a reply
 
 "Fork into a new chat" under a reply opens a new chat with the same history up to there. How it works: "Forking a chat" in the brief.

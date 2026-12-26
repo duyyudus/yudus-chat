@@ -71,13 +71,15 @@ cd frontend && npm run dev   # Vite on :5173, proxies /api to :8765
 ## Checks
 
 ```sh
-uv run ruff check . && uv run ruff format --check . && uv run pytest
+uv run ruff check . && uv run ruff format --check . && uv run pytest -n 4 --dist worksteal
 cd frontend && npm run lint && npm run format:check && npm run typecheck && npm test
 ```
+
+`-n 4` runs the tests in four processes: about 4 minutes instead of 12 for the backend, and 3 for the `e2e` tests below. Don't go higher: with 8, browser tests failed under the load. For a single file or test, leave it out.
 
 Two more, left out of the normal run. Worth doing before a release:
 
 ```sh
-uv run --group e2e pytest -m e2e   # the built frontend in a real browser (Edge; E2E_BROWSER=chrome)
-uv run pytest -m live              # web search against the real engines
+uv run --group e2e pytest -m e2e -n 4 --dist worksteal   # the built frontend in a real browser (Edge; E2E_BROWSER=chrome)
+uv run pytest -m live                                    # web search against the real engines
 ```

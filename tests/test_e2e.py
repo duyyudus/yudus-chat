@@ -14,7 +14,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -162,8 +162,9 @@ def base_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
 
 @contextmanager
 def open_app(base_url: str, init_script: str = "") -> Iterator[Any]:
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import expect, sync_playwright
 
+    expect.set_options(timeout=15_000)  # 5 seconds is too short with several tests at a time
     with sync_playwright() as p:
         browser = p.chromium.launch(channel=os.environ.get("E2E_BROWSER", "msedge"))
         page = browser.new_page()
@@ -966,7 +967,7 @@ def test_a_new_permission_stays_listed(
 
 
 def until(page: Any, done: Any) -> None:
-    for _ in range(100):
+    for _ in range(300):  # 15 seconds: other tests may run at the same time
         if done():
             return
         page.wait_for_timeout(50)
@@ -2283,7 +2284,7 @@ def test_a_picture_that_hangs_is_asked_for_again(
 def test_a_file_that_goes_on_changing_is_seen(
     base_url: str, tmp_path_factory: pytest.TempPathFactory
 ) -> None:
-    from playwright.sync_api import expect
+    from playwright.sync_api import Error, expect
 
     work = tmp_path_factory.mktemp("work")
     (work / "tea.html").write_text("<h1>page 0</h1>")
@@ -2338,7 +2339,8 @@ def test_a_file_that_goes_on_changing_is_seen(
             (work / "tea.html").write_text(f"<h1>page {n}</h1>")
             page.wait_for_timeout(700)
             for f in page.frames[1:]:
-                pages.update(re.findall(r"page \d+", f.locator("body").inner_text()))
+                with suppress(Error):  # the next version may take its place meanwhile
+                    pages.update(re.findall(r"page \d+", f.locator("body").inner_text()))
         assert len(pages) >= 2, pages
         expect(frame.get_by_role("heading", name="page 12")).to_be_visible(timeout=15_000)
 

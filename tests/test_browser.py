@@ -1337,7 +1337,7 @@ async def _script(chat: Any, tab: Any, code: str) -> Any:
 
 
 async def _until(check: Any) -> None:
-    for _ in range(100):
+    for _ in range(300):  # 15 seconds: other tests may run at the same time
         if await check():
             return
         await asyncio.sleep(0.05)
