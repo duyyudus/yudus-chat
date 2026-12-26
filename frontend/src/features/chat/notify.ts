@@ -12,7 +12,7 @@ import { listChats, type ChatSummary } from "@/lib/api";
 import { flashTaskbar } from "@/lib/desktop";
 import { chatsKey, refreshChatList } from "@/lib/queryClient";
 import { goToChat } from "./actions";
-import { sideName, useSide } from "./side";
+import { sideName, useSide, type Side } from "./side";
 import { useChat, type ChatState, type ChatStore } from "./store";
 
 /** Off until turned on, per browser: it needs the browser's permission. */
@@ -34,6 +34,8 @@ interface News {
   kind: NewsKind;
   chatId: string;
   title: string;
+  /** The side chat it is from. */
+  side?: { seq: number; id?: string };
 }
 
 const TEXT: Record<NewsKind, string> = {
@@ -46,7 +48,7 @@ const away = () => document.hidden || !document.hasFocus();
 
 let pageTitle: string | null = null;
 
-function announce({ kind, chatId, title }: News) {
+function announce({ kind, chatId, title, side }: News) {
   flashTaskbar(); // the desktop window checks for itself whether it is in front
   if (!away()) return;
   pageTitle ??= document.title;
@@ -54,12 +56,15 @@ function announce({ kind, chatId, title }: News) {
   if (!useNotify.getState().enabled || !("Notification" in window)) return;
   if (Notification.permission !== "granted") return;
   try {
-    // The tag keeps two open tabs from showing the same notification twice.
-    const n = new Notification(TEXT[kind], { body: title || "Untitled", tag: `yudus-${chatId}` });
+    // The tag keeps two open tabs from showing the same notification twice. A side chat is in one
+    // tab only and has its own; it has no id if it couldn't be made.
+    const tag = `yudus-${side ? (side.id ?? `${chatId}-side-${side.seq}`) : chatId}`;
+    const n = new Notification(TEXT[kind], { body: title || "Untitled", tag });
     n.onclick = () => {
       window.focus();
       n.close();
-      if (useChat.getState().chat?.id !== chatId) goToChat(chatId);
+      if (side) useSide.getState().raise(side.seq);
+      goToChat(chatId); // also from the settings
     };
   } catch {
     // Some mobile browsers only allow notifications from service workers.
@@ -126,13 +131,20 @@ export function useChatListNews() {
 }
 
 /** Say when a chat's reply finishes or waits for the user. `chatId`, `title`: what to open. */
-function announceReply(s: ChatState, prev: ChatState, chatId: string, title: string) {
+function announceReply(
+  s: ChatState,
+  prev: ChatState,
+  chatId: string,
+  title: string,
+  sideSeq?: number,
+) {
   const reply = s.leafId ? s.messages[s.leafId] : undefined;
   const before = s.leafId ? prev.messages[s.leafId] : undefined;
   if (!reply || reply === before || before?.status !== "streaming") return;
   const asks = (m: typeof reply) =>
     m.rounds.some((r) => r.calls.some((c) => c.status === "needs_approval"));
-  const tell = (kind: NewsKind) => announce({ kind, chatId, title });
+  const side = sideSeq === undefined ? undefined : { seq: sideSeq, id: s.chat?.id };
+  const tell = (kind: NewsKind) => announce({ kind, chatId, title, side });
   if (reply.status === "done") tell("finished");
   else if (reply.status === "error") tell("failed");
   else if (reply.status === "streaming" && asks(reply) && !asks(before)) tell("approval");
@@ -157,23 +169,23 @@ export function watchOpenChat(): () => void {
     }
     announceReply(s, prev, chat.id, chat.title);
   });
-  const stopSides = useSide.subscribe(({ sides }, prev) => {
-    for (const { store, passage } of Object.values(prev.sides)) {
-      if (sides[passage.chatId]?.store === store) continue;
-      stopStores.get(store)?.();
+  const followSides = ({ sides }: { sides: Side[] }) => {
+    const now = new Set(sides.map((side) => side.store));
+    for (const [store, stop] of stopStores) {
+      if (now.has(store)) continue;
+      stop();
       stopStores.delete(store);
     }
-    for (const side of Object.values(sides)) {
-      if (prev.sides[side.passage.chatId]?.store === side.store) continue;
-      const { chatId } = side.passage;
-      const stop = side.store.subscribe((s, before) => {
-        // Until something was asked, it may have been opened anew for something else.
-        const { passage } = useSide.getState().sides[chatId] ?? side;
-        announceReply(s, before, chatId, sideName(passage));
-      });
-      stopStores.set(side.store, stop);
+    for (const { store, passage, seq } of sides) {
+      if (stopStores.has(store)) continue;
+      const stop = store.subscribe((s, before) =>
+        announceReply(s, before, passage.chatId, sideName(passage), seq),
+      );
+      stopStores.set(store, stop);
     }
-  });
+  };
+  followSides(useSide.getState());
+  const stopSides = useSide.subscribe(followSides);
   const seen = () => {
     if (pageTitle === null || away()) return;
     document.title = pageTitle;

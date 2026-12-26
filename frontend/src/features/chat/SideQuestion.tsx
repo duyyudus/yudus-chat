@@ -1,13 +1,14 @@
 /** "Ask side question": a button next to text selected in the chat; and the popup of side chats. */
 
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useUi } from "@/app/ui";
 import { ChatBubbleIcon, SlidersIcon, XIcon } from "@/components/icons";
 import { focusComposer } from "@/lib/focus";
 import { toPlainText } from "@/lib/plainText";
 import { findModel, useModels } from "@/lib/models";
 import { ChatSettingsPanel } from "./ChatSettings";
-import { placePopup, sideName, startSide, useSide, type Side } from "./side";
+import { placePopup, sideName, sidesOf, startPopup, startSide, useSide, type Side } from "./side";
 import { replyText } from "./derive";
 import { ChatContext, selectPath, useChat, useSelection, useThisChat, type Passage } from "./store";
 import { ChatComposer, Thread } from "./Thread";
@@ -124,36 +125,66 @@ export function SidePopups() {
   const sides = useSide((s) => s.sides);
   const openId = useChat((s) => s.chat?.id);
   const view = useUi((s) => s.view);
-  return Object.values(sides).map((side) => (
-    <ChatContext key={side.seq} value={side.store}>
-      <Popup side={side} shown={view === "chat" && openId === side.passage.chatId} />
-    </ChatContext>
-  ));
+  return (
+    // One layer, in which the popups are ordered among themselves. In a narrow window the preview
+    // covers the chat, and the popups with it.
+    <div className="fixed top-0 left-0 z-40 max-lg:z-25">
+      {sides.map((side) => (
+        <ChatContext key={side.seq} value={side.store}>
+          <Popup
+            side={side}
+            shown={view === "chat" && openId === side.passage.chatId}
+            several={sidesOf(sides, side.passage.chatId).length > 1}
+          />
+        </ChatContext>
+      ))}
+    </div>
+  );
 }
 
 const WIDTH = 520;
 const HEIGHT = 560;
+const MIN_SIZE = 320; // as its min-w and min-h
 
 const chatPane = () => document.querySelector<HTMLElement>("[data-chat-pane]");
 
-/** The popup's place in the chat, not over the pane beside it. Until it is moved: top right. */
-function placeInChat(popup: HTMLElement | null, moved: { x: number; y: number } | null) {
-  const pane = chatPane()?.getBoundingClientRect() ?? new DOMRect(0, 0, innerWidth, innerHeight);
+const chatBox = () =>
+  chatPane()?.getBoundingClientRect() ?? new DOMRect(0, 0, innerWidth, innerHeight);
+
+/** The popup's place in the chat, not over the pane beside it. */
+function placeInChat(
+  popup: HTMLElement | null,
+  moved: { x: number; y: number } | null,
+  slot: number,
+) {
+  const pane = chatBox();
   // The size it was given, by the user too, not the one it may be kept to now.
   const size = {
     width: parseFloat(popup?.style.width ?? "") || WIDTH,
     height: parseFloat(popup?.style.height ?? "") || HEIGHT,
   };
-  return placePopup(pane, size, moved ?? { x: pane.right - WIDTH - 24, y: pane.top + 68 });
+  return moved
+    ? placePopup(pane, size, moved)
+    : startPopup(pane, size, slot, { width: WIDTH, height: HEIGHT });
 }
 
-function Popup({ side, shown }: { side: Side; shown: boolean }) {
-  const { chatId, messageId, quote } = side.passage;
+function Popup({
+  side,
+  shown,
+  several,
+}: {
+  side: Side;
+  shown: boolean;
+  /** Its chat has others too: the title bar tells them apart. */
+  several: boolean;
+}) {
+  const { slot } = side;
+  const { messageId, quote } = side.passage;
   const messages = useThisChat((s) => s.messages);
   const leafId = useThisChat((s) => s.leafId);
   const path = useMemo(() => selectPath({ messages, leafId }), [messages, leafId]);
-  const mainMessages = useChat((s) => s.messages);
-  const before = useMemo(() => pathTo(mainMessages, messageId), [mainMessages, messageId]);
+  // Only what this one reads: the main chat may be writing a later reply.
+  const before = useChat(useShallow((s) => pathTo(s.messages, messageId)));
   const reply = useChat((s) => (quote ? undefined : s.messages[messageId]));
   const replyStart = useMemo(
     () =>
@@ -164,6 +195,7 @@ function Popup({ side, shown }: { side: Side; shown: boolean }) {
         : "",
     [reply],
   );
+  const asked = path.find((m) => m.role === "user")?.content.trim();
   const name = sideName(side.passage);
   const allowed = useChat((s) => s.chat?.allow_tools);
   const selection = useSelection((s) => s.selection);
@@ -171,13 +203,15 @@ function Popup({ side, shown }: { side: Side; shown: boolean }) {
   const ready = !!findModel(data, selection?.endpointId, selection?.modelId);
   const { scrollRef, onScroll, stick } = useFollowScroll(path, null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [box, setBox] = useState(() => placeInChat(null, null));
+  const [box, setBox] = useState(() => placeInChat(null, null, slot));
   /** Where the user put it. It goes back there when the chat has room again. */
   const moved = useRef<{ x: number; y: number } | null>(null);
   const drag = useRef<{ dx: number; dy: number } | null>(null);
+  /** While its bottom left corner is dragged: the corner opposite, and where the grip is held. */
+  const sizing = useRef<{ right: number; top: number; dx: number; dy: number } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  // A new passage: ready for the question.
+  // Opened, also once more for the same passage: ready for the question.
   useEffect(() => {
     if (rootRef.current) focusComposer(rootRef.current);
   }, [side.passage]);
@@ -186,22 +220,30 @@ function Popup({ side, shown }: { side: Side; shown: boolean }) {
   useEffect(() => {
     const pane = chatPane();
     if (!shown || !pane) return;
-    const observer = new ResizeObserver(() => setBox(placeInChat(rootRef.current, moved.current)));
+    const observer = new ResizeObserver(() =>
+      setBox(placeInChat(rootRef.current, moved.current, slot)),
+    );
     observer.observe(pane);
     return () => observer.disconnect();
-  }, [shown]);
+  }, [shown, slot]);
 
   const dismiss = () => {
-    useSide.getState().close(chatId);
-    focusComposer();
+    useSide.getState().close(side.seq);
+    // On to the next one of this chat, if any, which that brings to the front.
+    const left = sidesOf(useSide.getState().sides, side.passage.chatId);
+    const next = left.sort((a, b) => b.front - a.front)[0];
+    focusComposer(document.querySelector(`[data-side="${next?.seq}"]`) ?? undefined);
   };
+  const raise = () => useSide.getState().raise(side.seq);
 
   return (
     <div
       ref={rootRef}
       role="dialog"
       aria-label={name}
-      data-side
+      data-side={side.seq}
+      onPointerDownCapture={raise}
+      onFocusCapture={raise}
       onKeyDown={(e) => {
         // Menus, the message editor and the message box (Stop) take Esc first.
         if (e.key !== "Escape" || e.shiftKey || e.defaultPrevented) return;
@@ -215,9 +257,9 @@ function Popup({ side, shown }: { side: Side; shown: boolean }) {
         ...box,
         width: WIDTH,
         height: HEIGHT,
+        zIndex: side.front,
       }}
-      // In a narrow window the preview covers the chat, and the popup with it.
-      className="fixed z-40 flex min-h-[320px] min-w-[320px] max-lg:z-25 resize flex-col overflow-hidden rounded-2xl border border-border bg-bg shadow-[0_16px_48px_rgba(0,0,0,0.5)]"
+      className="fixed flex min-h-[320px] min-w-[320px] resize flex-col overflow-hidden rounded-2xl border border-border bg-bg shadow-[0_16px_48px_rgba(0,0,0,0.5)]"
     >
       <div
         onPointerDown={(e) => {
@@ -229,7 +271,7 @@ function Popup({ side, shown }: { side: Side; shown: boolean }) {
         onPointerMove={(e) => {
           if (!drag.current) return;
           const at = { x: e.clientX - drag.current.dx, y: e.clientY - drag.current.dy };
-          const placed = placeInChat(rootRef.current, at);
+          const placed = placeInChat(rootRef.current, at, slot);
           moved.current = { x: placed.left, y: placed.top };
           setBox(placed);
         }}
@@ -239,7 +281,7 @@ function Popup({ side, shown }: { side: Side; shown: boolean }) {
         <ChatBubbleIcon size={15} className="shrink-0 text-accent" />
         <span className="shrink-0">{name}</span>
         <span className="truncate text-[12px] font-normal text-text-faint">
-          Not added to the chat
+          {(several && (asked || quote || replyStart)) || "Not added to the chat"}
         </span>
         <button
           type="button"
@@ -296,6 +338,36 @@ function Popup({ side, shown }: { side: Side; shown: boolean }) {
                 : "Go on from this reply"
           }
         />
+      </div>
+      {/* The browser's own grip is only at the bottom right. */}
+      <div
+        data-resize-left
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          const { left, right, top, bottom } = rootRef.current!.getBoundingClientRect();
+          sizing.current = { right, top, dx: e.clientX - left, dy: e.clientY - bottom };
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          const popup = rootRef.current;
+          if (!sizing.current || !popup) return;
+          const { right, top, dx, dy } = sizing.current;
+          // As far as the edges of the chat: past them it would be moved instead.
+          const most = placePopup(chatBox(), { width: 0, height: 0 }, { x: 0, y: top });
+          const left = Math.min(Math.max(e.clientX - dx, most.left), right - MIN_SIZE);
+          const height = Math.max(MIN_SIZE, Math.min(e.clientY - dy - top, most.maxHeight));
+          // Set as the browser's grip does, which React leaves alone.
+          popup.style.width = `${right - left}px`;
+          popup.style.height = `${height}px`;
+          moved.current = { x: left, y: top };
+          setBox(placeInChat(popup, moved.current, slot));
+        }}
+        onLostPointerCapture={() => (sizing.current = null)}
+        className="absolute bottom-0 left-0 z-30 size-4 cursor-nesw-resize touch-none select-none text-text-faint"
+      >
+        <svg viewBox="0 0 16 16" stroke="currentColor" aria-hidden>
+          <path d="M4 5.5 10.5 12M4 9l3 3" />
+        </svg>
       </div>
     </div>
   );

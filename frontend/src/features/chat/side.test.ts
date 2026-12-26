@@ -3,13 +3,15 @@ import { useUi } from "@/app/ui";
 import type { ChatMeta } from "@/lib/api";
 import { forgetChats } from "./actions";
 import { useNotify, watchOpenChat } from "./notify";
-import { placePopup, sideName, startSide, useSide } from "./side";
+import { MAX_SIDES, placePopup, sideName, sidesOf, startPopup, startSide, useSide } from "./side";
 import { selectPath, useChat } from "./store";
 
 const sel = { endpointId: "ep1", modelId: "m1" };
-const sides = () => useSide.getState().sides;
-const chat = (id = "c1") => sides()[id]!.store.getState();
-const texts = (id?: string) => selectPath(chat(id)).map((m) => m.content);
+const sides = (id = "c1") => sidesOf(useSide.getState().sides, id);
+/** The chat's `n`th side chat. */
+const chat = (id = "c1", n = 0) => sides(id)[n]!.store.getState();
+const texts = (id?: string, n?: number) => selectPath(chat(id, n)).map((m) => m.content);
+const quotes = () => sides().map((s) => s.passage.quote);
 
 const main = (id: string, over: Partial<ChatMeta> = {}) =>
   useChat.setState({
@@ -50,7 +52,8 @@ beforeEach(() => {
       );
     }),
   );
-  useSide.setState({ sides: {} });
+  useSide.setState({ sides: [] });
+  useUi.setState({ confirm: null });
   main("c1", { tools: { web_search: true }, skills: { pdf: false }, system_prompt: "Be kind." });
   useSide.getState().open({ chatId: "c1", messageId: "m1", quote: "China" });
 });
@@ -77,7 +80,7 @@ it("follows the main chat's settings until something is asked", async () => {
     system_prompt: null,
     work_dir: "/project",
   });
-  expect(sides().c1!.main?.work_dir).toBe("/project");
+  expect(sides()[0]!.main?.work_dir).toBe("/project");
   expect(chat().draft).toMatchObject({ params: { think: "on" }, tools: { web_search: false } });
   await chat().send("Which part?", sel);
   // The defaults are said too: what isn't given is taken from the main chat as it is saved.
@@ -91,96 +94,117 @@ it("follows the main chat's settings until something is asked", async () => {
   expect(chat().chat?.params).toEqual({ think: "on" });
 });
 
-it("takes another passage until something was asked, then starts over", async () => {
-  const first = sides().c1!.store;
+it("is one of several, each with its own discussion", async () => {
   useSide.getState().open({ chatId: "c1", messageId: "m2", quote: "tea" });
-  expect(sides().c1).toMatchObject({ store: first, passage: { quote: "tea" } });
-  await chat().send("Why?", sel);
-  expect(calls[0]!.body.side).toMatchObject({ message_id: "m2", quote: "tea" });
+  let finish!: (text: string) => void;
+  answer = (url) => (url.includes("/s1/") ? new Promise((r) => (finish = r)) : "A drink.");
+  const first = chat().send("Which part?", sel);
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  await chat("c1", 1).send("What is it?", sel); // while the first is still answered
+  expect(texts("c1", 1)).toEqual(["What is it?", "A drink."]);
+  finish("Yunnan.");
+  await first;
+  expect(texts()).toEqual(["Which part?", "Yunnan."]);
+  const made = calls.filter((c) => c.url === "/api/chats").map((c) => c.body.side);
+  expect(made).toMatchObject([{ quote: "China" }, { message_id: "m2", quote: "tea" }]);
 
-  useSide.getState().open({ chatId: "c1", messageId: "m1", quote: "China" });
-  expect(texts()).toEqual([]);
-  expect(calls[calls.length - 1]).toMatchObject({
-    method: "DELETE",
-    url: "/api/chats/s1/temporary",
-  });
+  main("c1", { work_dir: "/project" });
+  expect(sides().map((s) => s.main?.work_dir)).toEqual(["/project", "/project"]);
+
+  useSide.getState().close(sides()[0]!.seq);
+  expect(quotes()).toEqual(["tea"]);
+  expect(calls.filter((c) => c.method === "DELETE").map((c) => c.url)).toEqual([
+    "/api/chats/s1/temporary",
+  ]);
 });
 
-it("starts over if the unused one was made already, with what was typed and chosen", async () => {
-  let made!: () => void;
-  const real = fetch;
-  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
-    if (url === "/api/chats") await new Promise<void>((r) => (made = r));
-    return real(url, init);
-  });
-  const first = sides().c1!.store;
-  await chat().update({ tools: { web_search: false } });
-  const asked = chat().send("Which part?", sel);
-  await vi.waitFor(() => expect(made).toBeDefined());
-  chat().stop();
-  await asked;
-  made();
-  await vi.waitFor(() => expect(chat().chat?.id).toBe("s1"));
-  expect(texts()).toEqual([]);
-  vi.stubGlobal("fetch", real);
-  chat().type(chat().place, (t) => ({ ...t, text: "Which part?" })); // as the message box does
+it("comes to the front when used, or opened again with nothing asked", async () => {
+  const first = { chatId: "c1", messageId: "m1", quote: "China" };
+  const inFront = () => sides().reduce((a, b) => (a.front > b.front ? a : b)).passage.quote;
+  useSide.getState().open({ ...first, quote: "tea" });
+  expect(inFront()).toBe("tea");
+  expect(sides()[0]!.slot).not.toBe(sides()[1]!.slot);
+  useSide.getState().raise(sides()[0]!.seq);
+  expect(inFront()).toBe("China");
+  startSide({ ...first, quote: "tea" });
+  expect(inFront()).toBe("tea");
+  expect(sides()).toHaveLength(2);
 
-  // For the same passage it can stay.
-  useSide.getState().open({ chatId: "c1", messageId: "m1", quote: "China" });
-  expect(sides().c1!.store).toBe(first);
-
-  useSide.getState().open({ chatId: "c1", messageId: "m2", quote: "" });
-  expect(sides().c1!.store).not.toBe(first);
-  expect(chat().typed.text).toBe("Which part?");
-  await vi.waitFor(() => expect(calls.map((c) => c.method)).toContain("DELETE"));
   await chat().send("Which part?", sel);
-  const posts = calls.filter((c) => c.method === "POST" && c.url === "/api/chats");
-  expect(posts[posts.length - 1]!.body).toMatchObject({
-    side: { message_id: "m2", quote: "" },
-    tools: { web_search: false },
-  });
+  startSide(first);
+  expect(quotes()).toEqual(["China", "tea", "China"]);
 });
 
-it("asks before a discussion is replaced, by the name it has", async () => {
-  const reply = { chatId: "c1", messageId: "m2", quote: "" };
-  useUi.setState({ confirm: null });
-  startSide(reply); // nothing asked yet
+it("takes the place of an unused one when there are too many, else asks", async () => {
+  const about = (quote: string) => ({ chatId: "c1", messageId: "m1", quote });
+  await chat().send("Which part?", sel);
+  for (let n = 2; n <= MAX_SIDES; n++) startSide(about(`${n}`));
+  expect(sides()).toHaveLength(MAX_SIDES);
+  const type = (n: number) =>
+    chat("c1", n).type(chat("c1", n).place, (t) => ({ ...t, text: "Why" }));
+  type(1); // typed, not sent: used too
+  startSide(about("5"));
   expect(useUi.getState().confirm).toBeNull();
-  expect(sideName(sides().c1!.passage)).toBe("Side chat");
-  await chat().send("Why?", sel);
+  expect(quotes()).toEqual(["China", "2", "4", "5"]);
 
-  startSide({ ...reply, quote: "tea" });
-  expect(useUi.getState().confirm?.title).toBe("Replace the side chat?");
-  expect(texts()).toEqual(["Why?", "Yunnan."]);
-  useUi.getState().confirm!.onConfirm();
-  expect(texts()).toEqual([]);
-  await chat().send("Why?", sel);
-  startSide(reply);
-  expect(useUi.getState().confirm?.title).toBe("Replace the side question?");
+  type(2);
+  type(3);
+  startSide(about("6"));
+  expect(quotes()).toEqual(["China", "2", "4", "5"]);
+  expect(useUi.getState().confirm?.title).toBe("Replace the oldest side question?");
+  void useUi.getState().confirm!.onConfirm();
+  expect(quotes()).toEqual(["2", "4", "5", "6"]);
+  expect(new Set(sides().map((s) => s.slot)).size).toBe(MAX_SIDES);
+  // Another chat has room of its own.
+  startSide({ ...about("7"), chatId: "c2" });
+  expect(sides("c2").map((s) => sideName(s.passage))).toEqual(["Side question"]);
 });
 
-it("is named in a notification for what it is about now", async () => {
+it("has a notification of its own, by its name", async () => {
   const shown: string[] = [];
+  const tags: string[] = [];
+  const made: Notification[] = [];
   class Notification {
     static permission = "granted";
-    constructor(_: string, { body }: { body: string }) {
+    onclick = () => {};
+    close() {}
+    constructor(_: string, { body, tag }: { body: string; tag: string }) {
       shown.push(body);
+      tags.push(tag);
+      made.push(this);
     }
   }
   const listeners = { addEventListener: () => {}, removeEventListener: () => {} };
   vi.stubGlobal("Notification", Notification);
-  vi.stubGlobal("window", { Notification, ...listeners });
+  const location = { pathname: "/" };
+  const history = { pushState: () => {} };
+  vi.stubGlobal("window", { Notification, location, history, focus: () => {}, ...listeners });
   vi.stubGlobal("document", { hidden: true, title: "", ...listeners });
   useNotify.setState({ enabled: true });
   const stop = watchOpenChat();
   try {
     useSide.getState().open({ chatId: "c3", messageId: "m1", quote: "tea" });
     useSide.getState().open({ chatId: "c3", messageId: "m2", quote: "" });
-    await chat("c3").send("Why?", sel);
-    expect(shown).toEqual(["Side chat"]);
+    await chat("c3", 1).send("Why?", sel);
+    await chat("c3", 0).send("Why?", sel);
+    expect(shown).toEqual(["Side chat", "Side question"]);
+    expect(new Set(tags).size).toBe(2); // neither takes the other's place
+
+    // A click shows the one it is from, also over the settings.
+    main("c3");
+    useUi.setState({ view: "settings" });
+    made[1]!.onclick();
+    const [question, sideChat] = sides("c3");
+    expect(question!.front).toBeGreaterThan(sideChat!.front);
+    expect(useUi.getState()).toMatchObject({ view: "chat", chatId: "c3" });
+    // A temporary chat has no address.
+    main("c3", { temporary: true });
+    useUi.setState({ view: "settings" });
+    made[1]!.onclick();
+    expect(useUi.getState()).toMatchObject({ view: "chat", chatId: null, lastChatId: null });
     stop();
     await chat("c3").send("And?", sel);
-    expect(shown).toHaveLength(1);
+    expect(shown).toHaveLength(2);
   } finally {
     stop();
     useNotify.setState({ enabled: false });
@@ -202,7 +226,7 @@ it("goes on answering while another chat is open", async () => {
 
 it("deletes a side chat that was closed while it was being made", async () => {
   const asked = chat().send("Which part?", sel);
-  useSide.getState().close("c1");
+  useSide.getState().close(sides()[0]!.seq);
   await asked;
   expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
     "POST /api/chats",
@@ -214,9 +238,29 @@ it("goes with a temporary chat, and with a deleted one", () => {
   main("t1", { temporary: true });
   useSide.getState().open({ chatId: "t1", messageId: "m1", quote: "tea" });
   main("c1");
-  expect(Object.keys(sides())).toEqual(["c1"]);
+  expect(sides("t1")).toEqual([]);
+  expect(sides()).toHaveLength(1);
+  useSide.getState().open({ chatId: "c1", messageId: "m2", quote: "tea" });
   forgetChats(["c1"]);
-  expect(sides()).toEqual({});
+  expect(useSide.getState().sides).toEqual([]);
+});
+
+it("starts where every title bar can be reached", () => {
+  const usual = { width: 520, height: 560 };
+  for (const [width, height] of [
+    [1240, 900],
+    [1016, 720],
+    [536, 720],
+    [404, 500],
+  ] as const) {
+    const pane = { left: 260, top: 0, right: 260 + width, bottom: height };
+    const all = Array.from({ length: MAX_SIDES }, (_, n) => startPopup(pane, usual, n, usual));
+    expect(all[0]!.top).toBe(68);
+    for (let n = 1; n < all.length; n++) {
+      expect(all[n]!.top - all[n - 1]!.top).toBeGreaterThanOrEqual(24);
+      expect(all[n]!.maxHeight).toBeGreaterThanOrEqual(320);
+    }
+  }
 });
 
 it("stays in the chat, beside an open preview", () => {

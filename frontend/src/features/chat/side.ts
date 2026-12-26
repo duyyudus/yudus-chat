@@ -2,8 +2,8 @@
  * Side chats: a discussion about a passage of a chat ("side question"), or going on from one of its
  * replies, in a popup. Each is a chat of its own (a temporary one on the backend, where the model
  * also reads the main chat up to that message), so it has everything a chat has, and the main chat
- * doesn't change. A chat keeps its side chat until the popup is closed, the chat is deleted or the
- * app is reloaded.
+ * doesn't change. A chat can have several. Each stays until its popup is closed, the chat is deleted or
+ * the app is reloaded.
  */
 
 import { create } from "zustand";
@@ -18,40 +18,80 @@ export interface Side {
   main: ChatMeta | null;
   /** Different for every side chat. */
   seq: number;
+  /** Where its popup starts: each of a chat's has another place. */
+  slot: number;
+  /** The popup with the highest is in front. */
+  front: number;
 }
 
 interface SideState {
-  /** By the main chat's id. */
-  sides: Record<string, Side>;
-  /** Start a side chat, in place of the one there is. One with no messages takes the passage. */
+  /** Of all chats, oldest first. */
+  sides: Side[];
+  /** Open another side chat; one about the same with nothing asked yet comes to the front. */
   open: (passage: Passage) => void;
-  close: (chatId: string) => void;
+  raise: (seq: number) => void;
+  close: (seq: number) => void;
+  /** Close all of a main chat's. */
+  closeAll: (chatId: string) => void;
 }
 
-/** Whether opening another one would lose a discussion. */
-export const hasDiscussion = (side: Side | undefined) =>
-  !!side && Object.keys(side.store.getState().messages).length > 0;
+/**
+ * How many a chat can have. A browser makes six connections to the app at most, and every reply
+ * being written holds one: with the main chat's, this leaves one for Stop and everything else.
+ * Those of other chats aren't counted, though they go on answering: a hidden one has to be
+ * followed, as nothing else tells the user that it is done or waits for them.
+ */
+export const MAX_SIDES = 4;
+
+export const sidesOf = (sides: Side[], chatId: string) =>
+  sides.filter((s) => s.passage.chatId === chatId);
+
+const hasDiscussion = (side: Side) => Object.keys(side.store.getState().messages).length > 0;
+
+/** Whether closing it would lose something. */
+const inUse = (side: Side) => {
+  const { typed } = side.store.getState();
+  return (
+    hasDiscussion(side) || !!typed.text.trim() || typed.files.length + typed.reading.length > 0
+  );
+};
+
+const isAbout = (side: Side, { chatId, messageId, quote }: Passage) =>
+  side.passage.chatId === chatId &&
+  side.passage.messageId === messageId &&
+  side.passage.quote === quote;
 
 /** What the popup is called. */
 export const sideName = ({ quote }: Passage) => (quote ? "Side question" : "Side chat");
 
-/** Open a side chat, asking first if the chat's present one would be lost. */
+/** Open a side chat. If the chat has no room for another, one is closed: asks first if it is used. */
 export function startSide(passage: Passage, onStart?: () => void) {
+  const { sides, open, close } = useSide.getState();
+  const own = sidesOf(sides, passage.chatId);
   const start = () => {
-    useSide.getState().open(passage);
+    open(passage);
     onStart?.();
   };
-  const current = useSide.getState().sides[passage.chatId];
-  if (!current || !hasDiscussion(current)) {
+  if (own.length < MAX_SIDES || own.some((s) => isAbout(s, passage) && !hasDiscussion(s))) {
     start();
     return;
   }
+  const unused = own.find((s) => !inUse(s));
+  const goes = unused ?? own[0]!;
+  const replace = () => {
+    close(goes.seq);
+    start();
+  };
+  if (unused) {
+    replace();
+    return;
+  }
   useUi.getState().askConfirm({
-    title: `Replace the ${sideName(current.passage).toLowerCase()}?`,
-    body: "This chat already has one open. Starting another discards that discussion.",
+    title: `Replace the oldest ${sideName(goes.passage).toLowerCase()}?`,
+    body: `A chat can have ${MAX_SIDES} open. Starting another discards what is in the oldest.`,
     confirmLabel: "Replace",
     danger: true,
-    onConfirm: start,
+    onConfirm: replace,
   });
 }
 
@@ -79,6 +119,28 @@ export function placePopup(
   };
 }
 
+/** How far down the first popup starts, below the chat's own title bar. */
+const TOP = 68;
+const SMALLEST = 320;
+
+/**
+ * Where a popup starts until it is moved: top right, each further one lower and to the left, so
+ * that a strip of every title bar shows. With little room the steps are smaller, then the popups.
+ */
+export function startPopup(
+  pane: { left: number; top: number; right: number; bottom: number },
+  size: { width: number; height: number },
+  slot: number,
+  usual: { width: number; height: number },
+) {
+  const room = pane.bottom - pane.top - TOP - MARGIN;
+  const step = Math.max(24, Math.min(48, (room - usual.height) / (MAX_SIDES - 1)));
+  const down = slot * step;
+  const height = Math.max(SMALLEST, Math.min(size.height, room - down));
+  const at = { x: pane.right - usual.width - 24 - slot * 36, y: pane.top + TOP + down };
+  return placePopup(pane, { ...size, height }, at);
+}
+
 const settingsOf = (main: ChatMeta | null) => ({
   system_prompt: main?.system_prompt ?? null,
   params: main?.params ?? {},
@@ -103,59 +165,74 @@ function follow(side: Side, main: ChatMeta) {
 }
 
 let seq = 0;
+let front = 0;
 
 export const useSide = create<SideState>()((set, get) => ({
-  sides: {},
+  sides: [],
 
   open(passage) {
-    const { chatId } = passage;
-    const current = get().sides[chatId];
-    const unused = current && !hasDiscussion(current) ? current.store.getState() : null;
-    // Made already if its first message was stopped: then what it is about can't change any more.
-    if (current && unused && (!unused.chat || same(passage, current.passage))) {
-      set((s) => ({ sides: { ...s.sides, [chatId]: { ...current, passage } } }));
+    const { sides } = get();
+    const same = sides.find((s) => isAbout(s, passage) && !hasDiscussion(s));
+    if (same) {
+      // Another object, so that the popup takes the cursor again.
+      const again = { ...same, passage: { ...passage }, front: ++front };
+      set({ sides: sides.map((s) => (s === same ? again : s)) });
       return;
     }
-    get().close(chatId);
     const main = useChat.getState().chat;
-    const own = main?.id === chatId ? main : null;
+    const own = main?.id === passage.chatId ? main : null;
+    const taken = new Set(sidesOf(sides, passage.chatId).map((s) => s.slot));
+    let slot = 0;
+    while (taken.has(slot)) slot++;
     const side: Side = {
       passage,
       seq: ++seq,
+      slot,
+      front: ++front,
       main: own,
-      // The main chat's settings, to start with, or those of the unused one it replaces.
-      store: createSideChat(
-        () => get().sides[chatId]?.passage ?? passage,
-        settingsOf(unused?.chat ?? own),
-      ),
+      store: createSideChat(passage, settingsOf(own)), // the main chat's, to start with
     };
-    if (unused) side.store.setState({ typed: { ...unused.typed, reading: [] } });
-    set((s) => ({ sides: { ...s.sides, [chatId]: side } }));
+    set({ sides: [...sides, side] });
   },
 
-  close(chatId) {
-    const side = get().sides[chatId];
+  raise(seq) {
+    const { sides } = get();
+    const side = sides.find((s) => s.seq === seq);
+    if (!side || side.front === front) return;
+    const raised = { ...side, front: ++front };
+    set({ sides: sides.map((s) => (s === side ? raised : s)) });
+  },
+
+  close(seq) {
+    const side = get().sides.find((s) => s.seq === seq);
     if (!side) return;
-    const sides = { ...get().sides };
-    delete sides[chatId];
-    set({ sides });
+    set({ sides: get().sides.filter((s) => s !== side) });
     side.store.getState().newChat(); // stops its reply and deletes it on the backend
+  },
+
+  closeAll(chatId) {
+    for (const { seq } of sidesOf(get().sides, chatId)) get().close(seq);
   },
 }));
 
-// A temporary chat is deleted when it's left, and its side chat with it.
+// A temporary chat is deleted when it's left, and its side chats with it.
 useChat.subscribe((s, prev) => {
-  if (prev.chat?.temporary && s.chat?.id !== prev.chat.id) useSide.getState().close(prev.chat.id);
+  if (prev.chat?.temporary && s.chat?.id !== prev.chat.id) {
+    useSide.getState().closeAll(prev.chat.id);
+  }
   const main = s.chat;
-  const side = main && useSide.getState().sides[main.id];
-  if (!side || side.main === main) return;
-  follow(side, main);
-  useSide.setState(({ sides }) => ({ sides: { ...sides, [main.id]: { ...side, main } } }));
+  if (!main) return;
+  const late = sidesOf(useSide.getState().sides, main.id).filter((side) => side.main !== main);
+  if (!late.length) return;
+  for (const side of late) follow(side, main);
+  useSide.setState(({ sides }) => ({
+    sides: sides.map((side) => (side.passage.chatId === main.id ? { ...side, main } : side)),
+  }));
 });
 
 if (typeof window !== "undefined") {
   window.addEventListener("pagehide", () => {
-    for (const { store } of Object.values(useSide.getState().sides)) {
+    for (const { store } of useSide.getState().sides) {
       const id = store.getState().chat?.id;
       if (id) void fetch(`/api/chats/${id}`, { method: "DELETE", keepalive: true }).catch(() => {});
     }

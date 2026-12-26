@@ -473,9 +473,9 @@ const asOne = (list: Returned[]): Unsent => ({
   files: list.flatMap((r) => r.message.files),
 });
 
-/** One chat's state. `passage` makes it a side chat about what it returns. */
+/** One chat's state. `passage` makes it a side chat about that passage. */
 const chatState =
-  (passage?: () => Passage): StateCreator<ChatState> =>
+  (passage?: Passage): StateCreator<ChatState> =>
   (set, get) => {
     let controller: AbortController | null = null;
     /** The end of the branch the user went to in this chat, which a refresh leaves alone. */
@@ -526,11 +526,14 @@ const chatState =
     /** What a chat made now would be like. */
     const newSettings = () => {
       const { temporary, draft } = get();
-      const about = passage?.();
-      if (about) {
+      if (passage) {
         // All of them, defaults too: what isn't given is taken from the main chat.
         const { system_prompt, params, tools, skills } = draft;
-        const side = { chat_id: about.chatId, message_id: about.messageId, quote: about.quote };
+        const side = {
+          chat_id: passage.chatId,
+          message_id: passage.messageId,
+          quote: passage.quote,
+        };
         return { temporary, side, system_prompt, params, tools, skills };
       }
       return {
@@ -2164,7 +2167,7 @@ export type ChatStore = StoreApi<ChatState>;
 export const createChatStore = (): ChatStore => createStore<ChatState>()(chatState());
 
 /** A side chat. It's over after `newChat()`, which deletes it. */
-export const createSideChat = (passage: () => Passage, draft: Draft): ChatStore => {
+export const createSideChat = (passage: Passage, draft: Draft): ChatStore => {
   const store = createStore<ChatState>()(chatState(passage));
   store.setState({ draft });
   return store;

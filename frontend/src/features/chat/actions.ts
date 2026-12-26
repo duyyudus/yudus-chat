@@ -87,8 +87,10 @@ export function goNewChat(opts?: { temporary?: boolean }) {
 }
 
 export function goToChat(chatId: string) {
-  if (useChat.getState().chat?.id === chatId) {
-    useUi.getState().navigate({ view: "chat", chatId });
+  const open = useChat.getState().chat;
+  if (open?.id === chatId) {
+    // A temporary chat has no address of its own: it would be gone after a reload.
+    useUi.getState().navigate({ view: "chat", chatId: open.temporary ? null : chatId });
     return;
   }
   guardLeave(() => useUi.getState().navigate({ view: "chat", chatId }));
@@ -100,7 +102,7 @@ export function forgetChats(ids: string[]) {
   queryClient.setQueriesData<ChatSummary[]>({ queryKey: chatsKey }, (list) =>
     list?.filter((c) => !gone.has(c.id)),
   );
-  for (const id of ids) useSide.getState().close(id);
+  for (const id of ids) useSide.getState().closeAll(id);
   const open = useChat.getState().chat;
   if (open && gone.has(open.id)) {
     useChat.getState().dropIfOpen(ids);

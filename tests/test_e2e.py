@@ -520,6 +520,30 @@ def test_side_question(base_url: str) -> None:
         after = popup.bounding_box()
         assert (round(before["x"] - after["x"]), round(after["y"] - before["y"])) == (80, 50)
 
+        # Resized by its bottom left corner: the one opposite stays, and it stops at the edges.
+        def drag_corner(dx: float, dy: float) -> dict[str, float]:
+            b = popup.bounding_box()
+            x, y = b["x"] + 6, b["y"] + b["height"] - 6
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.mouse.move(x + dx, y + dy, steps=4)
+            page.mouse.up()
+            now = popup.bounding_box()
+            assert round(now["x"] + now["width"]) == round(b["x"] + b["width"])
+            assert round(now["y"]) == round(b["y"])
+            return now
+
+        small = drag_corner(100, -60)
+        assert (round(small["width"]), round(small["height"])) == (420, 500)
+        assert round(drag_corner(400, 0)["width"]) == 320
+        pane = page.locator("[data-chat-pane]").bounding_box()
+        big = drag_corner(-1000, 400)
+        assert round(big["x"] - pane["x"]) == 8
+        assert round(big["y"] + big["height"]) == round(pane["y"] + pane["height"]) - 8
+        after = drag_corner(300, -50)
+        if path := os.environ.get("E2E_RESIZE_SCREENSHOT"):
+            page.screenshot(path=path)
+
         # Another chat doesn't show it; back in this one it's as it was left.
         nav = page.get_by_role("navigation")
         ask.fill("And then")
@@ -530,13 +554,7 @@ def test_side_question(base_url: str) -> None:
         expect(ask).to_have_value("And then")
         assert popup.bounding_box() == after
 
-        # Other text asks before replacing it.
         reply = page.locator("main").get_by_role("article")
-        reply.get_by_text("China", exact=True).dblclick()
-        button.click()
-        page.get_by_role("button", name="Cancel").click()
-        expect(answer).to_have_count(2)
-
         ask.press("Escape")
         expect(popup).to_have_count(0)
         expect(box).to_be_focused()
@@ -572,12 +590,97 @@ def test_side_chat_from_a_reply(base_url: str) -> None:
         if path := os.environ.get("E2E_SIDE_SCREENSHOT"):
             page.screenshot(path=path)
 
-        # Another one asks before replacing it.
+        # Another one opens beside it, in front, with a discussion of its own.
         button.click()
-        expect(page.get_by_text("Replace the side chat?")).to_be_visible()
-        page.get_by_role("button", name="Replace", exact=True).click()
-        expect(answer).to_have_count(0)
+        expect(popup).to_have_count(2)
+        first, second = popup.nth(0), popup.nth(1)
+        expect(second.get_by_role("textbox", name="Message")).to_be_focused()
+        assert in_front(first, second) == 1
+        second.get_by_role("textbox", name="Message").fill("And where else?")
+        page.keyboard.press("Enter")
+        expect(second.get_by_role("article")).to_contain_text("It means Yunnan")
+        expect(first.get_by_role("article")).to_have_count(1)
+        expect(first.get_by_text("Which part?")).to_have_count(2)  # also in the title bar
+        if path := os.environ.get("E2E_SIDES_SCREENSHOT"):
+            page.screenshot(path=path)
+
+        # A click on what shows of the other brings it to the front. Esc closes only that one.
+        a, b = first.bounding_box(), second.bounding_box()
+        page.mouse.click(a["x"] + a["width"] - 150, (a["y"] + b["y"]) / 2)
+        assert in_front(first, second) == 0
+        first.get_by_role("textbox", name="Message").press("Escape")
+        expect(popup).to_have_count(1)
+        expect(popup.get_by_text("And where else?")).to_be_visible()
         expect(reply).to_have_count(1)
+
+
+def test_several_side_chats(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        box = page.get_by_role("textbox", name="Message")
+        box.fill("Where does tea come from?")
+        box.press("Enter")
+        reply = page.locator("main").get_by_role("article")
+        expect(reply).to_contain_text("Tea comes from China")
+        button = reply.get_by_role("button", name="Side chat")
+        popup = page.get_by_role("dialog", name="Side chat")
+        for n in range(4):
+            button.click()
+            popup.nth(n).get_by_role("textbox", name="Message").fill(f"Question {n}")
+            page.keyboard.press("Enter")
+            expect(popup.nth(n).get_by_role("article")).to_contain_text("It means Yunnan")
+
+        # A strip of every title bar can be clicked, in a small window too.
+        def reachable(n: int) -> bool:
+            b = popup.nth(n).bounding_box()
+            at = [b["x"] + 150, b["y"] + 12]
+            return popup.nth(n).evaluate(
+                "(e, [x, y]) => e.contains(document.elementFromPoint(x, y))", at
+            )
+
+        assert all(reachable(n) for n in range(4))
+        page.set_viewport_size({"width": 800, "height": 720})
+        page.wait_for_timeout(300)
+        assert all(reachable(n) for n in range(4))
+        if path := os.environ.get("E2E_FOUR_SCREENSHOT"):
+            page.screenshot(path=path)
+        page.set_viewport_size({"width": 1280, "height": 720})
+        page.wait_for_timeout(300)
+
+        # A fifth replaces the oldest, after asking.
+        button.click()
+        expect(page.get_by_text("Replace the oldest side chat?")).to_be_visible()
+        page.get_by_role("button", name="Cancel").click()
+        expect(popup.get_by_text("Question 0")).not_to_have_count(0)
+        button.click()
+        page.get_by_role("button", name="Replace", exact=True).click()
+        expect(popup).to_have_count(4)
+        expect(popup.get_by_text("Question 0")).to_have_count(0)
+
+        # Esc goes on to the next one, and from the last to the chat.
+        for left in (3, 2, 1):
+            page.keyboard.press("Escape")
+            expect(popup).to_have_count(left)
+            expect(popup.nth(left - 1).get_by_role("textbox", name="Message")).to_be_focused()
+
+        # In the smallest popup the menus fit too.
+        b = popup.bounding_box()
+        page.mouse.move(b["x"] + 6, b["y"] + b["height"] - 6)
+        page.mouse.down()
+        page.mouse.move(b["x"] + 600, b["y"], steps=4)
+        page.mouse.up()
+        assert round(popup.bounding_box()["height"]) == 320
+        tools = popup.get_by_role("button", name=re.compile("^Tools"))
+        tools.click()
+        inside(popup, popup.get_by_role("menu"))
+        if path := os.environ.get("E2E_SMALL_SCREENSHOT"):
+            page.screenshot(path=path)
+        tools.press("Escape")
+        popup.get_by_role("textbox", name="Message").press("Escape")
+        expect(popup).to_have_count(0)
+        expect(box).to_be_focused()
 
 
 def test_chart_from_python(base_url: str) -> None:
@@ -2698,6 +2801,19 @@ def test_a_message_sent_twice_does_not_come_back(base_url: str, body: str) -> No
         page.wait_for_timeout(300)
         expect(box).to_have_value("")
         assert len(httpx.get(url).json()["messages"]) == 4
+
+
+def in_front(*popups: Any) -> int:
+    """Which of these popups is seen where they all overlap."""
+    boxes = [p.bounding_box() for p in popups]
+    x = max(b["x"] for b in boxes) + 20
+    y = max(b["y"] for b in boxes) + 100
+    seen = [
+        p.evaluate("(e, [x, y]) => e.contains(document.elementFromPoint(x, y))", [x, y])
+        for p in popups
+    ]
+    assert seen.count(True) == 1
+    return seen.index(True)
 
 
 def inside(outer: Any, inner: Any) -> None:

@@ -90,6 +90,18 @@ const pillOff = "border-border text-text-muted hover:bg-surface-2 hover:text-tex
 
 const WEB_TOOLS = ["web_search", "fetch_page"];
 
+/** How tall a menu that opens above `el` can be, in the window or a side chat's popup. It leaves
+ * the title bar free, unless it would be lower than `least`. */
+function roomAbove(
+  el: Element | null | undefined,
+  { least, most }: { least: number; most: number },
+) {
+  if (!el) return most;
+  const edge = el.closest("[data-side]")?.getBoundingClientRect().top ?? 0;
+  const above = el.getBoundingClientRect().top - edge;
+  return Math.max(Math.min(least, above - 16), Math.min(most, above - 64));
+}
+
 function ToolsMenu({
   tools,
   onToggle,
@@ -136,9 +148,9 @@ function ToolsMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => {
-          const top = ref.current?.getBoundingClientRect().top ?? 436;
-          const edge = ref.current?.closest("[data-side]")?.getBoundingClientRect().top ?? 0;
-          setRoom(Math.max(160, Math.min(420, top - edge - 64)));
+          const popup = ref.current?.closest("[data-side]");
+          const under = popup ? ref.current?.closest("form") : ref.current;
+          setRoom(roomAbove(under, { least: 160, most: 420 }));
           setOpen(!open);
         }}
         className={`${pill} ${count > 0 ? pillOn : pillOff}`}
@@ -361,9 +373,7 @@ export function Composer({
     if (slashQuery(value) !== null && slashQuery(text) === null) {
       onSlash?.();
       // The list opens upwards: never taller than the room there is.
-      const top = ref.current?.form?.getBoundingClientRect().top ?? 372;
-      const edge = ref.current?.closest("[data-side]")?.getBoundingClientRect().top ?? 0;
-      setRoom(Math.max(120, Math.min(300, top - edge - 72)));
+      setRoom(roomAbove(ref.current?.form, { least: 120, most: 300 }));
     }
     setText(value);
     setActive(0);
