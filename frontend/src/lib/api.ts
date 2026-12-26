@@ -449,7 +449,7 @@ export interface ToolInfo {
   group?: string | null;
   /** Only for chats that work in a folder. */
   needs_folder?: boolean;
-  /** Whether a side question can use it. Those that can't are refused when called. */
+  /** Whether a side chat can use it. Those that can't are refused when called. */
   in_side?: boolean;
 }
 
@@ -505,7 +505,7 @@ export const createChat = (
     /** The id the chat gets. */
     new_id: string;
     temporary?: boolean;
-    /** Makes a side chat about a passage of another chat. */
+    /** Makes a side chat about a passage of another chat, or going on from a reply (no quote). */
     side?: { chat_id: string; message_id: string; quote: string };
     endpoint_id?: string;
     model_id?: string;

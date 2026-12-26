@@ -1,13 +1,14 @@
-"""Side chats ("Ask side question"): a discussion of a passage, next to the chat it is from.
+"""Side chats: a discussion next to a chat, of a passage ("Ask side question") or going on from a
+reply ("Side chat", without a quote).
 
 A side chat is a temporary chat with `Chat.side` set, so tools, files, branches and everything
 else work as in any chat. The model also reads the chat it is about: that chat's conversation up
-to the passage's message comes first, and the side chat's first message gets the passage. Both
-are put together for each request only; the chat itself never changes, and nothing is stored.
+to that message comes first, and the side chat's first message gets the passage, if there is one.
+Both are put together for each request only; the chat itself never changes, and nothing is stored.
 
 The request begins exactly as the main chat's do: the same tools and system prompt, then the same
 messages. A server reuses what it has read of a prompt only up to the first difference, so with
-tools of its own a side question would have it read the whole conversation again. What a side chat
+tools of its own a side chat would have it read the whole conversation again. What a side chat
 may not do is refused when it is called (`limited`), and said with the passage (`limits`).
 """
 
@@ -38,12 +39,18 @@ SIDE_PROMPT = (
     "Answer the question itself, briefly. Don't carry on with the main conversation.\n\n"
 )
 
+# Without a passage. Says nothing of a reply: it may be one the model isn't shown.
+FOLLOW_PROMPT = (
+    "This is a side chat: it goes on from this point of our main conversation, which doesn't see "
+    "it.\n\n"
+)
+
 
 async def _refuse(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     return ToolResult(
-        "Error: this can't be done in a side question. Answer without it, or tell the user to ask "
+        "Error: this can't be done in a side chat. Answer without it, or tell the user to ask "
         "for it in the main chat.",
-        summary="Not in a side question",
+        summary="Not in a side chat",
         ok=False,
     )
 
@@ -96,7 +103,7 @@ def limits(tools: list[Tool], settings: dict[str, Any], in_folder: bool) -> str:
         )
     if not parts:
         return ""
-    return "In a side question some tools are limited. " + " ".join(parts) + "\n\n"
+    return "In a side chat some tools are limited. " + " ".join(parts) + "\n\n"
 
 
 def _parts(content: Any) -> list[Any]:
@@ -114,14 +121,15 @@ def _says_nothing(m: Message) -> bool:
 def join_history(
     before: list[Message], quote: str, history: list[Message], limits: str = ""
 ) -> list[Message]:
-    """The chat up to the passage, then the side chat, its first message with the passage."""
+    """The chat up to the message, then the side chat, its first message with any passage."""
     if not history:
         return before
     before = list(before)
     while before and _says_nothing(before[-1]):
         before.pop()
     first = history[0]
-    said = SIDE_PROMPT.format(quote=shorten(quote, QUOTE_LIMIT)) + limits
+    about = SIDE_PROMPT.format(quote=shorten(quote, QUOTE_LIMIT)) if quote else FOLLOW_PROMPT
+    said = about + limits
     intro = {"type": "text", "text": said}
     content = [intro, *_parts(first.content)]
     if before and before[-1].role == "user":

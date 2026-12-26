@@ -12,8 +12,8 @@ import { listChats, type ChatSummary } from "@/lib/api";
 import { flashTaskbar } from "@/lib/desktop";
 import { chatsKey, refreshChatList } from "@/lib/queryClient";
 import { goToChat } from "./actions";
-import { useSide } from "./side";
-import { useChat, type ChatState } from "./store";
+import { sideName, useSide } from "./side";
+import { useChat, type ChatState, type ChatStore } from "./store";
 
 /** Off until turned on, per browser: it needs the browser's permission. */
 export const useNotify = create<{ enabled: boolean; set: (enabled: boolean) => void }>()(
@@ -138,9 +138,11 @@ function announceReply(s: ChatState, prev: ChatState, chatId: string, title: str
   else if (reply.status === "streaming" && asks(reply) && !asks(before)) tell("approval");
 }
 
-/** Follow the open chat and the side chats, and take the marks away once the user looks. */
-export function watchOpenChat() {
-  useChat.subscribe((s, prev) => {
+/** Follow the open chat and the side chats, and take the marks away once the user looks.
+ * Returns how to stop. */
+export function watchOpenChat(): () => void {
+  const stopStores = new Map<ChatStore, () => void>();
+  const stopChat = useChat.subscribe((s, prev) => {
     const chat = s.chat;
     if (prev.chat && prev.chat.id !== chat?.id) {
       const over = Object.values(prev.messages).filter((m) => m.status !== "streaming");
@@ -155,12 +157,21 @@ export function watchOpenChat() {
     }
     announceReply(s, prev, chat.id, chat.title);
   });
-  useSide.subscribe(({ sides }, prev) => {
+  const stopSides = useSide.subscribe(({ sides }, prev) => {
+    for (const { store, passage } of Object.values(prev.sides)) {
+      if (sides[passage.chatId]?.store === store) continue;
+      stopStores.get(store)?.();
+      stopStores.delete(store);
+    }
     for (const side of Object.values(sides)) {
       if (prev.sides[side.passage.chatId]?.store === side.store) continue;
-      side.store.subscribe((s, before) =>
-        announceReply(s, before, side.passage.chatId, "Side question"),
-      );
+      const { chatId } = side.passage;
+      const stop = side.store.subscribe((s, before) => {
+        // Until something was asked, it may have been opened anew for something else.
+        const { passage } = useSide.getState().sides[chatId] ?? side;
+        announceReply(s, before, chatId, sideName(passage));
+      });
+      stopStores.set(side.store, stop);
     }
   });
   const seen = () => {
@@ -170,4 +181,11 @@ export function watchOpenChat() {
   };
   window.addEventListener("focus", seen);
   document.addEventListener("visibilitychange", seen);
+  return () => {
+    stopChat();
+    stopSides();
+    for (const stop of stopStores.values()) stop();
+    window.removeEventListener("focus", seen);
+    document.removeEventListener("visibilitychange", seen);
+  };
 }

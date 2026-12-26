@@ -69,13 +69,14 @@ class FakeModel(BaseHTTPRequestHandler):
             self._send("application/json", json.dumps(answer).encode())
             return
         asked = str(req["messages"][-1]["content"])
-        if "<passage>" in asked:
+        if "<passage>" in asked or "This is a side chat" in asked:
             asked = asked.rsplit("\n\n", 1)[-1]  # what the user typed, after the app's words
         if "slow" in asked:
             self._slow()
             return
         delta: dict[str, Any]
-        side = "<passage>" in str(req["messages"])
+        said = str(req["messages"])
+        side = "<passage>" in said or "This is a side chat" in said
         if req["messages"][-1]["role"] == "tool":
             text = "It means **Yunnan** [2]." if side else "Tea comes from **China** [1]."
             if "chart.svg" in req["messages"][-1]["content"]:
@@ -542,6 +543,41 @@ def test_side_question(base_url: str) -> None:
         page.reload()
         expect(reply).to_contain_text("Tea comes from China")
         expect(page.get_by_text("Yunnan")).to_have_count(0)
+
+
+def test_side_chat_from_a_reply(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        box = page.get_by_role("textbox", name="Message")
+        box.fill("Where does tea come from?")
+        box.press("Enter")
+        reply = page.locator("main").get_by_role("article")
+        expect(reply).to_contain_text("Tea comes from China")
+        button = reply.get_by_role("button", name="Side chat")
+        button.click()
+        popup = page.get_by_role("dialog", name="Side chat")
+        expect(popup.get_by_text("Goes on from: Tea comes from China")).to_be_visible()
+        expect(popup.get_by_label("Selected text")).to_have_count(0)
+        ask = popup.get_by_role("textbox", name="Message")
+        expect(ask).to_be_focused()
+        ask.fill("Which part?")
+        ask.press("Enter")
+        answer = popup.get_by_role("article")
+        expect(answer).to_contain_text("It means Yunnan")
+        # No side chat of a side chat.
+        expect(answer.get_by_role("button", name="Copy reply", exact=True)).to_be_visible()
+        expect(answer.get_by_role("button", name="Side chat")).to_have_count(0)
+        if path := os.environ.get("E2E_SIDE_SCREENSHOT"):
+            page.screenshot(path=path)
+
+        # Another one asks before replacing it.
+        button.click()
+        expect(page.get_by_text("Replace the side chat?")).to_be_visible()
+        page.get_by_role("button", name="Replace", exact=True).click()
+        expect(answer).to_have_count(0)
+        expect(reply).to_have_count(1)
 
 
 def test_chart_from_python(base_url: str) -> None:

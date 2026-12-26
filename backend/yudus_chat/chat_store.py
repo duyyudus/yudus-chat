@@ -81,7 +81,7 @@ class Message:
 
 @dataclass(frozen=True, slots=True)
 class SideOf:
-    """What a side chat is about: a passage of another chat's message."""
+    """What a side chat is about: a passage of another chat's message, or all of it (no quote)."""
 
     chat_id: str
     message_id: str

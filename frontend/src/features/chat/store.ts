@@ -276,7 +276,7 @@ const blank = () => ({
   maybeAllowed: [],
 });
 
-/** A passage of a chat, and the message it is from. */
+/** A passage of a chat, and the message it is from. Without a quote: just going on from there. */
 export interface Passage {
   chatId: string;
   messageId: string;

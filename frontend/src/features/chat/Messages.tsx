@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   BookIcon,
   BulbIcon,
+  ChatBubbleIcon,
   CheckIcon,
   ChecklistIcon,
   ChevronDownIcon,
@@ -592,6 +593,8 @@ interface AssistantProps {
   onUndo?: () => void;
   /** Start a new chat with the history up to this reply; not given where that can't be done. */
   onFork?: () => void;
+  /** Open a side chat that goes on from this reply; not given where that can't be done. */
+  onSideChat?: () => void;
   /** Find out how the reply went on, if nobody knows. */
   onReconnect?: () => void;
 }
@@ -617,6 +620,7 @@ function ReplyBody({
   canUndo,
   onUndo,
   onFork,
+  onSideChat,
   onReconnect,
 }: AssistantProps) {
   const streaming = message.status === "streaming";
@@ -625,6 +629,7 @@ function ReplyBody({
   );
   const waiting = streaming && !message.content && !message.reasoning && !toolRunning;
   const text = replyText(message);
+  const usedTools = message.rounds.some((r) => r.calls.length > 0);
   const pictures = picturesOf(message);
   // Until the work is done, the panel above the message box shows the list.
   const lists = replyTodos(message).filter((t) => !streaming || finished(t));
@@ -707,6 +712,17 @@ function ReplyBody({
             <RetryIcon size={15} />
           </button>
           <RegenerateWith disabled={!canRegenerateWith} onPick={onRegenerateWith} />
+          {(text || usedTools) && onSideChat && (
+            <button
+              type="button"
+              aria-label="Side chat"
+              data-tip="Side chat from here"
+              onClick={onSideChat}
+              className={iconBtn}
+            >
+              <ChatBubbleIcon size={15} />
+            </button>
+          )}
           {onFork && <ForkButton onFork={onFork} />}
           {canUndo && (
             <button

@@ -1,12 +1,14 @@
-/** "Ask side question": a button next to text selected in the chat, and the popup it opens. */
+/** "Ask side question": a button next to text selected in the chat; and the popup of side chats. */
 
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useUi } from "@/app/ui";
 import { ChatBubbleIcon, SlidersIcon, XIcon } from "@/components/icons";
 import { focusComposer } from "@/lib/focus";
+import { toPlainText } from "@/lib/plainText";
 import { findModel, useModels } from "@/lib/models";
 import { ChatSettingsPanel } from "./ChatSettings";
-import { hasDiscussion, placePopup, useSide, type Side } from "./side";
+import { placePopup, sideName, startSide, useSide, type Side } from "./side";
+import { replyText } from "./derive";
 import { ChatContext, selectPath, useChat, useSelection, useThisChat, type Passage } from "./store";
 import { ChatComposer, Thread } from "./Thread";
 import { pathTo } from "./tree";
@@ -42,7 +44,6 @@ const BUTTON_WIDTH = 160;
 
 export function AskAboutSelection({ scrollRef }: { scrollRef: RefObject<HTMLDivElement | null> }) {
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
-  const open = useSide((s) => s.open);
 
   useEffect(() => {
     const area = scrollRef.current;
@@ -105,21 +106,9 @@ export function AskAboutSelection({ scrollRef }: { scrollRef: RefObject<HTMLDivE
         const found = area && selectedPassage(area);
         const chatId = useChat.getState().chat?.id;
         if (!found || !chatId) return;
-        const start = () => {
-          open({ chatId, messageId: found.messageId, quote: found.quote });
+        startSide({ chatId, messageId: found.messageId, quote: found.quote }, () => {
           window.getSelection()?.removeAllRanges();
           setPos(null);
-        };
-        if (!hasDiscussion(useSide.getState().sides[chatId])) {
-          start();
-          return;
-        }
-        useUi.getState().askConfirm({
-          title: "Replace the side question?",
-          body: "This chat already has one open. Starting another discards that discussion.",
-          confirmLabel: "Replace",
-          danger: true,
-          onConfirm: start,
         });
       }}
       style={{ left: pos.left, top: pos.top, width: BUTTON_WIDTH }}
@@ -165,6 +154,17 @@ function Popup({ side, shown }: { side: Side; shown: boolean }) {
   const path = useMemo(() => selectPath({ messages, leafId }), [messages, leafId]);
   const mainMessages = useChat((s) => s.messages);
   const before = useMemo(() => pathTo(mainMessages, messageId), [mainMessages, messageId]);
+  const reply = useChat((s) => (quote ? undefined : s.messages[messageId]));
+  const replyStart = useMemo(
+    () =>
+      reply
+        ? toPlainText(reply.content.trim() || replyText(reply))
+            .trim()
+            .slice(0, 300)
+        : "",
+    [reply],
+  );
+  const name = sideName(side.passage);
   const allowed = useChat((s) => s.chat?.allow_tools);
   const selection = useSelection((s) => s.selection);
   const { data, isLoading } = useModels();
@@ -200,7 +200,7 @@ function Popup({ side, shown }: { side: Side; shown: boolean }) {
     <div
       ref={rootRef}
       role="dialog"
-      aria-label="Side question"
+      aria-label={name}
       data-side
       onKeyDown={(e) => {
         // Menus, the message editor and the message box (Stop) take Esc first.
@@ -237,13 +237,13 @@ function Popup({ side, shown }: { side: Side; shown: boolean }) {
         className="flex h-11 shrink-0 cursor-move touch-none items-center gap-2 border-b border-border bg-surface pr-2 pl-4 text-[13.5px] font-medium select-none"
       >
         <ChatBubbleIcon size={15} className="shrink-0 text-accent" />
-        <span className="shrink-0">Side question</span>
+        <span className="shrink-0">{name}</span>
         <span className="truncate text-[12px] font-normal text-text-faint">
           Not added to the chat
         </span>
         <button
           type="button"
-          aria-label="Side question settings"
+          aria-label={`${name} settings`}
           data-tip="System prompt and sampling"
           aria-pressed={settingsOpen}
           onClick={() => setSettingsOpen(!settingsOpen)}
@@ -253,7 +253,7 @@ function Popup({ side, shown }: { side: Side; shown: boolean }) {
         </button>
         <button
           type="button"
-          aria-label="Close side question"
+          aria-label={`Close ${name.toLowerCase()}`}
           data-tip="Close (Esc)"
           onClick={dismiss}
           className="flex size-8 shrink-0 items-center justify-center rounded-lg text-text-muted hover:bg-surface-2 hover:text-text"
@@ -266,12 +266,18 @@ function Popup({ side, shown }: { side: Side; shown: boolean }) {
       )}
       <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         <div className="flex flex-col gap-5 text-[14.5px] [--reply-size:15px]">
-          <blockquote
-            aria-label="Selected text"
-            className="max-h-32 shrink-0 overflow-y-auto border-l-2 border-accent pl-3 text-[13px] leading-relaxed break-words whitespace-pre-wrap text-text-muted"
-          >
-            {quote}
-          </blockquote>
+          {quote ? (
+            <blockquote
+              aria-label="Selected text"
+              className="max-h-32 shrink-0 overflow-y-auto border-l-2 border-accent pl-3 text-[13px] leading-relaxed break-words whitespace-pre-wrap text-text-muted"
+            >
+              {quote}
+            </blockquote>
+          ) : (
+            <p className="line-clamp-2 shrink-0 text-[12.5px] leading-relaxed break-words text-text-faint">
+              {replyStart ? `Goes on from: ${replyStart}` : "Goes on from this reply"}
+            </p>
+          )}
           <Thread path={path} before={before} selection={ready ? selection : null} onAct={stick} />
         </div>
       </div>
@@ -282,7 +288,13 @@ function Popup({ side, shown }: { side: Side; shown: boolean }) {
           onAct={stick}
           allowed={allowed}
           about={side.main}
-          placeholder={path.length ? "Ask a follow-up" : "Ask about the selected text"}
+          placeholder={
+            path.length
+              ? "Ask a follow-up"
+              : quote
+                ? "Ask about the selected text"
+                : "Go on from this reply"
+          }
         />
       </div>
     </div>

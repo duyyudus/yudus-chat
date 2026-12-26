@@ -1,11 +1,13 @@
 /**
- * Side questions: a discussion about a passage of a chat, in a popup. Each is a chat of its own
- * (a temporary one on the backend, where the model also reads the main chat up to the passage),
- * so it has everything a chat has, and the main chat doesn't change. A chat keeps its side chat
- * until the popup is closed, the chat is deleted or the app is reloaded.
+ * Side chats: a discussion about a passage of a chat ("side question"), or going on from one of its
+ * replies, in a popup. Each is a chat of its own (a temporary one on the backend, where the model
+ * also reads the main chat up to that message), so it has everything a chat has, and the main chat
+ * doesn't change. A chat keeps its side chat until the popup is closed, the chat is deleted or the
+ * app is reloaded.
  */
 
 import { create } from "zustand";
+import { useUi } from "@/app/ui";
 import type { ChatMeta } from "@/lib/api";
 import { createSideChat, useChat, type ChatStore, type Passage } from "./store";
 
@@ -29,6 +31,29 @@ interface SideState {
 /** Whether opening another one would lose a discussion. */
 export const hasDiscussion = (side: Side | undefined) =>
   !!side && Object.keys(side.store.getState().messages).length > 0;
+
+/** What the popup is called. */
+export const sideName = ({ quote }: Passage) => (quote ? "Side question" : "Side chat");
+
+/** Open a side chat, asking first if the chat's present one would be lost. */
+export function startSide(passage: Passage, onStart?: () => void) {
+  const start = () => {
+    useSide.getState().open(passage);
+    onStart?.();
+  };
+  const current = useSide.getState().sides[passage.chatId];
+  if (!current || !hasDiscussion(current)) {
+    start();
+    return;
+  }
+  useUi.getState().askConfirm({
+    title: `Replace the ${sideName(current.passage).toLowerCase()}?`,
+    body: "This chat already has one open. Starting another discards that discussion.",
+    confirmLabel: "Replace",
+    danger: true,
+    onConfirm: start,
+  });
+}
 
 /** Between the popup and the edges of the chat. */
 const MARGIN = 8;
@@ -85,7 +110,9 @@ export const useSide = create<SideState>()((set, get) => ({
   open(passage) {
     const { chatId } = passage;
     const current = get().sides[chatId];
-    if (current && !hasDiscussion(current)) {
+    const unused = current && !hasDiscussion(current) ? current.store.getState() : null;
+    // Made already if its first message was stopped: then what it is about can't change any more.
+    if (current && unused && (!unused.chat || same(passage, current.passage))) {
       set((s) => ({ sides: { ...s.sides, [chatId]: { ...current, passage } } }));
       return;
     }
@@ -96,9 +123,13 @@ export const useSide = create<SideState>()((set, get) => ({
       passage,
       seq: ++seq,
       main: own,
-      // The main chat's settings, to start with.
-      store: createSideChat(() => get().sides[chatId]?.passage ?? passage, settingsOf(own)),
+      // The main chat's settings, to start with, or those of the unused one it replaces.
+      store: createSideChat(
+        () => get().sides[chatId]?.passage ?? passage,
+        settingsOf(unused?.chat ?? own),
+      ),
     };
+    if (unused) side.store.setState({ typed: { ...unused.typed, reading: [] } });
     set((s) => ({ sides: { ...s.sides, [chatId]: side } }));
   },
 

@@ -50,6 +50,14 @@ def test_the_first_message_gets_the_passage() -> None:
     assert side[0].content == "Why?"
 
 
+def test_without_a_passage_it_goes_on_from_the_reply() -> None:
+    before = [msg("user", "Hi"), msg("assistant", "Hello")]
+    out = join_history(before, "", [msg("user", "Why?")], "Limits.\n\n")
+    assert [m.role for m in out] == ["user", "assistant", "user"]
+    assert "side chat" in out[2].text() and "<passage>" not in out[2].text()
+    assert "Limits." in out[2].text() and out[2].text().endswith("Why?")
+
+
 def test_roles_keep_alternating() -> None:
     image = {"type": "attachment", "id": "a", "name": "a.png"}
     for after in ([], [msg("assistant", "")], [msg("assistant", "x", stats={"status": "error"})]):
@@ -98,6 +106,35 @@ def test_side_chat(client: TestClient, llm: FakeLLM, new_chat: Callable[..., dic
     assert client.post("/api/chats", json={"side": nested}).status_code == 422
     missing = {**passage, "message_id": "nope"}
     assert client.post("/api/chats", json={"side": missing}).status_code == 404
+
+
+def test_side_chat_from_a_reply(
+    client: TestClient, llm: FakeLLM, new_chat: Callable[..., dict]
+) -> None:
+    main = new_chat()
+    url = f"/api/chats/{main['id']}"
+    llm.say("From China.")
+    client.post(f"{url}/messages", json={"content": "Tea?"})
+    asked, reply = client.get(url).json()["messages"]
+    llm.say("Ethiopia.")
+    client.post(f"{url}/messages", json={"content": "And coffee?"})
+    main_sent = llm.requests[-1]["messages"]
+    about = {"chat_id": main["id"], "message_id": reply["id"]}
+
+    for side in (about, {**about, "quote": " \n "}):
+        made = new_chat(side=side)
+        llm.say("Yunnan.")
+        client.post(f"/api/chats/{made['id']}/messages", json={"content": "Which part?"})
+        sent = llm.requests[-1]["messages"]
+        assert sent[:-1] == main_sent[:-1]  # begins as the main chat's: the server has read it
+        assert sent[-1]["content"].startswith("This is a side chat")
+        assert sent[-1]["content"].endswith("Which part?")
+        assert "<passage>" not in str(sent)
+
+    # Only from a reply; a passage can be of any message.
+    side = {**about, "message_id": asked["id"]}
+    assert client.post("/api/chats", json={"side": side}).status_code == 422
+    assert client.post("/api/chats", json={"side": {**side, "quote": "Tea"}}).status_code == 201
 
 
 def test_side_chat_uses_tools(
@@ -191,16 +228,16 @@ def test_the_request_begins_as_the_main_chats(tmp_path: Path, kind: str) -> None
         assert first["messages"][:n] == before["messages"]
         assert {**first, "messages": 0} == {**before, "messages": 0}
         said = first["messages"][-1]["content"]
-        assert "In a side question some tools are limited." in said and said.endswith("Why?")
+        assert "In a side chat some tools are limited." in said and said.endswith("Why?")
         if kind == "picked folder":
             assert "Use spaces." in str(before["messages"])
         # Its own file goes by a name that isn't the main chat's.
         assert '<file name="a.csv" path="uploads/a (2).csv">' in said
 
         results = {d["call_id"]: d for e, d in events if e == "tool_result"}
-        assert results["c0"]["summary"] == "Not in a side question"
+        assert results["c0"]["summary"] == "Not in a side chat"
         if kind != "temporary":
-            assert results["c1"]["summary"] == "Not in a side question"
+            assert results["c1"]["summary"] == "Not in a side chat"
             assert results["c2"]["ok"] is (kind == "picked folder")
         assert not list(tmp_path.rglob("b.txt"))
         assert not [e for e, d in events if d.get("status") == "needs_approval"]
@@ -323,7 +360,7 @@ def test_commands_in_a_side_chat(there: InFolder) -> None:
     assert (empty["ok"], empty["summary"]) == (False, "No command")
     there.set(run_command={"git_unasked": False})
     (status,) = there.call(side, ("run_command", {"command": "git status --short"}))
-    assert (status["ok"], status["summary"]) == (False, "Not in a side question")
+    assert (status["ok"], status["summary"]) == (False, "Not in a side chat")
     assert not (there.project / "made.txt").exists()
 
 

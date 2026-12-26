@@ -11,8 +11,9 @@ import { findModel, useModels } from "@/lib/models";
 import { chatSkillsQuery, useTools } from "./actions";
 import { changesFiles, contextUsed } from "./derive";
 import { forkFrom } from "./fork";
+import { startSide } from "./side";
 import { AssistantReply, UserBubble, type Branch } from "./Messages";
-import { useChatStore, useThisChat, type Msg, type Selection } from "./store";
+import { useChat, useChatStore, useThisChat, type Msg, type Selection } from "./store";
 import { childrenIndex, pathTo } from "./tree";
 import { UndoDialog } from "./UndoDialog";
 
@@ -36,7 +37,8 @@ export function Thread({
   const streaming = useThisChat((s) => s.streaming);
   const aside = useThisChat((s) => s.aside);
   const chat = useThisChat((s) => s.chat);
-  const { edit, regenerate, switchBranch, reconnect } = useChatStore().getState();
+  const store = useChatStore();
+  const { edit, regenerate, switchBranch, reconnect } = store.getState();
   // The reply whose file changes the user is about to undo.
   const [undoing, setUndoing] = useState<string | null>(null);
   const { data } = useModels();
@@ -98,6 +100,12 @@ export function Thread({
           onFork={
             chat && !chat.temporary && !m.id.startsWith("tmp-")
               ? () => void forkFrom(chat.id, m.id)
+              : undefined
+          }
+          onSideChat={
+            // Not from a side chat, nor a failed reply: the model sees one only if it used tools.
+            chat && store === useChat && m.status !== "error" && !m.id.startsWith("tmp-")
+              ? () => startSide({ chatId: chat.id, messageId: m.id, quote: "" })
               : undefined
           }
           onReconnect={m.unsure && !streaming ? reconnect : undefined}

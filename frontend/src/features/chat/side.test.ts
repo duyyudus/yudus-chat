@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useUi } from "@/app/ui";
 import type { ChatMeta } from "@/lib/api";
 import { forgetChats } from "./actions";
-import { placePopup, useSide } from "./side";
+import { useNotify, watchOpenChat } from "./notify";
+import { placePopup, sideName, startSide, useSide } from "./side";
 import { selectPath, useChat } from "./store";
 
 const sel = { endpointId: "ep1", modelId: "m1" };
@@ -102,6 +104,87 @@ it("takes another passage until something was asked, then starts over", async ()
     method: "DELETE",
     url: "/api/chats/s1/temporary",
   });
+});
+
+it("starts over if the unused one was made already, with what was typed and chosen", async () => {
+  let made!: () => void;
+  const real = fetch;
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (url === "/api/chats") await new Promise<void>((r) => (made = r));
+    return real(url, init);
+  });
+  const first = sides().c1!.store;
+  await chat().update({ tools: { web_search: false } });
+  const asked = chat().send("Which part?", sel);
+  await vi.waitFor(() => expect(made).toBeDefined());
+  chat().stop();
+  await asked;
+  made();
+  await vi.waitFor(() => expect(chat().chat?.id).toBe("s1"));
+  expect(texts()).toEqual([]);
+  vi.stubGlobal("fetch", real);
+  chat().type(chat().place, (t) => ({ ...t, text: "Which part?" })); // as the message box does
+
+  // For the same passage it can stay.
+  useSide.getState().open({ chatId: "c1", messageId: "m1", quote: "China" });
+  expect(sides().c1!.store).toBe(first);
+
+  useSide.getState().open({ chatId: "c1", messageId: "m2", quote: "" });
+  expect(sides().c1!.store).not.toBe(first);
+  expect(chat().typed.text).toBe("Which part?");
+  await vi.waitFor(() => expect(calls.map((c) => c.method)).toContain("DELETE"));
+  await chat().send("Which part?", sel);
+  const posts = calls.filter((c) => c.method === "POST" && c.url === "/api/chats");
+  expect(posts[posts.length - 1]!.body).toMatchObject({
+    side: { message_id: "m2", quote: "" },
+    tools: { web_search: false },
+  });
+});
+
+it("asks before a discussion is replaced, by the name it has", async () => {
+  const reply = { chatId: "c1", messageId: "m2", quote: "" };
+  useUi.setState({ confirm: null });
+  startSide(reply); // nothing asked yet
+  expect(useUi.getState().confirm).toBeNull();
+  expect(sideName(sides().c1!.passage)).toBe("Side chat");
+  await chat().send("Why?", sel);
+
+  startSide({ ...reply, quote: "tea" });
+  expect(useUi.getState().confirm?.title).toBe("Replace the side chat?");
+  expect(texts()).toEqual(["Why?", "Yunnan."]);
+  useUi.getState().confirm!.onConfirm();
+  expect(texts()).toEqual([]);
+  await chat().send("Why?", sel);
+  startSide(reply);
+  expect(useUi.getState().confirm?.title).toBe("Replace the side question?");
+});
+
+it("is named in a notification for what it is about now", async () => {
+  const shown: string[] = [];
+  class Notification {
+    static permission = "granted";
+    constructor(_: string, { body }: { body: string }) {
+      shown.push(body);
+    }
+  }
+  const listeners = { addEventListener: () => {}, removeEventListener: () => {} };
+  vi.stubGlobal("Notification", Notification);
+  vi.stubGlobal("window", { Notification, ...listeners });
+  vi.stubGlobal("document", { hidden: true, title: "", ...listeners });
+  useNotify.setState({ enabled: true });
+  const stop = watchOpenChat();
+  try {
+    useSide.getState().open({ chatId: "c3", messageId: "m1", quote: "tea" });
+    useSide.getState().open({ chatId: "c3", messageId: "m2", quote: "" });
+    await chat("c3").send("Why?", sel);
+    expect(shown).toEqual(["Side chat"]);
+    stop();
+    await chat("c3").send("And?", sel);
+    expect(shown).toHaveLength(1);
+  } finally {
+    stop();
+    useNotify.setState({ enabled: false });
+  }
 });
 
 it("goes on answering while another chat is open", async () => {

@@ -12,12 +12,12 @@ import logging
 import sqlite3
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Iterator
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from .. import (
     checkpoints,
@@ -77,7 +77,8 @@ SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 class SideIn(BaseModel):
     chat_id: str
     message_id: str
-    quote: str = Field(min_length=1)
+    # Empty: it goes on from the message, a reply, about nothing in particular.
+    quote: Annotated[str, StringConstraints(strip_whitespace=True)] = ""
 
 
 NEW_ID = r"^[0-9a-f]{32}$"
@@ -87,7 +88,7 @@ class ChatCreate(BaseModel):
     # The id the chat gets. The client may see the chat before it has the answer to this.
     new_id: str | None = Field(default=None, pattern=NEW_ID)
     temporary: bool = False
-    # Makes a side chat about a passage of another chat. Always temporary.
+    # Makes a side chat about a passage of another chat, or going on from a reply. Always temporary.
     side: SideIn | None = None
     title: str | None = Field(default=None, max_length=200)
     endpoint_id: str | None = None
@@ -336,8 +337,11 @@ async def create_chat(request: Request, body: ChatCreate) -> dict[str, Any]:
         store, main = await _find(request, body.side.chat_id)
         if main.side:
             raise HTTPException(422, "A side chat can't have its own side chat")
-        if await store.message(main.id, body.side.message_id) is None:
+        about = await store.message(main.id, body.side.message_id)
+        if about is None:
             raise HTTPException(404, "Message not found")
+        if not body.side.quote and about.role != "assistant":
+            raise HTTPException(422, "Only a reply can be gone on from")
         # What isn't given is as in the chat: a request that differs from that chat's has the
         # server read the whole conversation again (side.py).
         for name in ("system_prompt", "params", "tools", "skills"):
