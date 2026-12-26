@@ -15,7 +15,7 @@ from test_more_tools import send_in_background
 from test_tools import call_chunks, chat, client, llm, results  # noqa: F401 (fixtures)
 from yudus_chat import helper
 from yudus_chat.generation import tool_guidance
-from yudus_chat.tools import default_registry, web_search
+from yudus_chat.tools import default_registry, fetch_page, web_search
 from yudus_chat.tools.registry import CallRunner, ToolContext
 
 WITH_COMMANDS: dict[str, Any] = {"tools_enabled": {"run_command": True}}
@@ -246,3 +246,100 @@ def test_a_page_named_by_its_url_is_a_source_too() -> None:
     text, sources = helper.number_sources(report, pages, 5)
     assert text == f"So [5] and [5] (see {wiki}), but not https://made-up.org."
     assert [(s["n"], s["url"]) for s in sources] == [(5, "https://a.org"), (6, wiki)]
+
+
+PAGES: dict[int | str, dict[str, str]] = {
+    1: {"title": "A", "url": "https://a.org"},
+    2: {"title": "B", "url": "https://b.org"},
+}
+
+
+@pytest.mark.parametrize(
+    ("report", "text", "used"),
+    [
+        # Not all known: it isn't a citation, and takes no number.
+        ("From [1, 99].", "From [1, 99].", []),
+        # A link and a definition go by their URL, not by the helper's number.
+        ("See [1](https://b.org).", "See [5](https://b.org).", ["https://b.org"]),
+        ("[1]: https://b.org", "[5]: https://b.org", ["https://b.org"]),
+        ("[1](https://other.org)", "[1](https://other.org)", []),
+        ("[1](#top) and [1]: so", "[1](#top) and [1]: so", []),
+        ("~~~\nx[1]\n~~~\n[2]", "~~~\nx[1]\n~~~\n[5]", ["https://b.org"]),
+        ("```\nx[1]\n```\n[2; 1]", "```\nx[1]\n```\n[5, 6]", ["https://b.org", "https://a.org"]),
+    ],
+)
+def test_what_counts_as_a_citation(report: str, text: str, used: list[str]) -> None:
+    got = helper.number_sources(report, PAGES, 5)
+    assert got.text == text
+    assert [s["url"] for s in got.sources] == used
+
+
+def test_a_page_keeps_the_title_its_search_gave() -> None:
+    pages = {**PAGES, "https://a.org": {"title": "https://a.org", "url": "https://a.org"}}
+    for report in ("[1]", "https://a.org"):
+        assert helper.number_sources(report, pages, 1).sources[0]["title"] == "A"
+
+
+def test_half_the_web_is_none() -> None:
+    tools = default_registry().enabled({}, None, folder=False)
+    for name in helper.WEB_TOOLS:
+        left = [t for t in tools if t.name != name]
+        assert helper.helper_tools(left, {}) == []
+        assert "helper" not in tool_guidance(helper.with_helpers(left, []))
+
+
+def test_a_pages_two_addresses(client, llm, chat, monkeypatch) -> None:  # noqa: F811
+    """A page that moved, asked for by a long address under another argument's name."""
+    asked, moved = "https://a.org/" + "x" * 300, "https://a.org/new"
+
+    async def load(url: str) -> dict[str, Any]:
+        assert url == asked
+        return {"url": moved, "title": "Moved", "text": "Some text."}
+
+    monkeypatch.setattr(fetch_page, "load", load)
+    llm.reply(*call_chunks(("c1", "task", {"prompt": "Look"})))
+    llm.reply(*call_chunks(("h1", "fetch_page", {"href": asked})))
+    llm.say(f"From {asked}.")
+    llm.say("Right [1].")
+    t, _ = send_in_background(client, chat["id"], "look")
+    t.join(10)
+    [call] = client.get(f"/api/chats/{chat['id']}").json()["messages"][-1]["tool_calls"][0]["calls"]
+    assert call["meta"]["results"] == [{"n": 1, "title": "Moved", "url": asked}]
+    assert call["meta"]["steps"][0]["target"].startswith("https://a.org/xxx")
+
+
+def test_a_web_only_helper_in_a_folder(client, llm, chat, results, tmp_path) -> None:  # noqa: F811
+    """The file tools ask first, so helpers don't have them, and nothing says they do."""
+    (tmp_path / "AGENTS.md").write_text("Say ports in full.\n")
+    client.patch(f"/api/chats/{chat['id']}", json={"work_dir": str(tmp_path)})
+    asks = dict.fromkeys(("read_file", "search_files"), "ask")
+    client.put("/api/settings", json={"tool_approval": asks})
+    llm.reply(*call_chunks(("c1", "task", {"prompt": "Look"})))
+    llm.say("Found nothing.")
+    llm.say("Nothing.")
+    t, _ = send_in_background(client, chat["id"], "look")
+    t.join(10)
+    main, mine = (r["messages"][0]["content"] for r in llm.requests[:2])
+    assert "Say ports in full." in main and "give it to a helper" not in main
+    assert "Say ports in full." not in mine and "folder" not in mine
+    assert {t["function"]["name"] for t in llm.requests[1]["tools"]} == {
+        "calculate",
+        *helper.WEB_TOOLS,
+    }
+
+
+async def test_a_search_that_takes_too_long(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def search(*_: Any) -> web_search.Found:
+        await asyncio.sleep(10)
+        raise AssertionError
+
+    monkeypatch.setattr(web_search, "search", search)
+    monkeypatch.setattr(web_search, "TIMEOUT", 0.01)
+    ctx = ToolContext(http=None, settings={})  # type: ignore[arg-type]
+    r = await web_search.run({"query": "x"}, ctx)
+    assert not r.ok and r.summary.startswith("Timed out") and "took too long" in r.text
+
+
+def test_what_a_step_says() -> None:
+    assert helper._target({"formulas": ["=1+1", "=2*3"]}) == "=1+1; =2*3"
+    assert helper._target("not JSON") == ""

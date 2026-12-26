@@ -8,6 +8,7 @@ for the card.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
@@ -22,14 +23,26 @@ from .context_fit import ContextFit
 from .endpoint_store import Endpoint
 from .llm.client import UpstreamError
 from .tools import run_command, task
-from .tools.registry import Report, Tool, ToolContext, ToolResult, truncate
+from .tools.registry import (
+    ArgumentError,
+    Report,
+    Tool,
+    ToolContext,
+    ToolResult,
+    normalize_arguments,
+    truncate,
+)
 
 REPORT_LIMIT = 40_000  # characters; the helper is asked to stay far below
 READ_TOOLS = ("list_files", "read_file", "search_files", "calculate")
 WEB_TOOLS = ("web_search", "fetch_page")
-# [1] or [1, 2], but not in code, as in citations.ts.
+# [1] or [1, 2], but not in code, as in citations.ts. A link [1](url) or a definition [1]: url
+# is about its URL, whatever its number.
 CITED = re.compile(
-    r"(?P<code>```.*?(?:```|$)|`[^`\n]*`)|\[(?P<cited>\d{1,4}(?:\s*[,;]\s*\d{1,4})*)\]", re.DOTALL
+    r"(?P<code>```.*?(?:```|$)|~~~.*?(?:~~~|$)|`[^`\n]*`)"
+    r"|\[\d{1,4}\](?P<to>\(|:[ \t]*)(?P<url>https?://[^\s<>\[\]\"'`|]+)"
+    r"|\[(?P<cited>\d{1,4}(?:\s*[,;]\s*\d{1,4})*)\](?![(:])",
+    re.DOTALL,
 )
 URL = re.compile(r"https?://[^\s<>\[\]\"'`|]+")
 
@@ -67,17 +80,24 @@ the other agent gets the list of those sources by itself. Give the URL of a page
 a search result."""
 
 
-def _reads(tools: list[Tool]) -> bool:
-    return any(t.name in ("read_file", "search_files") for t in tools)
+class Reach(NamedTuple):
+    """Where helpers can look."""
+
+    files: bool
+    web: bool
 
 
-def _browses(tools: list[Tool]) -> bool:
-    return any(t.name in WEB_TOOLS for t in tools)
+def reach(tools: list[Tool]) -> Reach:
+    """Where a helper can look with those of the `tools` that don't ask the user first, since a
+    helper can't ask. The web takes both tools: finding pages without reading them, or the other
+    way round, isn't research."""
+    free = {t.name for t in tools if not t.needs_approval}
+    return Reach(bool(free & {"read_file", "search_files"}), free.issuperset(WEB_TOOLS))
 
 
 def make_prompt(tools: list[Tool], work_dir: Path | None) -> str:
     """The helper's system prompt. `tools` are from `helper_tools`."""
-    files, web = _reads(tools), _browses(tools)
+    files, web = reach(tools)
     does, how, proof = [], [], []
     if files:
         does.append("list, read and search files")
@@ -91,7 +111,7 @@ def make_prompt(tools: list[Tool], work_dir: Path | None) -> str:
         proof.append("source numbers")
     return PROMPT.format(
         place=f" in the folder {work_dir}" if files else "",
-        tools=", and ".join(does),
+        tools="; ".join(does),
         how="\n".join(how),
         proof=", ".join(proof),
     )
@@ -113,12 +133,14 @@ async def git_only(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
 
 
 def helper_tools(tools: list[Tool], settings: dict[str, Any]) -> list[Tool]:
-    """The reply's tools a helper may use; none if it has nothing to look in. One that asks the
-    user first isn't among them, since a helper can't ask."""
-    out = [t for t in tools if t.name in READ_TOOLS + WEB_TOOLS and not t.needs_approval]
-    if not _reads(out):
-        out = [t for t in out if t.name != "list_files"]
-        return out if _browses(out) else []
+    """The reply's tools a helper may use; none if it has nothing to look in."""
+    files, web = reach(tools)
+    if not files and not web:
+        return []
+    names = {"calculate", *(READ_TOOLS if files else ()), *(WEB_TOOLS if web else ())}
+    out = [t for t in tools if t.name in names and not t.needs_approval]
+    if not files:
+        return out
     command = next((t for t in tools if t.name == "run_command"), None)
     if command and run_command.settings_of(settings)["git_unasked"]:
         out.append(
@@ -141,8 +163,16 @@ def with_helpers(tools: list[Tool], for_helpers: list[Tool]) -> list[Tool]:
     be any."""
     if not for_helpers:
         return [t for t in tools if t.name != "task"]
-    says = task.describe(_reads(for_helpers), _browses(for_helpers))
+    says = task.describe(*reach(for_helpers))
     return [replace(t, description=says) if t.name == "task" else t for t in tools]
+
+
+def _bare(url: str) -> str:
+    """A URL as it stands in a text, without the punctuation after it."""
+    url = url.rstrip(".,;:!?*_")
+    while url.endswith(")") and url.count(")") > url.count("("):
+        url = url[:-1].rstrip(".,;:!?*_")
+    return url
 
 
 def number_sources(text: str, pages: dict[int | str, dict[str, str]], first: int) -> Numbered:
@@ -150,31 +180,35 @@ def number_sources(text: str, pages: dict[int | str, dict[str, str]], first: int
     of its own, and most of what it finds isn't used: numbered in the chat, hundreds of results
     would leave numbers so high that models make up their own. `pages` are what it found, by its
     number, and what it read, by URL. A page it names by its URL gets a number in the list too."""
+    by_url: dict[str, dict[str, str]] = {}
+    for p in pages.values():
+        if p["url"] not in by_url or p["title"] != p["url"]:  # a page may come without a title
+            by_url[p["url"]] = p
     numbers: dict[str, int] = {}
     sources: list[dict[str, Any]] = []
 
-    def number(page: dict[str, str]) -> int:
-        url = page["url"]
+    def number(url: str) -> int:
         if url not in numbers:
             numbers[url] = first + len(numbers)
-            sources.append({"n": numbers[url], "title": page["title"], "url": url})
+            sources.append({"n": numbers[url], "title": by_url[url]["title"], "url": url})
         return numbers[url]
 
     def renumber(m: re.Match[str]) -> str:
         if m["code"]:
             return m[0]
+        if m["url"]:
+            url = _bare(m["url"])
+            return f"[{number(url)}]{m['to']}{m['url']}" if url in by_url else m[0]
         cited = [pages.get(int(n)) for n in re.split(r"\s*[,;]\s*", m["cited"])]
-        known = [number(p) for p in cited if p]
-        return f"[{', '.join(map(str, known))}]" if len(known) == len(cited) else m[0]
+        known = [p["url"] for p in cited if p]
+        if len(known) < len(cited):
+            return m[0]
+        return f"[{', '.join(str(number(url)) for url in known)}]"
 
     text = CITED.sub(renumber, text)
-    by_url = {p["url"]: p for p in pages.values()}
     for found in URL.findall(text):
-        url = found.rstrip(".,;:!?*_")
-        while url.endswith(")") and url.count(")") > url.count("("):
-            url = url[:-1].rstrip(".,;:!?*_")
-        if url in by_url:
-            number(by_url[url])
+        if (url := _bare(found)) in by_url:
+            number(url)
     return Numbered(text, sources)
 
 
@@ -193,9 +227,10 @@ def _target(arguments: Any) -> str:
     """What a call was about, for the card."""
     if not isinstance(arguments, dict):
         return ""
-    for key in ("command", "pattern", "query", "path", "url"):
-        if arguments.get(key):
-            return " ".join(str(arguments[key]).split())[:200]
+    for key in ("command", "pattern", "query", "formulas", "path", "url"):
+        if value := arguments.get(key):
+            text = "; ".join(map(str, value)) if isinstance(value, list) else str(value)
+            return " ".join(text.split())[:200]
     return ""
 
 
@@ -217,6 +252,9 @@ def make_runner(
     """What `ToolContext.run_task` is for one reply. `body` is the reply's request: its messages
     are replaced. `tools` are from `helper_tools`. `loop` goes to `run_loop`."""
     slots = asyncio.Semaphore(at_once)
+    by_name = {t.name: t for t in tools}
+    if not reach(tools).files:
+        folder_context = ""
     system = "\n\n".join(
         p for p in (make_prompt(tools, work_dir), instructions, folder_context) if p
     )
@@ -228,7 +266,12 @@ def make_runner(
 
         async def emit(event: str, data: dict[str, Any]) -> None:
             if event == "tool_call":
-                step = {"name": data["name"], "target": _target(data["arguments"])}
+                arguments = data["arguments"]
+                if isinstance(arguments, dict) and (tool := by_name.get(data["name"])):
+                    # As the call will run. One that can't fails by itself.
+                    with contextlib.suppress(ArgumentError):
+                        arguments = normalize_arguments(tool, arguments)
+                step = {"name": data["name"], "target": _target(arguments)}
                 steps.append(step)
                 by_id[data["call_id"]] = step
             elif event == "tool_result":
@@ -238,7 +281,7 @@ def make_runner(
                     pages.update({r["n"]: r for r in meta.get("results") or []})
                 elif step["name"] == "fetch_page" and data["ok"]:
                     # The page may have moved: the helper can name it by either address.
-                    for url in {step["target"], str(meta.get("url") or step["target"])}:
+                    for url in {meta["url"], meta.get("asked") or meta["url"]}:
                         pages[url] = {"title": str(meta.get("title") or url), "url": url}
             else:
                 return

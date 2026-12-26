@@ -1100,7 +1100,7 @@ def test_chat_tool_switches(client: TestClient, llm: FakeLLM, chat: dict) -> Non
     client.patch(f"/api/chats/{chat['id']}", json={"tools": {"web_search": False}})
     send(client, chat["id"], "hi")
     names = [t["function"]["name"] for t in llm.requests[-1]["tools"]]
-    assert names == ["fetch_page", *BROWSER, "diagram", "draw", "calculate", "task"]
+    assert names == ["fetch_page", *BROWSER, "diagram", "draw", "calculate"]
     client.patch(
         f"/api/chats/{chat['id']}",
         json={
@@ -1120,7 +1120,7 @@ def test_chat_tool_switches(client: TestClient, llm: FakeLLM, chat: dict) -> Non
     client.put("/api/settings", json={"tools_enabled": {"web_search": False}})
     send(client, chat["id"], "hi")
     names = [t["function"]["name"] for t in llm.requests[-1]["tools"]]
-    assert names == ["fetch_page", *BROWSER, "diagram", "draw", "calculate", "task"]
+    assert names == ["fetch_page", *BROWSER, "diagram", "draw", "calculate"]
 
 
 async def test_stop_during_a_tool_saves_the_round() -> None:

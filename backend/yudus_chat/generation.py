@@ -49,7 +49,7 @@ from .context_fit import CHARS_PER_TOKEN, ContextFit, from_stats, request_parts
 from .endpoint_store import Endpoint
 from .folder_context import Prepared, prepare
 from .folder_prompt import folder_prompt
-from .helper import helper_tools, make_runner, with_helpers
+from .helper import helper_tools, make_runner, reach, with_helpers
 from .lifecycle import Phase, Run
 from .llm.client import UpstreamError, complete
 from .settle import to_end, unbroken
@@ -224,7 +224,7 @@ def tool_guidance(
     parts = [f"Today's date is {date.today().isoformat()}."]
     if names & {"web_search", "fetch_page"}:
         parts.append(WEB_GUIDANCE)
-        if "task" in names and any(t.name == "web_search" and not t.needs_approval for t in tools):
+        if "task" in names and reach(tools).web:
             parts.append(HELPERS_GUIDANCE)
     if "browser_open" in names:
         parts.append(BROWSER_GUIDANCE + (SAVE_GUIDANCE if "browser_save" in names else ""))
@@ -255,7 +255,7 @@ def tool_guidance(
             folder_context,
             todo="todo_write" in names,
             question="question" in names,
-            helpers="task" in names and bool(names & {"read_file", "search_files"}),
+            helpers="task" in names and reach(tools).files,
             shell=shell,
             skills=skills,
             own=own_folder,

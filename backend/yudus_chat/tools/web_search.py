@@ -218,6 +218,14 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     try:
         async with ctx.searches, asyncio.timeout(TIMEOUT):
             found = await search(query, settings, ctx.http)
+    except TimeoutError:
+        return ToolResult(
+            f'Error: the web search for "{query}" took too long and was stopped. You can try once '
+            "more with a shorter, simpler query.",
+            summary=f"Timed out after {TIMEOUT:.0f}s",
+            meta={"query": query, "results": []},
+            ok=False,
+        )
     except Exception as exc:
         log.warning("web search error: %r", exc)
         found = Found([])

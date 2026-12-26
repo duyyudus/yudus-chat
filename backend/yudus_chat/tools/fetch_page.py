@@ -611,6 +611,8 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     text: str = page["text"]
     size = page_size(ctx.settings)
     total = len(text)
+    if page["url"] != url:
+        meta["asked"] = url  # it moved
     meta.update(url=page["url"], host=urlsplit(page["url"]).hostname or host, title=page["title"])
     if not text.strip():
         return ToolResult(
