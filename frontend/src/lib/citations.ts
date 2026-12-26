@@ -34,8 +34,9 @@ const CODE = /(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`)/g;
 // [1] or [1, 2] or [1][2] (each bracket separately), not a link `[1](…)` or a definition `[1]:`.
 const CITE = /\[(\d{1,4}(?:\s*[,;]\s*\d{1,4})*)\](?![(:])/g;
 
+// A bare `|`, common in page titles, would end the cell when the citation is in a table.
 const escapeUrl = (url: string) =>
-  url.replace(/[()\s]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`);
+  url.replace(/[()|\s]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`);
 
 /** Rewrite known `[n]` citations as `[n](url "title")` links. Unknown numbers stay as text. */
 export function linkCitations(md: string, sources: Sources | undefined): string {
@@ -51,7 +52,7 @@ export function linkCitations(md: string, sources: Sources | undefined): string 
             return nums
               .map((n) => {
                 const s = sources.get(n)!;
-                const title = s.title.replace(/["\\]/g, "");
+                const title = s.title.replace(/["\\]/g, "").replaceAll("|", "&#124;");
                 return `[${n}](${escapeUrl(s.url)} "${title}")`;
               })
               .join(" ");

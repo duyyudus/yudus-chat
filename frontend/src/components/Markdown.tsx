@@ -13,6 +13,7 @@ import { looksLikeFile, useFileLink } from "@/features/preview/store";
 import { linkCitations, type Sources } from "@/lib/citations";
 import { normalizeMathDelimiters } from "@/lib/mathDelimiters";
 import { remarkMathSyntax } from "@/lib/mathSyntax";
+import { CellText, Deleted, Emphasis, Strong, TableCell, TableHead } from "./Table";
 
 // Local models use `$x$` for inline maths, so it has to work next to `$` for money.
 const plugins = { code, math: { ...createMathPlugin(), remarkPlugin: remarkMathSyntax } };
@@ -29,7 +30,7 @@ function Link({ href, title, children }: AnchorHTMLAttributes<HTMLAnchorElement>
       rel="noopener noreferrer"
       className={/^\d{1,4}$/.test(text) ? "citation" : undefined}
     >
-      {children}
+      <CellText>{children}</CellText>
     </a>
   );
 }
@@ -52,7 +53,7 @@ function InlineCode({ className, children }: HTMLAttributes<HTMLElement>) {
     const moved = links?.moved && looksLikeFile(text) ? links.moved : undefined;
     return (
       <code className={style} title={moved} data-streamdown="inline-code">
-        {children}
+        <CellText>{children}</CellText>
       </code>
     );
   }
@@ -68,12 +69,21 @@ function InlineCode({ className, children }: HTMLAttributes<HTMLElement>) {
       className={`${style} cursor-pointer underline decoration-text-faint decoration-dotted underline-offset-4 hover:text-link hover:decoration-current`}
       data-streamdown="inline-code"
     >
-      {children}
+      <CellText>{children}</CellText>
     </code>
   );
 }
 
-const components = { a: Link, img: Image, inlineCode: InlineCode };
+const components = {
+  a: Link,
+  img: Image,
+  inlineCode: InlineCode,
+  strong: Strong,
+  em: Emphasis,
+  del: Deleted,
+  td: TableCell,
+  thead: TableHead,
+};
 
 interface Props {
   children: string;

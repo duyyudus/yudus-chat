@@ -179,6 +179,47 @@ button:disabled {
   font-family: var(--font-sans);
   font-size: 14px;
 }
+/* Tables in replies, the preview and full screen (which is outside `.reply`). */
+[data-streamdown="table"] {
+  /* `anywhere` would let a column shrink to less than a word; a wide table scrolls instead. */
+  overflow-wrap: break-word;
+}
+[data-streamdown="table"] td {
+  vertical-align: top;
+}
+/* Opaque: full screen keeps it in place while the rows scroll under it. */
+[data-streamdown="table-header"],
+table[data-pinned] th:first-child {
+  background: color-mix(in srgb, var(--muted) 80%, var(--background));
+}
+/* Margins, not streamdown's padding: scrolled columns would show in it beside the pinned one. */
+[data-streamdown="table-fullscreen"] div:has(> table) {
+  margin-inline: 1rem;
+  padding-inline: 0;
+}
+/* A table wider than its box; components/Table.tsx sets the attributes. */
+table[data-pinned] :is(th, td):first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+}
+table[data-pinned] td:first-child {
+  background: var(--background);
+}
+table[data-pinned][data-scrolled] :is(th, td):first-child {
+  box-shadow: inset -1px 0 var(--color-border);
+}
+/* Solid again past the edge: a fast scroll can show that part before the edge has moved.
+   2px on, as the edge is a rounded number: at 125% scaling a solid line would show inside it. */
+table[data-more] {
+  mask-image: linear-gradient(
+    to right,
+    #000 calc(var(--table-edge) - 40px),
+    transparent var(--table-edge),
+    transparent calc(var(--table-edge) + 2px),
+    #000 calc(var(--table-edge) + 2px)
+  );
+}
 
 .typing-dot {
   width: 6px;

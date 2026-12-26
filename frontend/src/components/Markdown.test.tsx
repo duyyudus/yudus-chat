@@ -33,3 +33,44 @@ describe("Markdown dollars", () => {
     expect(html("Run `echo $A$B`")).toContain("echo $A$B");
   });
 });
+
+describe("Markdown tables", () => {
+  const row = (cell: string) => html(`| A |\n|---|\n| ${cell} |`).split("<tbody")[1];
+
+  it("lets long names wrap between their parts, in cells only", () => {
+    const path = "backend/tools/web_search.py";
+    const parts = "backend/<wbr/>tools/<wbr/>web_<wbr/>search.<wbr/>py";
+    expect(row(path)).toContain(parts);
+    expect(row(`\`${path}\``)).toContain(parts);
+    expect(row(`[${path}](https://a.org)`)).toContain(parts);
+    for (const mark of ["**", "*", "~~", "***"]) {
+      expect(row(`${mark}${path}${mark}`)).toContain(parts);
+    }
+    expect(row(`**[${path}](https://a.org)**`)).toContain(parts);
+    expect(html(`See \`${path}\``)).not.toContain("<wbr");
+  });
+
+  it("leaves short names and words whole", () => {
+    expect(row("`src/app.ts` Organisers internationalisation")).not.toContain("<wbr");
+  });
+});
+
+describe("Markdown citations", () => {
+  it("keeps a table's cells when a source has a pipe in its title or address", () => {
+    const sources = new Map([[3, { n: 3, title: "Bench | Analysis", url: "https://a.org/x|y" }]]);
+    const table = "| | A | B |\n|---|---|---|\n| Who | One [3] | Two |";
+    for (const streaming of [false, true]) {
+      const out = renderToStaticMarkup(
+        <Markdown sources={sources} streaming={streaming}>
+          {table}
+        </Markdown>,
+      );
+      const cells = [...out.matchAll(/<td[^>]*>(.*?)<\/td>/g)].map((m) =>
+        m[1].replace(/<[^>]+>/g, ""),
+      );
+      expect(cells).toEqual(["Who", "One 3", "Two"]);
+      expect(out).toContain('title="Bench | Analysis"');
+      expect(out).toContain('href="https://a.org/x%7Cy"');
+    }
+  });
+});

@@ -43,6 +43,15 @@ CHART = """s = '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"
 open("chart.svg", "w").write(s)"""
 
 
+WIDE_TABLE = """| Topic | First | Second | Third | Fourth |
+|---|---|---|---|---|
+| Organisers | {0} | {0} | {0} | {1} |
+| **{1}** | {0} | {0} | {0} | short |
+""".format(
+    "Internationalisation of telecommunications", "backend/yudus_chat/tools/web_search_engines.py"
+)
+
+
 class FakeModel(BaseHTTPRequestHandler):
     """Searches the web for a question, then answers from the result. Asked to be "slow", it
     reads the prompt for a while first, as llama.cpp reports it."""
@@ -79,6 +88,8 @@ class FakeModel(BaseHTTPRequestHandler):
         side = "<passage>" in said or "This is a side chat" in said
         if req["messages"][-1]["role"] == "tool":
             text = "It means **Yunnan** [2]." if side else "Tea comes from **China** [1]."
+            if "wide table" in said:
+                text = WIDE_TABLE
             if "chart.svg" in req["messages"][-1]["content"]:
                 text = "Here it is:\n\n![My chart](chart.svg)\n\nIt went up."
             delta, reason = {"content": text}, "stop"
@@ -199,6 +210,62 @@ def test_ask_search_answer_and_reload(base_url: str) -> None:
 
         page.reload()
         expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+
+
+def test_wide_table(base_url: str) -> None:
+    """A table that doesn't fit keeps its first column in view and fades where it goes on."""
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        if page.get_by_role("button", name="Choose a model").count():
+            page.get_by_role("button", name="Choose a model").click()
+            page.get_by_role("option", name="fake-model").click()
+        page.get_by_role("textbox", name="Message").fill("a wide table")
+        page.keyboard.press("Enter")
+        table = page.locator(".reply table")
+        expect(table).to_be_visible()
+
+        page.set_viewport_size({"width": 1280, "height": 720})
+        expect(table).not_to_have_attribute("data-more", "")
+        page.set_viewport_size({"width": 700, "height": 720})
+        expect(table).to_have_attribute("data-more", "")
+        expect(table).to_have_attribute("data-pinned", "")
+
+        cell = table.get_by_role("cell", name="Organisers")
+        before = cell.bounding_box()
+        table.evaluate("t => t.parentElement.scrollLeft = 1e6")
+        expect(table).not_to_have_attribute("data-more", "")
+        expect(table).to_have_attribute("data-scrolled", "")
+        after = cell.bounding_box()
+        assert before and after and abs(before["x"] - after["x"]) < 2
+
+        # Long names wrap, bold ones too, and are still copied as they were.
+        name = "backend/yudus_chat/tools/web_search_engines.py"
+        for r, c in ((1, 4), (2, 0)):
+            assert table.evaluate(f"t => t.rows[{r}].cells[{c}].innerText") == name
+            assert table.evaluate(f"t => t.rows[{r}].cells[{c}].offsetWidth") < 250
+
+        # Full screen: the pinned column is flush with the box, so nothing shows left of it.
+        page.get_by_role("button", name="View fullscreen").click()
+        full = page.locator("[data-streamdown=table-fullscreen] table")
+        expect(full).to_have_attribute("data-pinned", "")
+        expect(full).to_have_attribute("data-more", "")
+        full.evaluate("t => t.parentElement.scrollLeft = 60")
+        expect(full).to_have_attribute("data-scrolled", "")
+        gap = """t => t.rows[1].cells[0].getBoundingClientRect().left
+            - t.parentElement.getBoundingClientRect().left"""
+        assert abs(full.evaluate(gap)) < 2
+        head = full.evaluate("t => getComputedStyle(t.tHead).backgroundColor")
+        assert "/" not in head and "rgba" not in head  # rows pass under it
+        assert full.evaluate("t => getComputedStyle(t.rows[1].cells[1]).verticalAlign") == "top"
+        full.evaluate("t => t.parentElement.scrollLeft = 1e6")
+        expect(full).not_to_have_attribute("data-more", "")
+        page.keyboard.press("Escape")
+
+        # Too narrow for a pinned column.
+        page.set_viewport_size({"width": 480, "height": 720})
+        expect(table).not_to_have_attribute("data-pinned", "")
 
 
 def test_fork_from_a_reply(base_url: str) -> None:
