@@ -2,7 +2,7 @@
 
 Notable changes, newest first: what was delivered, surprises, and what wasn't tested. Every change is in `git log`; this is for what the commits don't show well. Old entries are history and aren't rewritten: for how the app works now, see [BRIEF.md](BRIEF.md).
 
-The reports of the 32 reliability reviews aren't kept as files. Each is in git: `git show f64d91f:docs/AGENT_RELIABILITY_REVIEW_32.md` (the first has no number; the second is still here, as [AGENT_RELIABILITY_FOLLOWUP.md](AGENT_RELIABILITY_FOLLOWUP.md)).
+The reports of the 32 reliability reviews aren't kept as files. Each is in git: `git show f64d91f:docs/AGENT_RELIABILITY_REVIEW_32.md` (the first has no number; the second is `git show ec60789:docs/AGENT_RELIABILITY_FOLLOWUP.md`).
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
@@ -404,7 +404,7 @@ A third review found seven more gaps. All held and are fixed.
 
 ## 2026-12-23: Reliability, second round
 
-[A follow-up review](AGENT_RELIABILITY_FOLLOWUP.md) found eight gaps in the work below. All held and are fixed; its last section says how.
+A follow-up review (`git show ec60789:docs/AGENT_RELIABILITY_FOLLOWUP.md`) found eight gaps in the work below. All held and are fixed; its last section says how.
 
 - **Found on the way:** saving a call's images and making the Python environment could also go on after Stop. Undo reported a file saved at the last moment as a server error, so the dialog didn't look again.
 - **Changed for users:** a file that another program has open for writing on Windows is no longer written over; the change is refused. When a call asks again, Run can't be clicked for the first 0.7 s, so a double click doesn't answer the new question.
