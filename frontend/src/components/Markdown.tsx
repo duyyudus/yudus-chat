@@ -27,7 +27,7 @@ function Link({ href, title, children }: AnchorHTMLAttributes<HTMLAnchorElement>
       title={title}
       target="_blank"
       rel="noopener noreferrer"
-      className={/^\d{1,3}$/.test(text) ? "citation" : undefined}
+      className={/^\d{1,4}$/.test(text) ? "citation" : undefined}
     >
       {children}
     </a>

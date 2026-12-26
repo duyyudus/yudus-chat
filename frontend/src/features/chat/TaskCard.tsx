@@ -1,8 +1,9 @@
 /** A helper agent the model sent to find something out (the task tool): what it did, its report. */
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ChevronDownIcon, SearchIcon } from "@/components/icons";
 import { Markdown } from "@/components/Markdown";
+import { collectSources } from "@/lib/citations";
 import type { ToolCall } from "./store";
 import { arg, card, row, smallLabel } from "./toolCard";
 import { Status } from "./ToolCards";
@@ -20,6 +21,9 @@ const VERB: Record<string, string> = {
   read_file: "Read",
   search_files: "Search",
   run_command: "Run",
+  web_search: "Search the web for",
+  fetch_page: "Read",
+  calculate: "Calculate",
 };
 
 export function TaskCard({ call }: { call: ToolCall }) {
@@ -27,6 +31,7 @@ export function TaskCard({ call }: { call: ToolCall }) {
   const steps = (call.meta?.steps as Step[] | undefined) ?? [];
   const report = (call.meta?.report as string | undefined) ?? "";
   const prompt = arg(call, "prompt") || arg(call, "task");
+  const sources = useMemo(() => collectSources([{ calls: [call] }]), [call]);
   const running = call.status === "running" || call.status === "queued";
   const last = steps[steps.length - 1];
   const about =
@@ -81,7 +86,7 @@ export function TaskCard({ call }: { call: ToolCall }) {
             <div>
               <div className={smallLabel}>Report</div>
               <div className="reply max-h-96 overflow-auto text-[13.5px]">
-                <Markdown>{report}</Markdown>
+                <Markdown sources={sources}>{report}</Markdown>
               </div>
             </div>
           )}

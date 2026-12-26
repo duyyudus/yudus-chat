@@ -23,6 +23,13 @@ describe("citations", () => {
     expect([...sources.keys()]).toEqual([1, 2]);
   });
 
+  it("collects the sources of helpers", () => {
+    const results = [{ n: 7, title: "C", url: "https://c.org" }];
+    expect([...collectSources([{ calls: [{ name: "task", meta: { results } }] }]).keys()]).toEqual([
+      7,
+    ]);
+  });
+
   it("links known citations, in every bracket form", () => {
     expect(linkCitations("Yes [1].", sources)).toBe('Yes [1](https://a.org/x "A quoted").');
     expect(linkCitations("[1][2]", sources)).toBe(
@@ -31,6 +38,11 @@ describe("citations", () => {
     expect(linkCitations("[1, 2]", sources)).toBe(
       '[1](https://a.org/x "A quoted") [2](https://b.org/%28paren%29 "B")',
     );
+  });
+
+  it("links the high numbers that helpers' searches lead to", () => {
+    const many = new Map([[1318, { n: 1318, title: "D", url: "https://d.org" }]]);
+    expect(linkCitations("[1318] in [2026]", many)).toBe('[1318](https://d.org "D") in [2026]');
   });
 
   it("leaves unknown numbers, links, definitions and code alone", () => {

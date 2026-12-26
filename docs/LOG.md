@@ -6,6 +6,27 @@ The reports of the 32 reliability reviews aren't kept as files. Each is in git: 
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-26: Helpers search the web, four at once
+
+Helpers get `web_search` and `fetch_page`, also in temporary chats. Four work at once (a new setting, up to 8) where it was three, and they have as many rounds as a reply in a folder (100) where it was 40.
+
+Tried with Muse-Glimmer on a llama.cpp server with four slots of 524,288 tokens each. One run each, so the times are rough:
+
+- **A few facts about four databases:** 123 s with four helpers, which the model started by itself, and 48 s without: its own searches run in parallel too. It then looked up again what the helpers had reported. The prompt now keeps helpers for research in depth; with it the model used none for this question (44 s).
+- **Where a design studio should keep its files, in depth:** four helpers, 74 to 95 steps each, all four slots busy most of the time, 430 s. They read 93,000 to 124,000 tokens each, and the chat held 40,000. How many rounds that took wasn't recorded.
+- **Wrong sources in that answer:** numbered across all helpers, results went up to 1,732, and one report gave URLs only. The model then numbered its sources itself from 1, and 11 of the 52 in its list were what the app linked. Now only sources a report uses get a number in the chat. Asked again, the highest number was 188, all 73 that the answer cited exist, and the dozen looked at fit what they were cited for.
+- **The same in depth without helpers:** 98 s and 54,000 tokens in the chat, against 393 s and 40,000 with. So helpers cost time here too. They read much more (63 to 80 steps each, against 41 calls in all), and it showed in one place: without them the answer gave SharePoint 1 TB per license, where Microsoft's page, which the other answer cited, has 1 TB for all and 10 GB per license. The rest of the two answers wasn't checked.
+
+**When the model uses helpers**, with the final prompt: 12 questions, three times each, stopped at the first helper or after 6 rounds. None of the web questions said "in depth".
+
+- Simple look-ups (4 on the web, 1 in a folder): helpers in 0 of 15.
+- Broad work in separate parts (3 on the web, 1 about this app's code): in 12 of 12, three or four helpers, by round 3.
+- In between (which project tool, which desk, what changed in EU rules on AI): in 1 of 9. Only the EU question went both ways.
+
+Only Muse-Glimmer was tried, with a first message in a new chat. A helper started after round 6 would have been missed.
+
+The model server went down once, 25 seconds into a run with four helpers. Restarted, it took the same run without trouble; why it stopped isn't known.
+
 ## 2026-12-26: "New reply" only for replies the user hasn't seen
 
 Leaving a chat right after its reply ended could put the "New reply" dot on it, with a notification if the window wasn't in front. The chat list said only that a chat was writing, not which reply, so a list from just before the end made a reply the user had watched look like news. The list now names the reply (`generating_id`), and one that had ended on screen when the user left is no news.

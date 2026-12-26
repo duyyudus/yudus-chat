@@ -47,6 +47,8 @@ RETRY = "yahoo"  # asked again in the second tier if it was empty in the first
 ENGINE_TIMEOUT = 5  # seconds, per engine request
 TIER_TIMEOUT = 7.0  # seconds, for the engines of one tier together
 ENOUGH = 3  # with this many results, the later fallbacks are not needed
+# Seconds, for a whole search: the tiers, the encyclopedias, and each service.
+TIMEOUT = (len(TIERS) + 1 + len(search_apis.KEYED)) * max(TIER_TIMEOUT, 8.0) + 5
 CACHE_SECONDS = 600
 MAX_RESULTS = 10
 
@@ -214,7 +216,8 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         settings = {**settings, "search": {**(settings.get("search") or {})}}
         settings["search"]["max_results"] = args["max_results"]
     try:
-        found = await search(query, settings, ctx.http)
+        async with ctx.searches, asyncio.timeout(TIMEOUT):
+            found = await search(query, settings, ctx.http)
     except Exception as exc:
         log.warning("web search error: %r", exc)
         found = Found([])
@@ -281,6 +284,5 @@ TOOL = Tool(
         "top_k": "max_results",
         "num": "max_results",
     },
-    # The tiers, the encyclopedias, and each service.
-    timeout=(len(TIERS) + 1 + len(search_apis.KEYED)) * max(TIER_TIMEOUT, 8.0) + 5,
+    timeout=None,  # TIMEOUT, which doesn't count the wait for other searches
 )

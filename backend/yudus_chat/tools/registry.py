@@ -72,6 +72,9 @@ class ToolContext:
     settings: dict[str, Any]
     # Search results are numbered across the conversation, so `[n]` citations stay unique.
     next_cite: int = 1
+    # Searches of a reply and its helpers (helper.py) that run at the same time: search engines
+    # answer many at once with a bot check.
+    searches: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(3))
     # So are the pictures the user sees; `pictures` are the numbers of this reply's (pictures.py).
     next_picture: int = 1
     pictures: set[int] = field(default_factory=set)

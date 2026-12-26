@@ -635,7 +635,7 @@ const TOOL_TEXT: Record<string, string> = {
     "Keeps a task list for longer work, pinned above the message box. Not in temporary chats.",
   question:
     "Lets the model ask you something in the middle of its work, with answers to pick from. Not in temporary chats.",
-  task: "Lets the model send helpers to look things up in the folder and report back, so the chat's context stays free. They only read, and never change anything.",
+  task: "Lets the model send helpers to look things up in the folder or on the web and report back, several at a time, so the chat's context stays free. They only read, and never change anything.",
   draw: "Draws diagrams, infographics and illustrations as SVG. Scripts and outside links are taken out; models that take images see the result.",
   calculate:
     "Works out Excel formulas, by themselves or on a workbook in the working folder or attached to the chat, so the model needn't do sums in its head. It only reads, and runs no code.",
@@ -837,6 +837,16 @@ function ToolsSection() {
             min={1}
             max={500}
             onCommit={(v) => save({ max_folder_rounds: v })}
+          />
+        </label>
+        <label className={field}>
+          Helper agents at once
+          <CommitNumber
+            label="Helper agents at once"
+            value={settings.helpers_at_once}
+            min={1}
+            max={8}
+            onCommit={(v) => save({ helpers_at_once: v })}
           />
         </label>
         <label className={field}>

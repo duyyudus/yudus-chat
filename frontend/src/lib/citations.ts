@@ -1,5 +1,5 @@
 /**
- * `[n]` citations in a reply point at web_search results, which the backend numbers across the
+ * `[n]` citations in a reply point at web_search results, a helper's (`task`) included, which the backend numbers across the
  * conversation. They are rewritten to Markdown links before rendering, outside code.
  */
 
@@ -19,7 +19,7 @@ export function collectSources(
   for (const r of rounds) {
     for (const c of r.calls) {
       const results = c.meta?.results;
-      if (c.name !== "web_search" || !Array.isArray(results)) continue;
+      if ((c.name !== "web_search" && c.name !== "task") || !Array.isArray(results)) continue;
       for (const res of results as Partial<Source>[]) {
         if (typeof res.n === "number" && typeof res.url === "string") {
           into.set(res.n, { n: res.n, title: res.title ?? res.url, url: res.url });
@@ -32,7 +32,7 @@ export function collectSources(
 
 const CODE = /(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`)/g;
 // [1] or [1, 2] or [1][2] (each bracket separately), not a link `[1](…)` or a definition `[1]:`.
-const CITE = /\[(\d{1,3}(?:\s*[,;]\s*\d{1,3})*)\](?![(:])/g;
+const CITE = /\[(\d{1,4}(?:\s*[,;]\s*\d{1,4})*)\](?![(:])/g;
 
 const escapeUrl = (url: string) =>
   url.replace(/[()\s]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`);

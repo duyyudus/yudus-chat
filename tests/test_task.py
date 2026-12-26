@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -11,10 +12,10 @@ import pytest
 
 from test_git_read import make_repo
 from test_more_tools import send_in_background
-from test_tools import call_chunks, chat, client, llm  # noqa: F401 (fixtures)
+from test_tools import call_chunks, chat, client, llm, results  # noqa: F401 (fixtures)
 from yudus_chat import helper
 from yudus_chat.generation import tool_guidance
-from yudus_chat.tools import default_registry
+from yudus_chat.tools import default_registry, web_search
 from yudus_chat.tools.registry import CallRunner, ToolContext
 
 WITH_COMMANDS: dict[str, Any] = {"tools_enabled": {"run_command": True}}
@@ -23,14 +24,21 @@ WITH_COMMANDS: dict[str, Any] = {"tools_enabled": {"run_command": True}}
 def test_a_helper_can_only_look(tmp_path: Path) -> None:
     tools = default_registry().enabled(WITH_COMMANDS, None, folder=True)
     mine = helper.helper_tools(tools, WITH_COMMANDS)
-    assert {t.name for t in mine} == {"run_command", *helper.READ_TOOLS}
+    assert {t.name for t in mine} == {"run_command", *helper.READ_TOOLS, *helper.WEB_TOOLS}
     assert not any(t.needs_approval for t in mine)
     # The chat's own run_command still asks.
     assert next(t for t in tools if t.name == "run_command").needs_approval
     # Reading git without asking is off: no commands at all.
     asks = {**WITH_COMMANDS, "run_command": {"git_unasked": False}}
     assert "run_command" not in {t.name for t in helper.helper_tools(tools, asks)}
-    # Nothing to read with: no helpers.
+    # A helper can't ask, so it doesn't get what asks.
+    settings = {**WITH_COMMANDS, "tool_approval": {"web_search": "ask"}}
+    asking = default_registry().enabled(settings, None, folder=True)
+    assert "web_search" not in {t.name for t in helper.helper_tools(asking, settings)}
+    # Without a folder there is still the web.
+    alone = default_registry().enabled({}, None, folder=False)
+    assert {t.name for t in helper.helper_tools(alone, {})} == {"calculate", *helper.WEB_TOOLS}
+    # Nothing to look in: no helpers.
     lists = [t for t in tools if t.name in ("list_files", "run_command", "write_file")]
     assert helper.helper_tools(lists, WITH_COMMANDS) == []
 
@@ -74,7 +82,10 @@ def test_through_a_reply(client, llm, chat, tmp_path: Path) -> None:  # noqa: F8
     assert "You are a helper agent" in system["content"]
     assert "Say ports in full." in system["content"]
     assert user == {"role": "user", "content": job["prompt"]}
-    assert {t["function"]["name"] for t in helper1["tools"]} == set(helper.READ_TOOLS)
+    assert {t["function"]["name"] for t in helper1["tools"]} == {
+        *helper.READ_TOOLS,
+        *helper.WEB_TOOLS,
+    }
     assert "8123" in helper2["messages"][-1]["content"]
     # The chat gets the report, not what was read on the way.
     assert last["messages"][-1]["content"] == "8123 (notes.txt:1)"
@@ -141,6 +152,97 @@ async def test_only_so_many_at_once(monkeypatch: pytest.MonkeyPatch, tmp_path: P
             tools=[],
             ctx=ToolContext(http=http, settings={}),
             work_dir=tmp_path,
+            max_rounds=5,
+            at_once=4,
         )
-        results = await asyncio.gather(*(run("x", None) for _ in range(7)))
-    assert most == helper.AT_ONCE and all(r.text == "done" for r in results)
+        reports = await asyncio.gather(*(run("x", None) for _ in range(7)))
+    assert most == 4 and all(r.text == "done" for r in reports)
+
+
+def test_what_the_model_is_told_helpers_can_do() -> None:
+    tools = default_registry().enabled({}, None, folder=True)
+    says = {}
+    for name, off in (("both", ()), ("files", helper.WEB_TOOLS), ("web", helper.READ_TOOLS)):
+        left = [t for t in tools if t.name not in off]
+        told = helper.with_helpers(left, helper.helper_tools(left, {}))
+        says[name] = next(t.description for t in told if t.name == "task")
+    assert "in the folder or on the web" in says["both"]
+    assert "web" not in says["files"] and "folder" not in says["web"]
+    assert "start a helper with task for each part" in tool_guidance(tools)
+
+
+def test_sources_are_numbered_across_helpers(client, llm, chat, results) -> None:  # noqa: F811
+    """Two helpers search; each source has a number of its own, in the reply and after it."""
+    client.put("/api/settings", json={"helpers_at_once": 1})  # so the answers come in order
+    jobs = [(f"c{i}", "task", {"prompt": f"Look up {i}"}) for i in (1, 2)]
+    llm.reply(*call_chunks(*jobs))
+    llm.reply(*call_chunks(("h1", "web_search", {"query": "one"})))
+    llm.say("It is so [1].")
+    llm.reply(*call_chunks(("h2", "web_search", {"query": "two"})))
+    llm.say("And so [2, 1], `x[1]`, not [7].")
+    llm.say("Both [1][2].")
+    t, _ = send_in_background(client, chat["id"], "compare")
+    t.join(10)
+    first, second = [m["content"] for m in llm.requests[-1]["messages"][-2:]]
+    assert first.startswith("It is so [1].") and "[1] one A — https://a.org" in first
+    assert "one B" not in first  # not cited
+    assert second.startswith("And so [2, 3], `x[1]`, not [7].")
+    assert "[2] two B" in second and "[3] two A" in second
+    calls = client.get(f"/api/chats/{chat['id']}").json()["messages"][-1]["tool_calls"][0]["calls"]
+    assert [[r["n"] for r in c["meta"]["results"]] for c in calls] == [[1], [2, 3]]
+    # The next search goes on from there.
+    llm.reply(*call_chunks(("c3", "web_search", {"query": "three"})))
+    llm.say("Right [4].")
+    t, _ = send_in_background(client, chat["id"], "more")
+    t.join(10)
+    assert "[4] three A" in llm.requests[-1]["messages"][-1]["content"]
+
+
+def test_helpers_in_a_temporary_chat(client, llm, chat, results) -> None:  # noqa: F811
+    temporary = client.post(
+        "/api/chats",
+        json={"endpoint_id": chat["endpoint_id"], "model_id": "m", "temporary": True},
+    ).json()
+    llm.reply(*call_chunks(("c1", "task", {"prompt": "Look it up"})))
+    llm.reply(*call_chunks(("h1", "web_search", {"query": "it"})))
+    llm.say("Found [1].")
+    llm.say("Yes [1].")
+    t, _ = send_in_background(client, temporary["id"], "look it up")
+    t.join(10)
+    asked = llm.requests[1]
+    assert "folder" not in asked["messages"][0]["content"]
+    assert {t["function"]["name"] for t in asked["tools"]} == {"calculate", *helper.WEB_TOOLS}
+    assert "[1] it A" in llm.requests[-1]["messages"][-1]["content"]
+
+
+async def test_searches_share_their_places(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = most = 0
+
+    async def search(*_: Any) -> web_search.Found:
+        nonlocal now, most
+        now += 1
+        most = max(most, now)
+        await asyncio.sleep(0.01)
+        now -= 1
+        return web_search.Found([{"title": "A", "url": "https://a.org", "snippet": ""}])
+
+    monkeypatch.setattr(web_search, "search", search)
+    ctx = ToolContext(http=None, settings={})  # type: ignore[arg-type]
+    helpers = [replace(ctx, next_cite=1) for _ in range(4)]
+    await asyncio.gather(
+        *(web_search.run({"query": f"{i}"}, c) for i, c in enumerate([ctx, *helpers] * 2))
+    )
+    assert most == 3
+
+
+def test_a_page_named_by_its_url_is_a_source_too() -> None:
+    wiki = "https://a.org/wiki/B_(c)"
+    pages: dict[int | str, dict[str, str]] = {
+        1: {"title": "A", "url": "https://a.org"},
+        2: {"title": "A again", "url": "https://a.org"},
+        wiki: {"title": "B", "url": wiki},
+    }
+    report = f"So [1] and [2] (see {wiki}), but not https://made-up.org."
+    text, sources = helper.number_sources(report, pages, 5)
+    assert text == f"So [5] and [5] (see {wiki}), but not https://made-up.org."
+    assert [(s["n"], s["url"]) for s in sources] == [(5, "https://a.org"), (6, wiki)]

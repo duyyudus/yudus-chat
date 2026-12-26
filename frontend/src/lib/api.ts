@@ -397,8 +397,10 @@ export interface Settings {
   /** Tools available app-wide; missing means available. */
   tools_enabled: ToolSwitches;
   max_tool_rounds: number;
-  /** The same for chats with a working folder. */
+  /** The same for chats with a working folder, and for helper agents. */
   max_folder_rounds: number;
+  /** Helper agents of a reply that work at the same time. */
+  helpers_at_once: number;
   tool_result_limit: number;
   search: SearchSettings;
   text_tool_calls: boolean;
