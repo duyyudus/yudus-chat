@@ -1,11 +1,14 @@
-/** "Ask side question": a button next to text selected in the chat; and the popup of side chats. */
+/** What to do with text selected in the chat: quote it, or ask a side question; and the popup of
+ *  side chats. */
 
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import { useUi } from "@/app/ui";
-import { ChatBubbleIcon, SlidersIcon, XIcon } from "@/components/icons";
-import { focusComposer } from "@/lib/focus";
+import { ChatBubbleIcon, QuoteIcon, SlidersIcon, XIcon } from "@/components/icons";
+import { focusComposer, focusComposerEnd } from "@/lib/focus";
 import { toPlainText } from "@/lib/plainText";
+import { addQuote } from "@/lib/quote";
 import { findModel, useModels } from "@/lib/models";
 import { ChatSettingsPanel } from "./ChatSettings";
 import { placePopup, sideName, sidesOf, startPopup, startSide, useSide, type Side } from "./side";
@@ -41,9 +44,9 @@ function selectedPassage(area: HTMLElement): (Omit<Passage, "chatId"> & { rect: 
   return { messageId, quote, rect: range.getBoundingClientRect() };
 }
 
-const BUTTON_WIDTH = 160;
+const MENU_WIDTH = 240;
 
-export function AskAboutSelection({ scrollRef }: { scrollRef: RefObject<HTMLDivElement | null> }) {
+export function SelectionMenu({ scrollRef }: { scrollRef: RefObject<HTMLDivElement | null> }) {
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
 
   useEffect(() => {
@@ -65,8 +68,8 @@ export function AskAboutSelection({ scrollRef }: { scrollRef: RefObject<HTMLDivE
       }
       setPos({
         left: Math.min(
-          Math.max(rect.left + rect.width / 2 - BUTTON_WIDTH / 2, box.left + 8),
-          box.right - BUTTON_WIDTH - 8,
+          Math.max(rect.left + rect.width / 2 - MENU_WIDTH / 2, box.left + 8),
+          box.right - MENU_WIDTH - 8,
         ),
         top: Math.max(rect.top - 42, box.top + 8),
       });
@@ -94,29 +97,52 @@ export function AskAboutSelection({ scrollRef }: { scrollRef: RefObject<HTMLDivE
   }, [scrollRef]);
 
   if (!pos) return null;
+  const done = () => {
+    window.getSelection()?.removeAllRanges();
+    setPos(null);
+  };
+  const act = (what: (passage: Passage) => void) => {
+    const area = scrollRef.current;
+    const found = area && selectedPassage(area);
+    const chatId = useChat.getState().chat?.id;
+    if (found && chatId) what({ chatId, messageId: found.messageId, quote: found.quote });
+  };
+  const quote = ({ quote }: Passage) => {
+    done();
+    const { place, type } = useChat.getState();
+    // At once, so that the caret can go after it.
+    flushSync(() => type(place, (cur) => ({ ...cur, text: addQuote(cur.text, quote) })));
+    focusComposerEnd();
+  };
+  const button =
+    "flex h-full items-center justify-center gap-1.5 whitespace-nowrap hover:bg-surface-2 hover:text-text";
   return (
-    <button
-      type="button"
-      // Keep the text selected, and the button in place, until the click.
+    <div
+      role="toolbar"
+      aria-label="Selection"
+      // Keep the text selected, and the buttons in place, until the click.
       onMouseDown={(e) => {
         e.preventDefault();
         e.nativeEvent.stopImmediatePropagation();
       }}
-      onClick={() => {
-        const area = scrollRef.current;
-        const found = area && selectedPassage(area);
-        const chatId = useChat.getState().chat?.id;
-        if (!found || !chatId) return;
-        startSide({ chatId, messageId: found.messageId, quote: found.quote }, () => {
-          window.getSelection()?.removeAllRanges();
-          setPos(null);
-        });
-      }}
-      style={{ left: pos.left, top: pos.top, width: BUTTON_WIDTH }}
-      className="fixed z-30 flex h-8 items-center justify-center gap-1.5 rounded-lg border border-border bg-surface text-[12.5px] whitespace-nowrap text-text-soft shadow-[0_8px_24px_rgba(0,0,0,0.35)] hover:bg-surface-2 hover:text-text"
+      style={{ left: pos.left, top: pos.top, width: MENU_WIDTH }}
+      className="fixed z-30 flex h-8 overflow-hidden rounded-lg border border-border bg-surface text-[12.5px] text-text-soft shadow-[0_8px_24px_rgba(0,0,0,0.35)]"
     >
-      <ChatBubbleIcon size={14} /> Ask side question
-    </button>
+      <button
+        type="button"
+        onClick={() => act(quote)}
+        className={`${button} w-20 border-r border-border`}
+      >
+        <QuoteIcon size={14} /> Quote
+      </button>
+      <button
+        type="button"
+        onClick={() => act((passage) => startSide(passage, done))}
+        className={`${button} flex-1`}
+      >
+        <ChatBubbleIcon size={14} /> Ask side question
+      </button>
+    </div>
   );
 }
 

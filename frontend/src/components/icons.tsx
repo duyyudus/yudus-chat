@@ -192,6 +192,11 @@ export const ChatBubbleIcon = (p: IconProps) => (
     <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.4A8 8 0 1 1 21 12z" />
   </Icon>
 );
+export const QuoteIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M10 7H4v6h6V7zM10 13c0 2.5-1.5 4-4 4M20 7h-6v6h6V7zM20 13c0 2.5-1.5 4-4 4" />
+  </Icon>
+);
 export const DashedBubbleIcon = (p: IconProps) => (
   <Icon strokeWidth={1.8} strokeDasharray="3 3" {...p}>
     <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.4A8 8 0 1 1 21 12z" />

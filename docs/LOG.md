@@ -6,6 +6,12 @@ The reports of the 32 reliability reviews aren't kept as files. Each is in git: 
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-27: Quote selected text
+
+Text selected in the chat has a second button, "Quote", next to "Ask side question". It puts the passage into the message box, to ask about it in the chat itself.
+
+Tried with Muse-Glimmer in one short chat: it took "this" and "these" from the quotes, and knew where in its earlier reply a quoted line was. Not tried: quotes of code or tables, and long chats that have been summed up.
+
 ## 2026-12-27: Helpers' reports saved as files, and no more files without a name
 
 Found with a deep-research skill, which tells its helpers to write their notes to files:

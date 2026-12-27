@@ -553,6 +553,42 @@ def test_documents_in_the_preview_pane(
         expect(page.get_by_label("File name")).to_be_focused()
 
 
+def test_quote(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        box = page.get_by_role("textbox", name="Message")
+        box.fill("Where does tea come from?")
+        box.press("Enter")
+        reply = page.get_by_role("article")
+        expect(reply).to_contain_text("Tea comes from China")
+
+        # It goes after what is typed, and the caret after it.
+        box.fill("Hm.")
+        button = page.get_by_role("button", name="Quote", exact=True)
+        reply.get_by_text("China", exact=True).dblclick()
+        button.click()
+        expect(button).to_have_count(0)
+        expect(box).to_be_focused()
+        expect(box).to_have_value("Hm.\n\n> China\n\n")
+        page.keyboard.type("Which part?")
+        if path := os.environ.get("E2E_QUOTE_SCREENSHOT"):
+            reply.get_by_text("China", exact=True).dblclick()
+            expect(button).to_be_visible()
+            page.screenshot(path=path)
+        box.press("Enter")
+
+        # Sent in the same chat, with the quote set apart.
+        expect(reply).to_have_count(2)
+        expect(page.locator(".user-bubble").last.locator("blockquote")).to_have_text("China")
+        expect(page.locator(".user-bubble").last).to_contain_text("Which part?")
+        expect(box).to_have_value("")
+        expect(page.get_by_role("dialog")).to_have_count(0)
+        if path := os.environ.get("E2E_QUOTE_SCREENSHOT"):
+            page.screenshot(path=path.replace(".png", "-sent.png"))
+
+
 def test_side_question(base_url: str) -> None:
     from playwright.sync_api import expect
 

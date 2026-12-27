@@ -26,6 +26,7 @@ import { formatBytes } from "@/lib/files";
 import { focusComposer } from "@/lib/focus";
 import { formatTokens } from "@/lib/models";
 import { toPlainText } from "@/lib/plainText";
+import { splitQuotes } from "@/lib/quote";
 import { contextNotes, replyText, waitLabel } from "./derive";
 import { continueInNewChat, useContinue } from "./continue";
 import { useFork } from "./fork";
@@ -283,7 +284,18 @@ export function UserBubble({ message, branch, canEdit, onEdit }: UserProps) {
       {message.skill && <PickedSkill skill={message.skill} />}
       {message.content && (
         <div className="user-bubble max-w-[80%] rounded-[18px] bg-surface px-4 py-3 leading-[1.55] break-words whitespace-pre-wrap">
-          {message.content}
+          {splitQuotes(message.content).map((part, i) =>
+            part.quote ? (
+              <blockquote
+                key={i}
+                className="my-2 border-l-2 border-accent/60 pl-3 text-text-muted first:mt-0 last:mb-0"
+              >
+                {part.text}
+              </blockquote>
+            ) : (
+              <div key={i}>{part.text}</div>
+            ),
+          )}
         </div>
       )}
       <div className="-mr-1 flex items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 has-[[data-branch]]:opacity-100">

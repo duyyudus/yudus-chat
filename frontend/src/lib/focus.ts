@@ -6,3 +6,12 @@ export function focusComposer(from?: Element) {
   const root = from?.closest("[data-side]") ?? document;
   root.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.focus();
 }
+
+/** Focus the chat's message box with the caret after its text, in view. */
+export function focusComposerEnd() {
+  focusComposer();
+  const box = document.activeElement;
+  if (!(box instanceof HTMLTextAreaElement)) return;
+  box.setSelectionRange(box.value.length, box.value.length);
+  box.scrollTop = box.scrollHeight;
+}

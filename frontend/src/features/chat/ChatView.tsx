@@ -34,7 +34,7 @@ import {
 import { ChatSettingsPanel } from "./ChatSettings";
 import { FolderChip } from "./WorkFolder";
 import { ModelPicker } from "./ModelPicker";
-import { AskAboutSelection } from "./SideQuestion";
+import { SelectionMenu } from "./SideQuestion";
 import { useChat, useSelection } from "./store";
 import { FilePicker } from "@/features/preview/FilePicker";
 import { SidePane } from "@/features/preview/PreviewPane";
@@ -553,7 +553,7 @@ export function ChatView() {
             <Thread path={path} selection={ready ? selection : null} onAct={stick} />
           </div>
         </div>
-        <AskAboutSelection scrollRef={scrollRef} />
+        <SelectionMenu scrollRef={scrollRef} />
         <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-bg from-60% to-transparent px-6 pt-10 pb-4">
           {!atBottom && (
             <button
