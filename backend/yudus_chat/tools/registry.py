@@ -106,8 +106,9 @@ class ToolContext:
     # Files as the model last read or wrote them in this chat: a hash by path (files.py). One
     # that has changed since must be read again before it is changed.
     files_seen: dict[str, str] = field(default_factory=dict)
-    # Runs a helper agent: (prompt, report) → its result (helper.py). None: no helpers.
-    run_task: Callable[[str, Report | None], Awaitable[ToolResult]] | None = None
+    # Runs a helper agent: (prompt, report, the file its report will be saved as) → its result
+    # (helper.py). None: no helpers.
+    run_task: Callable[[str, Report | None, str | None], Awaitable[ToolResult]] | None = None
     # The chat's tabs in the app's browser (browser/). None: no browser.
     browser: ChatBrowser | None = None
     # In a call the user approved: what they approved (`Preview.approves`). The tool must raise
@@ -156,6 +157,9 @@ class Tool:
     needs_approval: bool = False
     # Whether this call asks even if the settings or the chat let the tool run without asking.
     always_ask: Callable[[dict[str, Any], ToolContext], bool] | None = None
+    # The tool whose work this call does too, if any: the user is asked as for that one, under its
+    # name, so "always allow" for it holds here.
+    asks_as: Callable[[dict[str, Any]], Tool | None] | None = None
     # The call is a question to the user: `preview` is what the card shows, and `run` gets the
     # answer as the argument `answer`.
     asks_user: bool = False
@@ -576,6 +580,8 @@ class CallRunner:
         for something else than what it would do now. Nothing identical runs meanwhile, if the
         tool changes something."""
         name, started = tool.name, None
+        other = tool.asks_as(args) if tool.asks_as is not None else None
+        asker = other if other is not None and other.needs_approval else tool
         must_ask = False
         if tool.always_ask is not None:
             # An argument it can't make sense of fails when the tool runs.
@@ -593,7 +599,7 @@ class CallRunner:
         uncertain, settled = bool(like), False
         if (
             not must_ask
-            and tool.needs_approval
+            and asker.needs_approval
             and self.approve is not None
             and tool.unasked is not None
         ):
@@ -604,7 +610,7 @@ class CallRunner:
         if unasked is not None:
             run = unasked  # it changes nothing, so it can't do anything twice either
             uncertain = False
-        elif (must_ask or tool.needs_approval) and self.approve is not None:
+        elif (must_ask or asker.needs_approval) and self.approve is not None:
             preview: dict[str, Any] = {}
             if tool.preview is not None:
                 # A change that can't be made fails now, rather than after the user allowed it.
@@ -624,7 +630,7 @@ class CallRunner:
                 if name in SAME_PLACE:  # which aren't the same call: the card names them
                     preview["unsettled"] = list(dict.fromkeys(map(_what, like)))
             self._asked.add(call_id)
-            answer = await self.approve(call_id, tool, args, preview)
+            answer = await self.approve(call_id, asker, args, preview)
             settled = uncertain and answer == SETTLED
             if not answer:
                 skipped = ToolResult(SKIPPED_TEXT, summary="Skipped", ok=False)

@@ -80,6 +80,15 @@ the other agent gets the list of those sources by itself. Give the URL of a page
 a search result."""
 
 
+# Added to the task when the report is saved as a file.
+SAVED_AS = """\
+[From the app: your report will be saved word for word as the file {file}. So write the whole \
+document as it should stand there, as long as the task needs, with nothing around it such as a \
+note to the other agent. The app does the saving: don't try to write files, also when the task \
+tells you to. It adds the list of your numbered sources at the end. What you have from a file \
+with numbered sources of its own, cite by URL, not by that file's numbers.]"""
+
+
 class Reach(NamedTuple):
     """Where helpers can look."""
 
@@ -160,11 +169,12 @@ def helper_tools(tools: list[Tool], settings: dict[str, Any]) -> list[Tool]:
 
 def with_helpers(tools: list[Tool], for_helpers: list[Tool]) -> list[Tool]:
     """The reply's tools, with `task` saying what its helpers can do. Without it if there can't
-    be any."""
+    be any. Their reports can be saved where the reply can write files."""
     if not for_helpers:
         return [t for t in tools if t.name != "task"]
-    says = task.describe(*reach(for_helpers))
-    return [replace(t, description=says) if t.name == "task" else t for t in tools]
+    files, web = reach(for_helpers)
+    write = next((t for t in tools if t.name == "write_file"), None)
+    return [task.fitted(t, files, web, write) if t.name == "task" else t for t in tools]
 
 
 def _bare(url: str) -> str:
@@ -248,7 +258,7 @@ def make_runner(
     instructions: str = "",
     context_len: int | None = None,
     **loop: Any,
-) -> Callable[[str, Report | None], Awaitable[ToolResult]]:
+) -> Callable[[str, Report | None, str | None], Awaitable[ToolResult]]:
     """What `ToolContext.run_task` is for one reply. `body` is the reply's request: its messages
     are replaced. `tools` are from `helper_tools`. `loop` goes to `run_loop`."""
     slots = asyncio.Semaphore(at_once)
@@ -259,7 +269,9 @@ def make_runner(
         p for p in (make_prompt(tools, work_dir), instructions, folder_context) if p
     )
 
-    async def run_task(prompt: str, report: Report | None) -> ToolResult:
+    async def run_task(prompt: str, report: Report | None, file: str | None = None) -> ToolResult:
+        if file:
+            prompt = f"{prompt}\n\n{SAVED_AS.format(file=file)}"
         steps: list[dict[str, Any]] = []
         by_id: dict[str, dict[str, Any]] = {}
         pages: dict[int | str, dict[str, str]] = {}
@@ -302,10 +314,10 @@ def make_runner(
             side_files=ctx.side_files,
             searches=ctx.searches,
         )
-        error = ""
+        error = finish = ""
         async with slots:
             try:
-                await run_loop(
+                finish = await run_loop(
                     emit,
                     http=http,
                     ep=ep,
@@ -328,6 +340,8 @@ def make_runner(
         }
         if sources:
             meta["results"] = sources
+        if finish == "length":
+            meta["cut_off"] = True
         n = f"{len(steps)} step{'' if len(steps) == 1 else 's'}"
         if error or not text:
             why = error or "it ended without a report"

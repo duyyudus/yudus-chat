@@ -353,7 +353,7 @@ export function AnswerSent({ answer }: { answer: Answer }) {
 }
 
 /** Run / Skip buttons for a call that waits for the user. */
-function ApprovalBar({
+export function ApprovalBar({
   call,
   what,
   question,
@@ -372,7 +372,8 @@ function ApprovalBar({
   // The folder this reply works in, which may not be the one the chat has now.
   const links = useFileLink();
   const inFolder =
-    call.name in FILE_TOOLS || ["run_python", "run_command", "browser_save"].includes(call.name);
+    call.name in FILE_TOOLS ||
+    ["run_python", "run_command", "browser_save", "task"].includes(call.name);
   const where = inFolder ? links?.folder : undefined;
   // Asked again: a second click meant for the question before must not answer this one.
   const [ready, setReady] = useState<string | undefined>();

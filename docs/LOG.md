@@ -6,6 +6,15 @@ The reports of the 32 reliability reviews aren't kept as files. Each is in git: 
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-27: Helpers' reports saved as files, and no more files without a name
+
+Found with a deep-research skill, which tells its helpers to write their notes to files:
+
+- **Reports weren't saved.** Helpers can only read, so the model wrote each report out again with `write_file`, and asked then. `task` now has `save_to`: the app saves the report, and asks, if at all, before the helper starts.
+- **A file card without a name** after `list_files` and `search_files`, whose Open and Download failed: these keep the number of files as `meta.files`, which the card took for a list of files made.
+
+Not tried: whether a real model uses `save_to` by itself when a skill tells helpers to write files.
+
 ## 2026-12-26: Automatic summing up, tried for real and fixed
 
 Summing up older messages when leaving out tool results isn't enough (`compact.py`) was built but never tried with a real model. Tried now with Muse-Glimmer on llama.cpp at 131,072 tokens: two pasted logs of 47,000 tokens each with facts hidden in them, an email the model wrote, then a third paste that filled the context and "repeat the email, changing only line 3". The first try failed badly: the model made up another email and knew none of the facts. What was wrong:

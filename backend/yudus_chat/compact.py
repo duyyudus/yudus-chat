@@ -252,7 +252,10 @@ def facts(
     changed = [
         str(c["meta"]["path"])
         for c in calls
-        if c.get("changes") and c.get("ok") and (c.get("meta") or {}).get("path")
+        # A helper's report may have been saved, though `task` itself changes nothing.
+        if (c.get("changes") or c.get("name") == "task")
+        and c.get("ok")
+        and (c.get("meta") or {}).get("path")
     ]
     if changed:
         listed = list(dict.fromkeys(reversed(changed)))[:MAX_LISTED]

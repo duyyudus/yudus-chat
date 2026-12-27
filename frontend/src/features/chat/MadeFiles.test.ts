@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { madeFileUrl } from "@/lib/api";
-import { madeBy, pageMade } from "./derive";
+import { changesFiles, madeBy, pageMade } from "./derive";
 import type { Msg, ToolCall } from "./store";
 
 const call = (files?: { path: string; bytes: number }[]) =>
@@ -35,6 +35,26 @@ describe("files made by run_python", () => {
       { path: "map.html", bytes: 5 },
       { path: "a.csv", bytes: 1 },
     ]);
+  });
+
+  it("doesn't take the counts of listings and searches for files", () => {
+    const listed = (name: string, files: number) =>
+      ({ id: name, name, status: "done", meta: { path: ".", files } }) as unknown as ToolCall;
+    const calls = [listed("list_files", 3), listed("search_files", 0)];
+    expect(madeBy(calls, true)).toEqual([]);
+    expect(madeBy(calls)).toEqual([]);
+  });
+
+  it("has a helper's report if it was saved", () => {
+    const helper = (meta: object) =>
+      ({ id: "t", name: "task", status: "done", meta }) as unknown as ToolCall;
+    const reply = (c: ToolCall) => ({ rounds: [{ calls: [c] }] }) as unknown as Msg;
+    const saved = helper({ steps: [], report: "So.", path: "notes/a.md", bytes: 4 });
+    expect(madeBy([saved], true)).toEqual([{ path: "notes/a.md", bytes: 4 }]);
+    expect(changesFiles(reply(saved))).toBe(true);
+    const told = helper({ steps: [], report: "So." });
+    expect(madeBy([told], true)).toEqual([]);
+    expect(changesFiles(reply(told))).toBe(false);
   });
 
   it("opens the page a reply made", () => {

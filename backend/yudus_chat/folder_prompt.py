@@ -109,7 +109,7 @@ answer, instead of ending your reply with the question."""
 HELPERS = """
 - When finding something out means reading or searching through many files, give it to a helper \
 with task and work from its report: that keeps this conversation short. Do small look-ups, and \
-all changes, yourself."""
+all changes but the saving of its report, yourself."""
 
 FILES = """\
 # Using the file tools

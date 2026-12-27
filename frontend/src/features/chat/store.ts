@@ -678,7 +678,8 @@ const chatState =
         callId,
         question,
         always,
-        tool: call.name,
+        // A helper only asks to save its report, which is write_file's permission.
+        tool: call.name === "task" ? "write_file" : call.name,
       });
       if (!sent) return;
       publish();

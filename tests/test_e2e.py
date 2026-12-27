@@ -94,6 +94,23 @@ class FakeModel(BaseHTTPRequestHandler):
             if "chart.svg" in req["messages"][-1]["content"]:
                 text = "Here it is:\n\n![My chart](chart.svg)\n\nIt went up."
             delta, reason = {"content": text}, "stop"
+        elif "[From the app: your report" in asked:
+            delta, reason = {"content": "# Teas\n\nThere are six."}, "stop"
+        elif "briefing" in asked:
+            job = {"description": "Write it", "prompt": "Teas?", "save_to": "notes/teas.md"}
+            calls = [("list_files", {}), ("task", job)]
+            delta = {
+                "tool_calls": [
+                    {
+                        "index": i,
+                        "id": f"b{i}",
+                        "type": "function",
+                        "function": {"name": name, "arguments": json.dumps(args)},
+                    }
+                    for i, (name, args) in enumerate(calls)
+                ]
+            }
+            reason = "tool_calls"
         elif "chart" in asked:
             fn = {"name": "run_python", "arguments": json.dumps({"code": CHART})}
             delta = {"tool_calls": [{"index": 0, "id": "c3", "type": "function", "function": fn}]}
@@ -211,6 +228,31 @@ def test_ask_search_answer_and_reload(base_url: str) -> None:
 
         page.reload()
         expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+
+
+def test_a_helpers_report_is_saved(base_url: str, tmp_path: Path) -> None:
+    """It asks first, then shows the file: that one only, though a listing ran beside it."""
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        if page.get_by_role("button", name="Choose a model").count():
+            page.get_by_role("button", name="Choose a model").click()
+            page.get_by_role("option", name="fake-model").click()
+        page.get_by_role("textbox", name="Message").fill("a briefing")
+        page.keyboard.press("Enter")
+        expect(page.get_by_text("save its report as notes/teas.md?")).to_be_visible()
+        if to := os.environ.get("E2E_SHOTS"):
+            page.screenshot(path=f"{to}/asks.png")
+        page.get_by_role("button", name="Run", exact=True).click()
+        expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+        files = page.get_by_role("list", name="Files made").get_by_role("listitem")
+        expect(files).to_have_count(1)
+        expect(files).to_contain_text("notes/teas.md")
+        if to:
+            page.screenshot(path=f"{to}/saved.png")
+        files.get_by_role("button", name="Open notes/teas.md").click()
+        expect(page.get_by_text("There are six.").first).to_be_visible()
 
 
 def test_wide_table(base_url: str) -> None:

@@ -844,7 +844,7 @@ def _still(approved: Approved, planned: Planned, edited: list[Edited]) -> bool:
     return version == now.before and spots == now.spots
 
 
-def _state(path: Path) -> str | None:
+def state(path: Path) -> str | None:
     """The hash of a file, or None if there's none (a folder is refused when planning)."""
     return file_hash(path) if path.is_file() else None
 
@@ -852,7 +852,7 @@ def _state(path: Path) -> str | None:
 def make_plan(plan: Callable[..., Planned], folder: Folder, path: Path, *args: Any) -> Planned:
     """`plan(folder, path, *args)`, with the state of the file it was made for. A change of the
     file while planning is found by `store`."""
-    before = _state(path)
+    before = state(path)
     planned = plan(folder, path, *args)
     planned.before = before
     return planned
@@ -946,7 +946,7 @@ def store(planned: Planned, keep: Checkpoint | None, folder: Folder) -> None:
     path = planned.path
 
     def same() -> None:
-        if _state(path) != planned.before:
+        if state(path) != planned.before:
             raise PlanChangedError(folder.rel(path))
 
     same()
@@ -1032,6 +1032,12 @@ def _check_kind(path: Path) -> None:
             f"This tool only makes text files, and a {suffix} file isn't text. {how} run_python or "
             "a command with a library for that format, or tell the user it isn't possible."
         )
+
+
+def check_target(folder: Folder, path: Path) -> None:
+    """Raises FileToolError if a text file can't be written there."""
+    _check_kind(path)
+    _check_writable(folder, path)
 
 
 def _write_args(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path, str]:

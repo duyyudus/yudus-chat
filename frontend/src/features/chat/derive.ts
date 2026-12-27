@@ -105,16 +105,22 @@ export const FILE_WRITERS = [
   "copy_file",
 ];
 
+/** Whether a call works on a file in the chat's folder: a file tool, or a helper whose report the
+ *  app saved. */
+const writesFile = (c: ToolCall) =>
+  FILE_WRITERS.includes(c.name) || (c.name === "task" && !!c.meta?.path);
+
 /**
  * The files these calls made, each once, as the last call left it: `run_python`'s, and with
  * `own` (a chat in its own folder, which the user doesn't see otherwise) the file tools' too.
  */
 export function madeBy(calls: ToolCall[], own = false): MadeFile[] {
   const all = calls.flatMap((c) => {
-    if (own && FILE_WRITERS.includes(c.name) && c.status === "done" && c.meta?.path) {
+    if (own && writesFile(c) && c.status === "done" && c.meta?.path) {
       return [{ path: c.meta.path as string, bytes: c.meta.bytes as number | undefined }];
     }
-    return (c.meta?.files as MadeFile[] | undefined) ?? [];
+    // For a listing or a search, `files` is how many it found.
+    return Array.isArray(c.meta?.files) ? (c.meta.files as MadeFile[]) : [];
   });
   return [...new Map(all.map((f) => [f.path, f])).values()];
 }
@@ -136,8 +142,6 @@ export function pageMade(m: Msg): string | null {
 /** Whether a reply changed files in the chat's folder (so it may have something to undo). */
 export function changesFiles(m: Msg): boolean {
   return m.rounds.some((r) =>
-    r.calls.some(
-      (c) => FILE_WRITERS.includes(c.name) && (c.status === "done" || c.status === "unknown"),
-    ),
+    r.calls.some((c) => writesFile(c) && (c.status === "done" || c.status === "unknown")),
   );
 }

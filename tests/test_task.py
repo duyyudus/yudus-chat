@@ -11,12 +11,13 @@ import httpx
 import pytest
 
 from test_git_read import make_repo
-from test_more_tools import send_in_background
+from test_more_tools import answer, asked, send_in_background
+from test_reliability import until
 from test_tools import call_chunks, chat, client, llm, results  # noqa: F401 (fixtures)
-from yudus_chat import helper
+from yudus_chat import checkpoints, helper, side
 from yudus_chat.generation import tool_guidance
 from yudus_chat.tools import default_registry, fetch_page, web_search
-from yudus_chat.tools.registry import CallRunner, ToolContext
+from yudus_chat.tools.registry import CallRunner, ToolContext, ToolResult
 
 WITH_COMMANDS: dict[str, Any] = {"tools_enabled": {"run_command": True}}
 
@@ -343,3 +344,158 @@ async def test_a_search_that_takes_too_long(monkeypatch: pytest.MonkeyPatch) -> 
 def test_what_a_step_says() -> None:
     assert helper._target({"formulas": ["=1+1", "=2*3"]}) == "=1+1; =2*3"
     assert helper._target("not JSON") == ""
+
+
+# --- save_to: the report as a file ------------------------------------------------------
+
+
+SAVE = {"prompt": "Look it up", "save_to": "notes/it.md"}
+
+
+def last_call(client, chat) -> dict[str, Any]:  # noqa: F811
+    messages = client.get(f"/api/chats/{chat['id']}").json()["messages"]
+    return messages[-1]["tool_calls"][-1]["calls"][-1]
+
+
+def test_a_report_is_saved(client, llm, chat, results, tmp_path) -> None:  # noqa: F811
+    url = f"/api/chats/{chat['id']}"
+    # "Always allow" for write_file holds for this too: nothing asks.
+    client.patch(url, json={"work_dir": str(tmp_path), "allow_tools": ["write_file"]})
+    llm.reply(*call_chunks(("c1", "task", SAVE)))
+    llm.reply(*call_chunks(("h1", "web_search", {"query": "it"})))
+    llm.say("It is so [1].")
+    llm.say("Saved.")
+    t, box = send_in_background(client, chat["id"], "look it up")
+    t.join(10)
+    assert "needs_approval" not in str(box["events"])
+    made = (tmp_path / "notes/it.md").read_text("utf-8")
+    assert made == "It is so [1].\n\n## Sources\n\n- [1] it A — https://a.org\n"
+    # The helper knows, and still can't write itself.
+    assert (
+        "saved word for word as the file notes/it.md" in llm.requests[1]["messages"][1]["content"]
+    )
+    assert "write_file" not in {t["function"]["name"] for t in llm.requests[1]["tools"]}
+    told = llm.requests[-1]["messages"][-1]["content"]
+    assert told.startswith("It is so [1].") and "is saved as notes/it.md" in told
+    call = last_call(client, chat)
+    assert (call["status"], call["meta"]["path"], call["meta"]["report"]) == (
+        "done",
+        "notes/it.md",
+        "It is so [1].",
+    )
+
+
+def test_saving_asks_before_the_helper_starts(client, llm, chat, tmp_path) -> None:  # noqa: F811
+    url = f"/api/chats/{chat['id']}"
+    client.patch(url, json={"work_dir": str(tmp_path)})
+    llm.reply(*call_chunks(("c1", "task", SAVE)))
+    llm.say("It is so.")
+    llm.say("Saved.")
+    t, _ = send_in_background(client, chat["id"], "look it up")
+    until(lambda: asked(client, chat["id"], "c1")["approval_id"])
+    assert len(llm.requests) == 1  # the helper hasn't begun
+    answer(client, chat["id"], "c1", always=True)
+    t.join(10)
+    assert (tmp_path / "notes/it.md").read_text("utf-8") == "It is so.\n"
+    assert client.get(url).json()["allow_tools"] == ["write_file"]
+
+
+def runner_for(tmp_path: Path, approve: Any = None, **kw: Any) -> tuple[CallRunner, list[str]]:
+    """A runner whose helpers report at once. `work`: what happens while they do."""
+    ran: list[str] = []
+    work, ok = kw.pop("work", None), kw.pop("ok", True)
+
+    async def run_task(prompt: str, report: Any, file: str | None) -> ToolResult:
+        ran.append(prompt)
+        if work:
+            work()
+        return ToolResult("New.", summary="0 steps", meta={"steps": [], "report": "New."}, ok=ok)
+
+    tools = kw.pop("tools", None) or default_registry().enabled({}, None, folder=True)
+    tools = helper.with_helpers(tools, helper.helper_tools(tools, {}))
+    ctx = ToolContext(http=None, settings={}, work_dir=tmp_path, run_task=run_task)  # type: ignore[arg-type]
+    return CallRunner(tools, ctx, approve), ran
+
+
+async def test_what_cant_be_saved_fails_before_the_work(tmp_path: Path) -> None:
+    runner, ran = runner_for(tmp_path)
+    for to in ("../out.md", "report.docx", "."):
+        r = (await runner.run("1", "task", {"prompt": "x", "save_to": to})).result
+        assert not r.ok, to
+    assert ran == []
+
+
+async def test_a_saved_report_can_be_undone(tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    runner, _ = runner_for(work)
+    runner.ctx.checkpoint = checkpoints.Checkpoint(tmp_path / "chat", "r1", work)
+    r = (await runner.run("1", "task", {"prompt": "x", "save_to": "a.md"})).result
+    assert r.ok and (work / "a.md").exists()
+    plan = checkpoints.plan_undo(tmp_path / "chat", "r1")
+    assert plan is not None
+    assert [(f.to_json()["path"], f.to_json()["action"]) for f in plan.files] == [
+        ("a.md", "delete")
+    ]
+
+
+async def test_a_file_that_came_meanwhile_is_kept(tmp_path: Path) -> None:
+    file = tmp_path / "a.md"
+    runner, _ = runner_for(tmp_path, work=lambda: file.write_text("Mine."))
+    r = (await runner.run("1", "task", {"prompt": "x", "save_to": "a.md"})).result
+    assert file.read_text() == "Mine."
+    # The report isn't lost.
+    assert r.ok and r.text.startswith("New.") and "could NOT be saved" in r.text
+    assert "path" not in r.meta
+
+
+async def test_a_side_chat_saves_nothing(tmp_path: Path) -> None:
+    tools = side.limited(default_registry().enabled({}, None, folder=True), {})
+    runner, ran = runner_for(tmp_path, tools=tools)
+    runner.ctx.side = True
+    for to in ("a.md", ".env"):
+        r = (await runner.run("1", "task", {"prompt": "x", "save_to": to})).result
+        assert not r.ok and "side chat" in r.text and not (tmp_path / to).exists()
+    assert ran == []
+
+
+async def test_a_failed_helper_saves_nothing(tmp_path: Path) -> None:
+    runner, _ = runner_for(tmp_path, ok=False)
+    r = (await runner.run("1", "task", {"prompt": "x", "save_to": "a.md"})).result
+    assert not r.ok and "Nothing was saved" in r.text and not (tmp_path / "a.md").exists()
+
+
+async def test_who_is_asked_what(tmp_path: Path) -> None:
+    questions: list[tuple[str, dict[str, Any]]] = []
+
+    async def approve(_: str, tool: Any, args: Any, preview: dict[str, Any]) -> bool:
+        questions.append((tool.name, dict(preview)))
+        if len(questions) == 1:
+            (tmp_path / "a.md").write_text("Came while the user was asked.")
+        return True
+
+    runner, ran = runner_for(tmp_path, approve)
+    await runner.run("1", "task", {"prompt": "just look"})
+    assert questions == [] and ran == ["just look"]
+    r = (await runner.run("2", "task", {"prompt": "x", "save_to": "a.md"})).result
+    # Asked again, since it would now replace a file; the helper ran once.
+    assert [a[0] for a in questions] == ["write_file"] * 2
+    assert [a[1]["replaces"] for a in questions] == [False, True]
+    assert r.ok and ran == ["just look", "x"] and (tmp_path / "a.md").read_text() == "New.\n"
+    await runner.run("3", "task", {"prompt": "x", "save_to": ".env"})
+    assert questions[-1][1]["always_asks"] is True
+
+
+def test_when_reports_can_be_saved() -> None:
+    def params(tools: list[Any]) -> Any:
+        told = helper.with_helpers(tools, helper.helper_tools(tools, {}))
+        [t] = [t for t in told if t.name == "task"]
+        assert ("save_to" in t.description) == ("save_to" in t.parameters["properties"])
+        return t.parameters["properties"]
+
+    tools = default_registry().enabled({}, None, folder=True)
+    assert "save_to" in params(tools)
+    assert "save_to" not in params([t for t in tools if t.name != "write_file"])
+    # A side chat's tools are described as the main chat's, so its request begins the same.
+    assert params(side.limited(tools, {})) == params(tools)
+    assert "save_to" not in params(default_registry().enabled({}, None, folder=False))

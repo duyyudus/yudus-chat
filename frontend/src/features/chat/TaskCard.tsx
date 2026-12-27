@@ -6,7 +6,7 @@ import { Markdown } from "@/components/Markdown";
 import { collectSources } from "@/lib/citations";
 import type { ToolCall } from "./store";
 import { arg, card, row, smallLabel } from "./toolCard";
-import { Status } from "./ToolCards";
+import { ApprovalBar, Status } from "./ToolCards";
 
 interface Step {
   name: string;
@@ -32,6 +32,8 @@ export function TaskCard({ call }: { call: ToolCall }) {
   const report = (call.meta?.report as string | undefined) ?? "";
   const prompt = arg(call, "prompt") || arg(call, "task");
   const sources = useMemo(() => collectSources([{ calls: [call] }]), [call]);
+  const saveTo = arg(call, "save_to");
+  const waiting = call.status === "needs_approval";
   const running = call.status === "running" || call.status === "queued";
   const last = steps[steps.length - 1];
   const about =
@@ -39,7 +41,7 @@ export function TaskCard({ call }: { call: ToolCall }) {
       ? `${VERB[last.name] ?? last.name} ${last.target}`
       : arg(call, "description") || prompt.split("\n")[0];
   return (
-    <div className={card}>
+    <div className={`${card} ${waiting ? "border-accent/60" : ""}`}>
       <button
         type="button"
         onClick={() => setOpen(!open)}
@@ -47,7 +49,9 @@ export function TaskCard({ call }: { call: ToolCall }) {
         className={`${row} hover:bg-surface/40`}
       >
         <SearchIcon size={16} className="shrink-0 text-accent" />
-        <span className="shrink-0">{running ? "A helper is looking" : "Sent a helper"}</span>
+        <span className="shrink-0">
+          {waiting ? "Wants to send a helper" : running ? "A helper is looking" : "Sent a helper"}
+        </span>
         <span className="min-w-0 truncate text-text-muted">{about}</span>
         <Status call={call} />
         <ChevronDownIcon
@@ -92,6 +96,15 @@ export function TaskCard({ call }: { call: ToolCall }) {
           )}
         </div>
       )}
+      <ApprovalBar
+        call={call}
+        what="a helper"
+        question={
+          saveTo
+            ? `Send a helper and save its report as ${saveTo}?${call.meta?.replaces ? " This replaces the file that is there." : ""}`
+            : undefined
+        }
+      />
     </div>
   );
 }
