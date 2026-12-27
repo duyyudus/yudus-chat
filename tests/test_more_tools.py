@@ -601,6 +601,13 @@ def test_mcp_servers_api(mcp_client: TestClient) -> None:
     tools = {t["name"]: t for t in c.get("/api/tools").json()}
     assert not tools["echo__add"]["needs_approval"] and "echo__shout" not in tools
 
+    # A new name keeps the connection, and the tools have it at once.
+    s = c.patch(f"/api/mcp-servers/{echo['id']}", json={"name": "renamed"}).json()
+    assert s["status"] == "connected" and "renamed__add" in {t["id"] for t in s["tools"]}
+    names = {t["name"] for t in c.get("/api/tools").json() if t["server"]}
+    assert names == {"renamed__add", "renamed__fail", "renamed__token"}
+    c.patch(f"/api/mcp-servers/{echo['id']}", json={"name": "echo"})
+
     # The masked value keeps the saved secret.
     c.patch(f"/api/mcp-servers/{echo['id']}", json={"env": {"ECHO_TOKEN": MASK}})
     server = c.portal.call(_get_server, c, echo["id"])  # type: ignore[union-attr]

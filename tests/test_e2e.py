@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -782,6 +783,36 @@ def test_chart_from_python(base_url: str) -> None:
         expect(viewer).to_have_count(0)
         if path := os.environ.get("E2E_CHART_SCREENSHOT"):
             page.screenshot(path=path)
+
+
+def test_mcp_tools_are_listed_once_connected_and_renamed(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    # Takes a while to start, so the page asks for the tools before it is connected.
+    echo = str(Path(__file__).with_name("mcp_echo_server.py"))
+    code = f"import runpy, time; time.sleep(5); runpy.run_path({echo!r}, run_name='__main__')"
+    server = {"name": "echo", "transport": "stdio", "command": sys.executable}
+    httpx.put(f"{base_url}/api/settings", json={"mcp_enabled": True}).raise_for_status()
+    httpx.post(
+        f"{base_url}/api/mcp-servers", json={**server, "args": ["-c", code]}
+    ).raise_for_status()
+    with open_app(base_url) as page:
+        page.get_by_role("button", name=re.compile("^Tools")).click()
+        expect(page.get_by_role("group", name="Built-in tools")).to_be_visible()
+        assert page.get_by_role("group", name="echo").count() == 0  # still starting
+        expect(page.get_by_role("group", name="echo")).to_contain_text("shout")
+        page.keyboard.press("Escape")
+
+        page.get_by_role("button", name="Settings", exact=True).click()
+        page.get_by_role("button", name="Tools", exact=True).click()
+        page.get_by_role("button", name="Edit", exact=True).click()
+        page.get_by_label("Name (prefixes its tools").fill("renamed")
+        page.get_by_role("button", name="Save", exact=True).click()
+        expect(page.get_by_label("Policy for all renamed tools")).to_be_visible()
+        page.get_by_role("button", name="Back to chat").click()
+        page.get_by_role("button", name=re.compile("^Tools")).click()
+        expect(page.get_by_role("group", name="renamed")).to_contain_text("shout")
+        expect(page.get_by_role("group", name="echo")).to_have_count(0)
 
 
 def test_running_tool_shows_its_time(base_url: str) -> None:

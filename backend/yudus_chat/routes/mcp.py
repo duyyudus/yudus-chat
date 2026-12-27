@@ -130,9 +130,8 @@ async def update_server(request: Request, server_id: str, body: ServerPatch) -> 
     changes = body.model_dump(exclude_unset=True)
     reconnect = False
     if changes.get("name") is not None:
-        new = await _name(request, changes["name"], server_id)
-        reconnect |= new != s.name
-        s.name = new
+        # Only the tools' names change with it: the connection stays.
+        s.name = await _name(request, changes["name"], server_id)
     for key in ("transport", "command", "args", "url"):
         if changes.get(key) is not None and changes[key] != getattr(s, key):
             setattr(s, key, changes[key])

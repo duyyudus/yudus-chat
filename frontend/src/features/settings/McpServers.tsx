@@ -1,11 +1,10 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { PlugIcon, RefreshIcon, TrashIcon } from "@/components/icons";
 import {
   createMcpServer,
   deleteMcpServer,
   importMcpServers,
-  listMcpServers,
   restartMcpServer,
   updateMcpServer,
   type McpServer,
@@ -13,22 +12,10 @@ import {
   type Settings,
   type ToolPolicy,
 } from "@/lib/api";
-import { toolsKey } from "@/features/chat/actions";
+import { mcpKey, toolsKey, useMcpServers } from "@/features/chat/actions";
 import { btn, field, input, Toggle } from "./controls";
 
-const mcpKey = ["mcp-servers"] as const;
-
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-function useServers(enabled: boolean) {
-  return useQuery({
-    queryKey: mcpKey,
-    queryFn: listMcpServers,
-    // Poll while a server is still connecting.
-    refetchInterval: (q) =>
-      enabled && q.state.data?.some((s) => s.status === "connecting") ? 1500 : false,
-  });
-}
 
 /** The MCP servers card in Settings › Tools. */
 export function McpSection({
@@ -40,7 +27,7 @@ export function McpSection({
 }) {
   const qc = useQueryClient();
   const on = settings.mcp_enabled;
-  const { data: servers, error } = useServers(on);
+  const { data: servers, error } = useMcpServers();
   const [adding, setAdding] = useState<"form" | "json" | null>(null);
 
   const refresh = () => {

@@ -1,12 +1,13 @@
 /** Chat actions shared by the sidebar, the chat header and keyboard shortcuts. */
 
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useUi } from "@/app/ui";
 import {
   deleteChats,
   getAvailableSkills,
   getChat,
   getSettings,
+  listMcpServers,
   listTools,
   openChatFolder,
   putSettings,
@@ -33,9 +34,32 @@ export async function saveSettings(patch: Partial<Settings>) {
 
 export const toolsKey = ["tools"] as const;
 
+export const mcpKey = ["mcp-servers"] as const;
+
+/** The MCP servers, asked for again while one is still connecting. */
+export function useMcpServers() {
+  return useQuery({
+    queryKey: mcpKey,
+    queryFn: listMcpServers,
+    refetchInterval: (q) => (q.state.data?.some((s) => s.status === "connecting") ? 1500 : false),
+  });
+}
+
 /** Every tool the backend has, with whether it is available app-wide. */
 export function useTools() {
-  return useQuery({ queryKey: toolsKey, queryFn: listTools, staleTime: Infinity });
+  // A server's tools are only listed once it is connected, which can be after the first request:
+  // ask again whenever the servers' tools change.
+  const { data: servers } = useMcpServers();
+  const connected = (servers ?? [])
+    .filter((s) => s.status === "connected")
+    .flatMap((s) => s.tools.map((t) => t.id))
+    .join(" ");
+  return useQuery({
+    queryKey: [...toolsKey, connected],
+    queryFn: listTools,
+    staleTime: Infinity,
+    placeholderData: keepPreviousData,
+  });
 }
 
 /** The skills a chat in this folder (or none) could use. */
