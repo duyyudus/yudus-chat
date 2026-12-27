@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useUi } from "@/app/ui";
 import { ZoomButton } from "@/app/ZoomButton";
@@ -28,6 +28,7 @@ import {
   createEndpoint,
   deleteEndpoint,
   exportBackup,
+  getHealth,
   importBackup,
   scanEndpoints,
   testEndpoint,
@@ -84,12 +85,13 @@ export function SettingsView() {
         <button
           type="button"
           onClick={() => setView("chat")}
-          className="flex items-center gap-1 text-[13px] text-text-muted hover:text-text"
+          className="flex shrink-0 items-center gap-1 text-[13px] text-text-muted hover:text-text"
         >
           <ChevronLeftIcon size={14} /> Back to chat
         </button>
         <h1 className="text-[15px] font-semibold">Settings</h1>
-        <div className="ml-auto">
+        <div className="ml-auto flex min-w-0 items-center gap-3">
+          <AppVersion />
           <ZoomButton />
         </div>
       </header>
@@ -131,6 +133,22 @@ export function SettingsView() {
         </div>
       </div>
     </main>
+  );
+}
+
+function AppVersion() {
+  const { data } = useQuery({
+    queryKey: ["health"],
+    queryFn: ({ signal }) => getHealth(signal),
+    // Settings opened again after an update and restart must show the new one.
+    staleTime: 0,
+  });
+  if (!data) return null;
+  return (
+    <span className="truncate text-[12px] text-text-muted select-text">
+      v{data.version}
+      {data.build && ` · build ${data.build}`}
+    </span>
   );
 }
 

@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from platformdirs import user_data_dir
 
-from . import __version__, db, mcp_store, settings_store
+from . import __version__, build_info, db, mcp_store, settings_store
 from .browser import Browsers
 from .chat_files import ChatFiles, move_in
 from .chat_store import Chats
@@ -81,10 +81,13 @@ def create_app(
         # in the background, so the first reply's prompt doesn't wait for it.
         shell = run_command.settings_of(current)["shell"]
         warm = asyncio.create_task(asyncio.to_thread(run_command.find_shell, shell))
+        # Asked now, not when Settings opens: by then there may be a newer commit.
+        build = asyncio.create_task(asyncio.to_thread(build_info.build))
         try:
             yield
         finally:
             warm.cancel()
+            build.cancel()
             await app.state.generations.stop_all()
             await app.state.browsers.close()
             if backups:
@@ -108,8 +111,9 @@ def create_app(
     api = APIRouter(prefix="/api")
 
     @api.get("/health")
-    async def health() -> dict[str, str]:
-        return {"status": "ok", "version": __version__}
+    async def health() -> dict[str, str | None]:
+        build = await asyncio.to_thread(build_info.build)
+        return {"status": "ok", "version": __version__, "build": build}
 
     api.include_router(endpoints.router)
     api.include_router(chats.router)
@@ -213,8 +217,11 @@ def cli(argv: list[str] | None = None, *, default_app: bool = False) -> None:
         "'new' makes a random one",
     )
     parser.add_argument("--debug", action="store_true", help="desktop window: allow DevTools")
-    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument("--version", action="store_true", help="show the version and build")
     args = parser.parse_args(argv)
+    if args.version:  # not argparse's own, which would run git at every start
+        print(f"{parser.prog} {build_info.full_version()}")
+        return
     token = _check_token(parser, args.host, args.token)
 
     args.data_dir.mkdir(parents=True, exist_ok=True)

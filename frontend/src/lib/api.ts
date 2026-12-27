@@ -70,6 +70,8 @@ export const apiDelete = (path: string) => request<void>("DELETE", path);
 export interface Health {
   status: "ok";
   version: string;
+  /** Commit count and hash, like "120 (b29714d)"; null when unknown. */
+  build: string | null;
 }
 
 export interface Endpoint {

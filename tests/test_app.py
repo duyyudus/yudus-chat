@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from yudus_chat import __version__
+from yudus_chat import __version__, build_info
 from yudus_chat.main import create_app
 
 
@@ -20,7 +20,7 @@ def test_health() -> None:
     client = TestClient(create_app(static_dir=None))
     r = client.get("/api/health")
     assert r.status_code == 200
-    assert r.json() == {"status": "ok", "version": __version__}
+    assert r.json() == {"status": "ok", "version": __version__, "build": build_info.build()}
 
 
 def test_api_only_without_build(tmp_path: Path) -> None:

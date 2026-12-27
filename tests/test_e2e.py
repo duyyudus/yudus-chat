@@ -25,7 +25,7 @@ from openpyxl import Workbook
 from PIL import Image
 
 from test_tools import make_pdf
-from yudus_chat import desktop, main, workspace
+from yudus_chat import __version__, desktop, main, workspace
 from yudus_chat.browser.session import ChatBrowser, Download
 from yudus_chat.chat_files import ChatFiles
 from yudus_chat.chat_store import Chats
@@ -332,6 +332,7 @@ def test_conveniences(base_url: str) -> None:
     with open_app(base_url, DESKTOP) as page:
         nav = page.get_by_role("navigation")
         nav.get_by_role("button", name="Settings").click()
+        expect(page.get_by_text(f"v{__version__}")).to_be_visible()
         page.get_by_role("button", name="Appearance & data").click()
         page.get_by_role("switch", name="Notify when a reply is ready").click()
         nav.get_by_role("button", name="Settings").click()

@@ -8,6 +8,8 @@ from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all, collect_submodules, copy_metadata
 
+from yudus_chat import build_info
+
 ROOT = Path(SPECPATH).parent
 PKG = ROOT / "backend" / "yudus_chat"
 
@@ -18,6 +20,13 @@ datas = [(str(PKG / "static"), "yudus_chat/static"), (str(PKG / "icon.ico"), "yu
          (str(PKG / "browser" / "page.js"), "yudus_chat/browser"),
          (str(PKG / "elk" / "elk-worker.min.js"), "yudus_chat/elk"),
          (str(PKG / "elk" / "LICENSE.md"), "yudus_chat/elk")]
+
+# The app can't ask git which commit it was made from.
+saved_build = ROOT / "build" / build_info.SAVED
+saved_build.parent.mkdir(exist_ok=True)
+saved_build.write_text(build_info.from_git(ROOT) or "", "utf-8")
+datas.append((str(saved_build), "yudus_chat"))
+
 binaries = []
 hiddenimports = collect_submodules("yudus_chat") + collect_submodules("uvicorn")
 
