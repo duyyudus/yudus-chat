@@ -374,7 +374,7 @@ Plain OpenAI function definitions in a registry (`tools/registry.py`). Results a
 
 ### MCP
 - stdio and streamable HTTP servers, each connected once and kept running. Config can be pasted as `{"mcpServers": {…}}`. One switch for all (off by default), one per server.
-- Tools are `server__tool`, each with a policy: ask (default), auto or off. Text goes to the model, images below the card (same limits as `run_python`). A call may take 30 min.
+- Tools are `server__tool`, each with a policy: ask (default), auto or off. Settings can set all of a server's tools at once. Text goes to the model, images below the card (same limits as `run_python`). A call may take 30 min.
 - Saved env and header values are shown as `********`.
 - Only tools: no resources, prompts or sampling.
 

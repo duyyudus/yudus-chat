@@ -155,8 +155,16 @@ function ServerCard({
     }
   };
 
-  const setPolicy = (tool: string, policy: ToolPolicy) =>
-    void run(() => updateMcpServer(s.id, { tool_policy: { [tool]: policy } }));
+  const setPolicy = (tools: string[], policy: ToolPolicy) =>
+    void run(() =>
+      updateMcpServer(s.id, {
+        tool_policy: Object.fromEntries(tools.map((t) => [t, policy])),
+      }),
+    );
+  // The policy all tools share, or null when they differ.
+  const shared = s.tools.every((t) => t.policy === s.tools[0].policy)
+    ? (s.tools[0]?.policy ?? null)
+    : null;
 
   if (editing) {
     return (
@@ -224,6 +232,23 @@ function ServerCard({
       {err && <p className="text-[12.5px] text-danger">{err}</p>}
       {s.tools.length > 0 && (
         <ul className="flex flex-col">
+          {s.tools.length > 1 && (
+            <li className="flex items-center gap-3 py-1.5">
+              <div className="min-w-0 flex-1 text-[12.5px] font-medium text-text-muted">
+                All tools
+              </div>
+              <PolicySelect
+                label={`Policy for all ${s.name} tools`}
+                value={shared}
+                onChange={(p) =>
+                  setPolicy(
+                    s.tools.map((t) => t.name),
+                    p,
+                  )
+                }
+              />
+            </li>
+          )}
           {s.tools.map((t) => (
             <li
               key={t.name}
@@ -240,21 +265,45 @@ function ServerCard({
                   </div>
                 )}
               </div>
-              <select
-                aria-label={`Policy for ${t.name}`}
+              <PolicySelect
+                label={`Policy for ${t.name}`}
                 value={t.policy}
-                onChange={(e) => setPolicy(t.name, e.target.value as ToolPolicy)}
-                className="h-7 rounded-md border border-border bg-bg px-1.5 text-[12.5px] text-text"
-              >
-                <option value="ask">Ask first</option>
-                <option value="auto">Auto</option>
-                <option value="off">Off</option>
-              </select>
+                onChange={(p) => setPolicy([t.name], p)}
+              />
             </li>
           ))}
         </ul>
       )}
     </div>
+  );
+}
+
+/** Ask first, Auto or Off. A null value shows as "Mixed", for tools that differ. */
+function PolicySelect({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: ToolPolicy | null;
+  onChange: (policy: ToolPolicy) => void;
+}) {
+  return (
+    <select
+      aria-label={label}
+      value={value ?? "mixed"}
+      onChange={(e) => onChange(e.target.value as ToolPolicy)}
+      className="h-7 w-[88px] shrink-0 rounded-md border border-border bg-bg px-1.5 text-[12.5px] text-text"
+    >
+      {value === null && (
+        <option value="mixed" disabled hidden>
+          Mixed
+        </option>
+      )}
+      <option value="ask">Ask first</option>
+      <option value="auto">Auto</option>
+      <option value="off">Off</option>
+    </select>
   );
 }
 
