@@ -27,35 +27,107 @@ function nameOf(img: ToolImage, i: number): string {
   return `image-${i + 1}.${ext === "jpeg" ? "jpg" : ext}`;
 }
 
+/** How far the wheel zooms in, as a multiple of the image's own size. */
+const MAX_ZOOM = 8;
+
+/** A size other than the one that fits, keeping a point of the image at a place on screen. */
+interface Zoom {
+  /** The image's width in pixels. */
+  width: number;
+  /** The point of the image, 0 to 1 each way. */
+  x: number;
+  y: number;
+  /** The place in the window. */
+  left: number;
+  top: number;
+}
+
 /**
- * One image over the whole window. Esc, the button and a click beside the image close it. One
- * that had to be made smaller to fit (a tall flowchart) can be seen at its own size, to scroll.
+ * One image over the whole window. Esc, the button and a click beside the image close it. The
+ * wheel zooms at the pointer, and dragging moves a zoomed image. One that had to be made smaller
+ * to fit (a tall flowchart) can be seen at its own size with a click.
  */
 function Viewer({ src, name, onClose }: { src: string; name: string; onClose: () => void }) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const [shrunk, setShrunk] = useState(false);
-  // At its own size, around this point of it (0 to 1 each way).
-  const [full, setFull] = useState<{ x: number; y: number } | null>(null);
+  const [zoom, setZoom] = useState<Zoom | null>(null);
+  const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const measure = () => {
     const img = imgRef.current;
     if (img)
       setShrunk(img.naturalWidth > img.clientWidth + 1 || img.naturalHeight > img.clientHeight + 1);
   };
   useLayoutEffect(() => {
-    if (full) return;
+    if (zoom) return;
     measure(); // the window may have changed meanwhile
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
-  }, [full]);
+  }, [zoom]);
   useLayoutEffect(() => {
     const box = scrollRef.current;
     const img = imgRef.current;
-    if (!full || !box || !img) return;
-    box.scrollLeft = img.offsetLeft + full.x * img.offsetWidth - box.clientWidth / 2;
-    box.scrollTop = img.offsetTop + full.y * img.offsetHeight - box.clientHeight / 2;
-  }, [full]);
+    if (!zoom || !box || !img) return;
+    box.scrollLeft = img.offsetLeft + zoom.x * img.offsetWidth - zoom.left;
+    box.scrollTop = img.offsetTop + zoom.y * img.offsetHeight - zoom.top;
+  }, [zoom]);
+  useEffect(() => {
+    const box = scrollRef.current;
+    if (!box) return;
+    let scrolled = false;
+    const onWheel = (e: WheelEvent) => {
+      // Sideways (a touchpad, or Shift held) still scrolls.
+      if (!e.ctrlKey && (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY))) {
+        scrolled = true;
+        return;
+      }
+      e.preventDefault(); // with Ctrl, the window would zoom too
+      const img = imgRef.current;
+      if (!img?.naturalWidth || !img.naturalHeight) return;
+      const { naturalWidth, naturalHeight } = img;
+      const pixels = e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 33 : 1);
+      // A pinch on a touchpad comes as Ctrl and small steps.
+      const step = Math.max(-100, Math.min(100, e.ctrlKey ? pixels * 5 : pixels));
+      const style = getComputedStyle(box);
+      const fit =
+        naturalWidth *
+        Math.min(
+          1,
+          (box.offsetWidth - 2 * parseFloat(style.paddingLeft)) / naturalWidth,
+          (box.offsetHeight - 2 * parseFloat(style.paddingTop)) / naturalHeight,
+        );
+      const at = img.getBoundingClientRect();
+      const x = (e.clientX - at.left) / at.width;
+      const y = (e.clientY - at.top) / at.height;
+      const still = !scrolled;
+      scrolled = false;
+      setZoom((z) => {
+        const width = Math.min((z?.width ?? fit) * Math.exp(-step / 500), naturalWidth * MAX_ZOOM);
+        if (width <= fit * 1.001) return null;
+        // While the image is smaller than the window it stays centered, so the point aimed at
+        // slides away from the pointer. Keeping it brings it back once there is room to scroll.
+        if (z && still && z.left === e.clientX && z.top === e.clientY) return { ...z, width };
+        return { width, x, y, left: e.clientX, top: e.clientY };
+      });
+    };
+    // React's wheel listener is passive: it can't stop the scrolling.
+    box.addEventListener("wheel", onWheel, { passive: false });
+    return () => box.removeEventListener("wheel", onWheel);
+  }, []);
+  /** Shows the image at its own size, with this point of it in the middle of the window. */
+  const actualSize = (x: number, y: number) => {
+    const box = scrollRef.current;
+    const img = imgRef.current;
+    if (!box || !img) return;
+    setZoom({
+      width: img.naturalWidth,
+      x,
+      y,
+      left: box.clientWidth / 2,
+      top: box.clientHeight / 2,
+    });
+  };
   useEffect(() => {
     const before = document.activeElement;
     closeRef.current?.focus();
@@ -82,7 +154,7 @@ function Viewer({ src, name, onClose }: { src: string; name: string; onClose: ()
     >
       <div
         ref={scrollRef}
-        className={`flex h-full p-14 ${full ? "overflow-auto" : ""}`}
+        className={`flex h-full p-14 ${zoom ? "overflow-auto" : ""}`}
         onClick={(e) => {
           if (e.target === e.currentTarget) onClose();
         }}
@@ -92,30 +164,48 @@ function Viewer({ src, name, onClose }: { src: string; name: string; onClose: ()
           src={src}
           alt={name}
           onLoad={measure}
+          draggable={!zoom}
+          onPointerDown={(e) => {
+            drag.current = null;
+            // Touch scrolls by itself.
+            if (!zoom || e.button !== 0 || e.pointerType === "touch") return;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            drag.current = { x: e.clientX, y: e.clientY, moved: false };
+          }}
+          onPointerMove={(e) => {
+            const from = drag.current;
+            const box = scrollRef.current;
+            if (!from || !box || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+            const dx = e.clientX - from.x;
+            const dy = e.clientY - from.y;
+            if (!from.moved && Math.hypot(dx, dy) < 4) return;
+            box.scrollLeft -= dx;
+            box.scrollTop -= dy;
+            drag.current = { x: e.clientX, y: e.clientY, moved: true };
+          }}
           onClick={(e) => {
-            if (full) return setFull(null);
+            if (drag.current?.moved) return; // the end of a drag
+            if (zoom) return setZoom(null);
             if (!shrunk) return;
             const at = e.currentTarget.getBoundingClientRect();
-            setFull({
-              x: (e.clientX - at.left) / at.width,
-              y: (e.clientY - at.top) / at.height,
-            });
+            actualSize((e.clientX - at.left) / at.width, (e.clientY - at.top) / at.height);
           }}
+          style={zoom ? { width: zoom.width } : undefined}
           className={`m-auto rounded-lg bg-white ${
-            full
-              ? "max-w-none shrink-0 cursor-zoom-out"
+            zoom
+              ? "max-w-none shrink-0 cursor-grab active:cursor-grabbing"
               : `max-h-full max-w-full ${shrunk ? "cursor-zoom-in" : ""}`
           }`}
         />
       </div>
       <div className="absolute top-3 right-5 flex gap-2">
-        {(shrunk || full) && (
+        {(shrunk || zoom) && (
           <button
             type="button"
             aria-label="Actual size"
-            aria-pressed={!!full}
-            data-tip={full ? "Fit to window" : "Actual size"}
-            onClick={() => setFull(full ? null : { x: 0.5, y: 0 })}
+            aria-pressed={!!zoom}
+            data-tip={zoom ? "Fit to window" : "Actual size"}
+            onClick={() => (zoom ? setZoom(null) : actualSize(0.5, 0))}
             className={btn}
           >
             <SearchIcon size={17} />

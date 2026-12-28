@@ -861,6 +861,31 @@ def test_chart_from_python(base_url: str) -> None:
         with page.expect_download() as download:
             viewer.get_by_role("link", name="Save image").click()
         assert download.value.suggested_filename == "chart.svg"
+
+        # The wheel zooms at the pointer, a drag moves the image, and a click fits it again.
+        img = viewer.get_by_role("img")
+        fits = img.bounding_box()
+        assert fits["width"] == 300
+        at = (fits["x"] + 0.75 * fits["width"], fits["y"] + 0.5 * fits["height"])
+        page.mouse.move(*at)
+        for _ in range(30):
+            page.mouse.wheel(0, -100)
+        expect(img).to_have_css("width", "2400px")  # as far as it goes
+        big = img.bounding_box()
+        assert abs(big["x"] + 0.75 * big["width"] - at[0]) < 3
+        page.mouse.down()
+        page.mouse.move(at[0] + 80, at[1], steps=4)
+        page.mouse.up()
+        assert abs(img.bounding_box()["x"] - big["x"] - 80) < 2
+        expect(img).to_have_css("width", "2400px")  # the drag's end is no click
+        for _ in range(30):
+            page.mouse.wheel(0, 100)
+        expect(img).to_have_css("width", "300px")
+        assert img.bounding_box() == fits
+        page.mouse.wheel(0, -100)
+        expect(img).not_to_have_css("width", "300px")
+        img.click()
+        expect(img).to_have_css("width", "300px")
         page.keyboard.press("Escape")
         expect(viewer).to_have_count(0)
         if path := os.environ.get("E2E_CHART_SCREENSHOT"):
