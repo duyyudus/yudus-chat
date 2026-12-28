@@ -28,24 +28,29 @@ export function contextUse(path: Msg[]): { used: number; parts: ContextParts | n
 
 export const contextUsed = (path: Msg[]): number | null => contextUse(path)?.used ?? null;
 
-const PART_LABELS: [keyof ContextParts, string][] = [
-  ["fixed", "System prompt and tools"],
-  ["system", "System prompt"],
-  ["tools", "Tool definitions"],
-  ["summary", "Summary of older messages"],
-  ["messages", "Your messages and files"],
-  ["replies", "Replies"],
-  ["tool_calls", "Tool calls and results"],
+/** Each part's label and its colour (`--color-part-…`). */
+const PART_LABELS: [keyof ContextParts, string, string][] = [
+  ["fixed", "System prompt and tools", "system"],
+  ["system", "System prompt", "system"],
+  ["tools", "Tool definitions", "tools"],
+  ["summary", "Summary of older messages", "summary"],
+  ["messages", "Your messages and files", "messages"],
+  ["replies", "Replies", "replies"],
+  ["tool_calls", "Tool calls and results", "tool-calls"],
 ];
 
-/** The context meter's tooltip: the total, then a "label⇥value" row for each part. */
+/** The context meter's tooltip: the total, then a "label⇥value" row for each part,
+ * with its colour and size for the bar (see components/Tooltip.tsx). */
 export function contextTip(used: number, size: number | null, parts: ContextParts | null): string {
   const total = size
     ? `Context: ${used.toLocaleString()} of ${size.toLocaleString()} tokens (${Math.round(Math.min(1, used / size) * 100)}%)`
     : `Context: ${used.toLocaleString()} tokens`;
   if (!parts) return total;
   const rows = PART_LABELS.filter(([k]) => parts[k] || (k === "fixed" && parts[k] === 0)).map(
-    ([k, label]) => `${label}\t${parts[k] ? `~${formatTokens(parts[k])}` : "not known"}`,
+    ([k, label, color]) =>
+      parts[k]
+        ? `${label}\t~${formatTokens(parts[k])}\t--color-part-${color}\t${parts[k]}`
+        : `${label}\tnot known`,
   );
   if (size) rows.push(`Free\t${formatTokens(Math.max(0, size - used))}`);
   return [total, ...rows].join("\n");

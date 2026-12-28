@@ -52,10 +52,10 @@ describe("the context meter", () => {
     const m = reply({ usage: { ...usage(9765), context_parts: parts } });
     expect(contextUse([m])).toEqual({ used: 9765, parts });
     expect(contextTip(9765, 524_000, parts).split("\n").slice(1)).toEqual([
-      "System prompt\t~2k",
-      "Tool definitions\t~6k",
-      "Your messages and files\t~65",
-      "Replies\t~1.7k",
+      "System prompt\t~2k\t--color-part-system\t2000",
+      "Tool definitions\t~6k\t--color-part-tools\t6000",
+      "Your messages and files\t~65\t--color-part-messages\t65",
+      "Replies\t~1.7k\t--color-part-replies\t1700",
       "Free\t514k",
     ]);
   });
@@ -63,7 +63,7 @@ describe("the context meter", () => {
   it("says when the system prompt's share isn't known", () => {
     expect(contextTip(500, null, { fixed: 0, replies: 400 }).split("\n").slice(1)).toEqual([
       "System prompt and tools\tnot known",
-      "Replies\t~400",
+      "Replies\t~400\t--color-part-replies\t400",
     ]);
   });
 

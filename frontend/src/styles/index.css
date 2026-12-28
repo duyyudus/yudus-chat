@@ -9,7 +9,7 @@
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 /* Theme tokens, also listed in docs/BRIEF.md §8. Dark is the default. */
-@theme {
+@theme static {
   --color-bg: #262624;
   --color-sidebar: #1f1e1d;
   --color-surface: #30302e;
@@ -27,6 +27,14 @@
   --color-online: #8fbf7a;
   --color-warn: #d9a54a;
   --color-danger: #d9534f;
+  /* What fills the context, in the context meter's tooltip. The order was checked for colour
+     blindness: neighbours in the bar stay apart. */
+  --color-part-system: #338ced;
+  --color-part-tools: #e76624;
+  --color-part-summary: #9887ef;
+  --color-part-messages: #00a888;
+  --color-part-replies: #d28e05;
+  --color-part-tool-calls: #e24d8b;
 
   /* Bundled (src/main.tsx imports them), so the app looks the same offline. */
   --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, sans-serif;
@@ -53,6 +61,12 @@
   --color-online: #4f8a3c;
   --color-warn: #b7832b;
   --color-danger: #c0392b;
+  --color-part-system: #257de0;
+  --color-part-tools: #f47230;
+  --color-part-summary: #6a4ce2;
+  --color-part-messages: #00b894;
+  --color-part-replies: #f2a600;
+  --color-part-tool-calls: #ee7fac;
 }
 
 /* shadcn-style variables that streamdown's code blocks and tables read. */

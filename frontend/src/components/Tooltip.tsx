@@ -5,7 +5,8 @@ import { createPortal } from "react-dom";
  * The app's tooltips. An element with `data-tip="…"` gets one, in place of the browser's
  * `title` box; `data-tip-side="right" | "left" | "bottom"` places it (default: above, or below
  * if there's no room). A line "label⇥value" (with a tab) becomes a row with the value at the
- * right. One <TooltipLayer /> at the root shows them all.
+ * right; "label⇥value⇥--color⇥size" also gives it a colour, and a part of the bar under the first
+ * line. One <TooltipLayer /> at the root shows them all.
  *
  * `title` stays only where the text comes from the model (links in a reply). An element whose
  * tooltip was its only name needs an `aria-label`; the layer adds `aria-describedby` while the
@@ -160,14 +161,46 @@ function place(side: Side, r: DOMRect, w: number, h: number): { left: number; to
   };
 }
 
-function Line({ line }: { line: string }) {
-  const [label, value] = line.split("\t");
-  if (value === undefined) return <div className="mb-1">{line}</div>;
+/** A tooltip with rows: the plain lines, the bar if rows have colours, then the rows. */
+function Rows({ text }: { text: string }) {
+  const lines = text.split("\n").map((line) => line.split("\t"));
+  const rows = lines.filter((l) => l.length > 1);
+  const colored = rows.filter((l) => l[2]);
   return (
-    <div className="flex justify-between gap-6 text-text-muted">
-      <span>{label} </span>
-      <span className="tabular-nums">{value}</span>
-    </div>
+    <>
+      {lines
+        .filter((l) => l.length === 1)
+        .map(([line], i) => (
+          <div key={i} className="mb-1">
+            {line}
+          </div>
+        ))}
+      {colored.length > 0 && (
+        <div className="mt-2 mb-2 flex h-2 gap-0.5 overflow-hidden rounded-full" aria-hidden="true">
+          {colored.map(([label, , color, size]) => (
+            // At least 2px, so a tiny part still shows.
+            <div
+              key={label}
+              className="min-w-0.5 basis-0"
+              style={{ flexGrow: Number(size), background: `var(${color})` }}
+            />
+          ))}
+        </div>
+      )}
+      {rows.map(([label, value, color]) => (
+        <div key={label} className="flex items-center text-text-muted">
+          {colored.length > 0 && (
+            <span
+              aria-hidden="true"
+              className="mr-2 size-2 shrink-0 rounded-[2px]"
+              style={color ? { background: `var(${color})` } : undefined}
+            />
+          )}
+          <span>{label} </span>
+          <span className="ml-auto pl-6 tabular-nums">{value}</span>
+        </div>
+      ))}
+    </>
   );
 }
 
@@ -193,7 +226,7 @@ function Bubble({ id, el, text, side }: Shown & { id: string }) {
           : "max-w-[260px] px-2 py-1 text-[12px] leading-tight"
       }`}
     >
-      {text.includes("\t") ? text.split("\n").map((line, i) => <Line key={i} line={line} />) : text}
+      {text.includes("\t") ? <Rows text={text} /> : text}
     </div>,
     document.body,
   );
