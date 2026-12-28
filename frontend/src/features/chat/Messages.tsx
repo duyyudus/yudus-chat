@@ -22,6 +22,7 @@ import { FileLinkContext, useLinksIn } from "@/features/preview/store";
 import { attachmentUrl, type Compaction } from "@/lib/api";
 import type { Sources } from "@/lib/citations";
 import { copyText } from "@/lib/clipboard";
+import { seconds } from "@/lib/duration";
 import { formatBytes } from "@/lib/files";
 import { focusComposer } from "@/lib/focus";
 import { formatTokens } from "@/lib/models";
@@ -659,6 +660,7 @@ function ReplyBody({
   const lists = replyTodos(message).filter((t) => !streaming || finished(t));
   const stats: string[] = [];
   if (message.usage?.tok_per_s) stats.push(`${message.usage.tok_per_s} tok/s`);
+  if (message.durationMs != null) stats.push(seconds(message.durationMs));
   if (message.usage?.completion_tokens) stats.push(`${message.usage.completion_tokens} tokens`);
   stats.push(...contextNotes(message, contextSize));
   if (message.status === "stopped") stats.push("stopped");

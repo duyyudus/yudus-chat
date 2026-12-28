@@ -1054,9 +1054,9 @@ def test_max_rounds_forces_an_answer(
     assert len(llm.requests) == 2
     assert llm.requests[1]["tool_choice"] == "none"
     assert [d["call_id"] for e, d in events if e == "tool_call"] == ["c1"]
-    assert events[-1] == ("done", {"finish_reason": "stop", "think_ms": None}) or any(
-        e == "done" and d["finish_reason"] == "stop" for e, d in events
-    )
+    done = next(d for e, d in events if e == "done")
+    took = client.get(f"/api/chats/{chat['id']}").json()["messages"][-1]["stats"]["duration_ms"]
+    assert done == {"finish_reason": "stop", "think_ms": None, "duration_ms": took}
 
 
 def test_parallel_duplicate_and_bad_calls(

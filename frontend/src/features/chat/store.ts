@@ -105,6 +105,8 @@ export interface Msg {
   unsure?: boolean;
   finishReason?: string;
   usage?: Usage;
+  /** How long the whole reply took, tools and waiting for the user included. */
+  durationMs?: number;
   /** Older tool results left out of the request to fit the context. */
   contextTrimmed?: number;
   /** What the model has of the older conversation from this reply on, instead of all of it. */
@@ -363,6 +365,7 @@ export function fromServer(m: ServerMessage): Msg | null {
   if (s.forked) msg.forked = true;
   if (s.folder !== undefined) msg.folder = s.folder;
   if (s.think_ms != null) msg.thinkMs = s.think_ms;
+  if (s.duration_ms != null) msg.durationMs = s.duration_ms;
   if (s.completion_tokens != null || s.tok_per_s != null) {
     msg.usage = {
       prompt_tokens: s.prompt_tokens ?? null,
@@ -1236,6 +1239,7 @@ const chatState =
                 status: ev.finish_reason === "cancelled" ? "stopped" : "done",
                 finishReason: ev.finish_reason,
                 ...(ev.think_ms != null ? { thinkMs: ev.think_ms } : {}),
+                ...(ev.duration_ms != null ? { durationMs: ev.duration_ms } : {}),
               });
               // The title (if any) may still follow; the reply itself is over.
               if (controller === ctrl)
@@ -1266,7 +1270,11 @@ const chatState =
               if (controller === ctrl) set({ stopping: true, stopFailed: false });
               break;
             case "error":
-              finish({ status: "error", error: ev.message });
+              finish({
+                status: "error",
+                error: ev.message,
+                ...(ev.duration_ms != null ? { durationMs: ev.duration_ms } : {}),
+              });
               if (controller === ctrl)
                 set({ streaming: false, stopping: false, stopFailed: false });
               break;

@@ -365,7 +365,7 @@ describe("chat store", () => {
           ["content_delta", { text: "Hello" }],
           ["content_delta", { text: " there" }],
           ["usage", { prompt_tokens: 5, completion_tokens: 3, tok_per_s: 42 }],
-          ["done", { finish_reason: "stop" }],
+          ["done", { finish_reason: "stop", duration_ms: 84_000 }],
           ["title", { chat_id: "c1", title: "Greetings" }],
         ]),
       "GET /api/chats": () => Response.json([]),
@@ -384,6 +384,7 @@ describe("chat store", () => {
       content: "Hello there",
       status: "done",
       usage: { tok_per_s: 42 },
+      durationMs: 84_000,
     });
     expect(reply!.thinkMs).toBeTypeOf("number");
     expect(state().chat?.title).toBe("Greetings");

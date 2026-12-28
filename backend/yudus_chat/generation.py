@@ -1304,11 +1304,15 @@ async def run_reply(
     if status != "done" or not settings.get("auto_title", True):
         gen.title_from = None
     gen.over()
+    # The times are the server's own measure, right even for a tab that attached late.
+    took = (reply.stats or {}).get("duration_ms")
     if status == "error":
-        await gen.emit("error", {"message": error})
+        await gen.emit("error", {"message": error, "duration_ms": took})
     else:
-        # think_ms: the server's own measure, right even for a tab that attached late.
-        await gen.emit("done", {"finish_reason": finish_reason, "think_ms": state.think_ms})
+        await gen.emit(
+            "done",
+            {"finish_reason": finish_reason, "think_ms": state.think_ms, "duration_ms": took},
+        )
 
     if gen.title_from is not None:
         title = await write_title(http, ep, model, gen.title_from, "".join(state.content))

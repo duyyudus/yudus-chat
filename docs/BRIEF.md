@@ -181,8 +181,8 @@ context_trimmed  {count}
 compacting       {}                                                 # summing up older messages
 compacted        {summary, before, after}                           # null: it didn't work
 stopping         {}                                                 # done follows
-done             {finish_reason, think_ms}                          # "cancelled" after /stop
-error            {message}
+done             {finish_reason, think_ms, duration_ms}             # "cancelled" after /stop
+error            {message, duration_ms}
 title            {chat_id, title}                                   # may follow done
 ```
 

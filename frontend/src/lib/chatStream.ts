@@ -58,8 +58,8 @@ export type ChatEvent =
       cached?: boolean;
     }
   | ({ type: "usage" } & Usage)
-  | { type: "done"; finish_reason: string; think_ms?: number | null }
-  | { type: "error"; message: string }
+  | { type: "done"; finish_reason: string; think_ms?: number | null; duration_ms?: number | null }
+  | { type: "error"; message: string; duration_ms?: number | null }
   | { type: "context_trimmed"; count: number }
   /** The conversation is full: the model sums up its older part. Then `compacted`, with null if
    * that didn't work. */

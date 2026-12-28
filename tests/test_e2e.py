@@ -225,9 +225,13 @@ def test_ask_search_answer_and_reload(base_url: str) -> None:
         expect(reply).to_contain_text("origin of tea")  # the search card
         expect(reply.locator('a[href="https://tea.example/origin"]').first).to_be_attached()
         expect(page.get_by_role("navigation")).to_contain_text("Tea origins")  # the title
+        took = reply.get_by_text(re.compile(r"^\d+\.\ds$")).last  # after the search's own
+        expect(took).to_be_visible()
+        shown = took.inner_text()
 
         page.reload()
         expect(page.get_by_role("article")).to_contain_text("Tea comes from China")
+        expect(took).to_have_text(shown)
 
 
 def test_a_helpers_report_is_saved(base_url: str, tmp_path: Path) -> None:

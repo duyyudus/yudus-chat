@@ -255,9 +255,10 @@ def test_failed_reply_is_saved_and_left_out_of_history(
     chat = new_chat()
     llm.replies.append(400)
     events = send(client, chat["id"], "one")
-    assert events[-1] == ("error", {"message": "HTTP 400: model not found"})
     assert llm.title_requests == []  # no title after a failed reply
     reply = client.get(f"/api/chats/{chat['id']}").json()["messages"][1]
+    took = reply["stats"]["duration_ms"]
+    assert events[-1] == ("error", {"message": "HTTP 400: model not found", "duration_ms": took})
     assert reply["stats"]["status"] == "error"
     assert reply["stats"]["error"] == "HTTP 400: model not found"
 
