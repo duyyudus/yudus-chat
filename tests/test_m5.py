@@ -4,6 +4,7 @@ localhost scan, export / import."""
 import base64
 import json
 from collections.abc import Iterator
+from pathlib import Path
 
 import httpx
 import pytest
@@ -16,6 +17,7 @@ from test_tools import make_pdf
 from yudus_chat import db as dbmod
 from yudus_chat.chat_store import Attachment, Chat, now
 from yudus_chat.endpoint_store import Endpoint
+from yudus_chat.endpoint_store import list_all as list_endpoints
 from yudus_chat.generation import build_body, user_content
 from yudus_chat.llm.discovery import discover, scan_localhost, server_root
 from yudus_chat.llm.thinking import least_thinking, think_fields
@@ -578,3 +580,95 @@ def test_export_import_round_trip(
     assert again["chats"] == 0 and again["chats_skipped"] == 1 and again["endpoints"] == 0
 
     assert other.post("/api/import", json={"chats": []}).status_code == 422
+
+
+# --- an endpoint's chosen models -------------------------------------------------------
+
+
+def shown(entry: dict) -> list[str]:
+    return [m["id"] for m in entry["models"] if not m["hidden"]]
+
+
+@respx.mock
+def test_endpoint_offers_only_its_chosen_models(client: TestClient) -> None:
+    listed = [{"id": "a/one"}, {"id": "b/two"}, {"id": "c/three"}, {"id": "d/embed"}]
+    route = respx.get(f"{LLM}/v1/models").respond(json={"data": listed})
+    body = {"base_url": LLM, "kind": "generic", "models": [" c/three ", "b/two", "b/two"]}
+    ep = client.post("/api/endpoints", json=body).json()
+    assert ep["models"] == ["c/three", "b/two"]
+    [entry] = client.get("/api/models").json()
+    assert shown(entry) == ["b/two", "c/three"] and entry["unlisted"] == []
+    # The others are still there, for the list to choose from and for chats that use them.
+    assert [m["id"] for m in entry["models"]] == ["a/one", "b/two", "c/three", "d/embed"]
+
+    def choose(*models: str) -> dict:
+        r = client.patch(f"/api/endpoints/{ep['id']}", json={"models": models})
+        assert r.json()["models"] == list(models)
+        return client.get("/api/models").json()[0]
+
+    # Another one can be shown as well.
+    client.put(f"/api/models/{ep['id']}/a/one", json={"hidden": False})
+    assert shown(client.get("/api/models").json()[0]) == ["a/one", "b/two", "c/three"]
+
+    # Choosing a model that was hidden shows it, but not others that were.
+    for name in ("a/one", "b/two"):
+        client.put(f"/api/models/{ep['id']}/{name}", json={"hidden": True, "context_len": 4096})
+    entry = choose("b/two", "a/one")
+    assert shown(entry) == ["a/one"] and entry["models"][0]["context_len"] == 4096
+
+    # Ones the server doesn't list are offered all the same.
+    entry = choose("typed", "d/embed")
+    assert shown(entry) == ["d/embed", "typed"] and entry["unlisted"] == ["typed"]
+
+    assert shown(choose()) == ["a/one", "c/three"]
+    assert route.call_count == 1  # choosing doesn't ask the server again
+    bad = client.patch(f"/api/endpoints/{ep['id']}", json={"models": [" "]})
+    assert bad.status_code == 422
+
+
+async def test_an_endpoints_single_model_becomes_a_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    current = dbmod.MIGRATIONS
+    single = next(i for i, m in enumerate(current) if "ADD COLUMN model TEXT" in m)
+    monkeypatch.setattr(dbmod, "MIGRATIONS", current[: single + 1])
+    db = await dbmod.connect(tmp_path)
+    for i, name in enumerate(("", 'a/"one"')):
+        await db.execute(
+            "INSERT INTO endpoints (id, name, base_url, sort, created_at, model)"
+            " VALUES (?, '', ?, ?, '', ?)",
+            (str(i), LLM, i, name),
+        )
+    await db.commit()
+    await db.close()
+    monkeypatch.setattr(dbmod, "MIGRATIONS", current)
+    db = await dbmod.connect(tmp_path)
+    assert [e.models for e in await list_endpoints(db)] == [[], ['a/"one"']]
+    await db.close()
+
+
+@respx.mock
+def test_models_of_a_server_not_added_yet(client: TestClient) -> None:
+    route = respx.get(f"{LLM}/v1/models").respond(json={"data": [{"id": "a"}, {"id": "b"}]})
+    r = client.post("/api/endpoints/models", json={"base_url": LLM, "api_key": "sk-1"}).json()
+    assert r["ok"] and [m["id"] for m in r["models"]] == ["a", "b"]
+    assert route.calls.last.request.headers["authorization"] == "Bearer sk-1"
+    assert client.get("/api/endpoints").json() == []
+    route.respond(401)
+    r = client.post("/api/endpoints/models", json={"base_url": LLM}).json()
+    assert not r["ok"] and "API key" in r["error"]
+    assert client.post("/api/endpoints/models", json={"base_url": "x"}).status_code == 422
+
+
+def test_import_keeps_endpoints_that_differ_only_in_their_models(client: TestClient) -> None:
+    for models in (["a"], ["a", "b"]):
+        client.post("/api/endpoints", json={"base_url": LLM, "models": models})
+    backup = client.get("/api/export").json()
+    with TestClient(create_app(static_dir=None)) as other:
+        assert other.post("/api/import", json=backup).json()["endpoints"] == 2
+        assert [e["models"] for e in other.get("/api/endpoints").json()] == [["a"], ["a", "b"]]
+        assert other.post("/api/import", json=backup).json()["endpoints"] == 0
+    # An endpoint whose models were changed since is still the same one.
+    for e in client.get("/api/endpoints").json():
+        client.patch(f"/api/endpoints/{e['id']}", json={"models": ["c"]})
+    assert client.post("/api/import", json=backup).json()["endpoints"] == 0

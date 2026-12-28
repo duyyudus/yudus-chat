@@ -125,7 +125,7 @@ One chat, several (select mode: checkboxes, Shift for a range, Ctrl+click to ent
 - One app per data folder: an OS lock on `app.lock`, dropped when the process ends, even in a crash. The file says where the running app is.
 
 ### Export and import
-One JSON file: settings, endpoints, model overrides, MCP servers, saved chats with attachments and tools' images, but not the files `run_python` wrote. Secrets are left out (API keys, and env / header values, whose names are kept). Import only adds: chats whose id exists are skipped, endpoints are matched by base URL, MCP servers by name.
+One JSON file: settings, endpoints, model overrides, MCP servers, saved chats with attachments and tools' images, but not the files `run_python` wrote. Secrets are left out (API keys, and env / header values, whose names are kept). Import only adds: chats whose id exists are skipped, endpoints are matched by base URL (and by models, where several share one), MCP servers by name.
 
 ## 4. API
 
@@ -137,6 +137,7 @@ JSON under `/api`; the generated reference is at `/api/docs`.
 | `POST /folders/check` | `{path}` → the folder as a chat would store it, or 422 saying why not |
 | `GET/POST /endpoints`, `PATCH/DELETE /endpoints/{id}` | Endpoints. The API key is never returned (`has_api_key`) |
 | `POST /endpoints/{id}/test`, `POST /endpoints/scan` | Latency and model count; probe localhost's usual ports |
+| `POST /endpoints/models` | `{base_url, api_key?}` → the models of a server that isn't added yet |
 | `GET /models?refresh=1`, `PUT /models/{endpoint_id}/{model_id}` | Models with overrides merged (cached 60 s); save an override |
 | `GET /chats?q=`, `POST /chats` | List / search saved chats (with `generating`, `needs_approval`); create (`temporary`, `side`; `new_id`: the id it gets) |
 | `GET/PATCH/DELETE /chats/{id}` | Read with its message tree, update (`work_dir`: null or "" for none; `ask_tools`: tools to take off `allow_tools`, however that is by then), delete. `generating_id` is the reply being written, `generating_for` the `new_id` it was sent for; `preparing`: one is about to be |
@@ -211,6 +212,7 @@ The log of each reply (`run_events`: phases, requests, tool calls, times; no con
 
 - `kind: auto` starts from the `owned_by` hint or the last answer, then tries llama.cpp, LM Studio and Ollama. A fixed kind asks only that server; `generic` asks nothing.
 - Embedding, rerank and speech models are hidden, by type or by name.
+- An endpoint can have **chosen models** (`models`), for servers that list hundreds, like OpenRouter. The others are then hidden, unless shown in Settings › Models; chats that use them go on working. Chosen ones are offered also when the server doesn't list them, but the server must answer `/models`.
 - **Overrides** per model: hidden, context length, capabilities, sampling, `extra_body` (can't replace `model`, `messages`, `tools`…), text tool calls and extra instructions (added to the system prompt). Sampling layers: app < model < chat.
 - Unknown tool support counts as on, since most current local models have it. A model marked "no tools" gets none.
 

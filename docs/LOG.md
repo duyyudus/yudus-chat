@@ -6,6 +6,14 @@ The reports of the 32 reliability reviews aren't kept as files. Each is in git: 
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-28: Choosing an endpoint's models
+
+For servers that list hundreds of models, like OpenRouter, an endpoint has a "Models" field in Settings: type names, or pick them from the server's list, also before the endpoint is added. Only those are then offered in chats. None means all, as before.
+
+It was a single model at first, for a few hours and never committed. The database has a migration for each step, since the first had already run on a real one.
+
+Not tried with OpenRouter itself, only with a fake server.
+
 ## 2026-12-27: Quote selected text
 
 Text selected in the chat has a second button, "Quote", next to "Ask side question". It puts the passage into the message box, to ask about it in the chat itself.

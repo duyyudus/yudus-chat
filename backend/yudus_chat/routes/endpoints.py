@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import replace
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
@@ -38,6 +39,11 @@ def _check_url(v: str) -> str:
 
 BaseUrl = Annotated[str, AfterValidator(_check_url)]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]
+ModelName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+# Without repeats, in the order given.
+ModelNames = Annotated[
+    list[ModelName], Field(max_length=1000), AfterValidator(lambda v: list(dict.fromkeys(v)))
+]
 Kind = Literal["auto", "llamacpp", "lmstudio", "ollama", "vllm", "tabbyapi", "generic"]
 
 
@@ -48,6 +54,8 @@ class EndpointCreate(BaseModel):
     api_key: str | None = None
     enabled: bool = True
     kind: Kind = "auto"
+    # The only models to offer; empty: all of them.
+    models: ModelNames = []
 
 
 class EndpointPatch(BaseModel):
@@ -58,6 +66,12 @@ class EndpointPatch(BaseModel):
     enabled: bool | None = None
     kind: Kind | None = None
     sort: int | None = None
+    models: ModelNames | None = None
+
+
+class ModelsQuery(BaseModel):
+    base_url: BaseUrl
+    api_key: str | None = None
 
 
 class ModelCache:
@@ -94,11 +108,37 @@ class ModelCache:
         self._kinds.pop(endpoint_id, None)
 
 
+def offered(ep: Endpoint, models: list[ModelInfo]) -> list[ModelInfo]:
+    """The endpoint's models, all but its chosen ones hidden. Those the server doesn't list come
+    last. Hidden ones stay: chats may use them, and an override can show them."""
+    if not ep.models:
+        return models
+    return [replace(m, hidden=m.id not in ep.models) for m in models] + [
+        ModelInfo(id=name) for name in unlisted(ep, models)
+    ]
+
+
+def unlisted(ep: Endpoint, models: list[ModelInfo]) -> list[str]:
+    """The endpoint's chosen models that the server doesn't list."""
+    listed = {m.id for m in models}
+    return [name for name in ep.models if name not in listed]
+
+
+async def _show(request: Request, endpoint_id: str, names: list[str]) -> None:
+    """Choosing a model for the endpoint undoes having hidden it."""
+    db = request.app.state.db
+    for name in names:
+        o = await model_store.get(db, endpoint_id, name)
+        if o is not None and o.hidden:
+            o.hidden = None
+            await model_store.put(db, o)
+
+
 async def model_info(request: Request, ep: Endpoint, model_id: str) -> dict[str, Any] | None:
     """One model as the app uses it (detected + override), for building a request."""
     d = await request.app.state.models.get(request.app.state.http, ep, False, stale_ok=True)
     o = await model_store.get(request.app.state.db, ep.id, model_id)
-    m = next((m for m in d.models if m.id == model_id), None)
+    m = next((m for m in offered(ep, d.models) if m.id == model_id), None)
     if m is None:
         if o is None:
             return None
@@ -142,14 +182,16 @@ async def create_endpoint(request: Request, body: EndpointCreate) -> dict[str, A
 async def update_endpoint(
     request: Request, endpoint_id: str, body: EndpointPatch
 ) -> dict[str, Any]:
-    await _get_or_404(request, endpoint_id)
+    before = await _get_or_404(request, endpoint_id)
     fields = body.model_dump(exclude_unset=True)
-    for k in ("name", "base_url", "enabled", "kind", "sort"):
+    for k in ("name", "base_url", "enabled", "kind", "sort", "models"):
         if k in fields and fields[k] is None:
             del fields[k]
     ep = await store.update(request.app.state.db, endpoint_id, **fields)
-    request.app.state.models.drop(endpoint_id)
+    if fields.keys() - {"models"}:  # which ones are offered doesn't change what was detected
+        request.app.state.models.drop(endpoint_id)
     assert ep is not None
+    await _show(request, ep.id, [name for name in ep.models if name not in before.models])
     return _public(request, ep)
 
 
@@ -166,6 +208,14 @@ async def test_endpoint(request: Request, endpoint_id: str) -> dict[str, Any]:
     ep = await _get_or_404(request, endpoint_id)
     result = await request.app.state.models.get(request.app.state.http, ep, refresh=True)
     return result.to_json()
+
+
+@router.post("/endpoints/models")
+async def models_at(request: Request, body: ModelsQuery) -> dict[str, Any]:
+    """The models a server lists, before it is added as an endpoint."""
+    # "generic": only /models is asked, nothing about each model.
+    ep = Endpoint("", "", body.base_url, body.api_key or None, True, "generic", 0, "")
+    return (await discover(request.app.state.http, ep)).to_json()
 
 
 @router.post("/endpoints/scan")
@@ -199,7 +249,7 @@ async def list_models(
 
     Each model is what was detected with the user's override on top; `detected` and
     `override` show the two apart. Models only known from an override (the server doesn't
-    list them right now) are left out.
+    list them right now) are left out, but not those chosen for the endpoint.
     """
     endpoints = await store.list_all(request.app.state.db)
     cache: ModelCache = request.app.state.models
@@ -210,7 +260,12 @@ async def list_models(
             return {"endpoint": _public(request, ep), "status": "disabled", "models": []}
         d = await cache.get(request.app.state.http, ep, refresh)
         data = d.to_json()
-        data["models"] = [model_store.merged(m, overrides.get((ep.id, m.id))) for m in d.models]
+        data["models"] = [
+            model_store.merged(m, overrides.get((ep.id, m.id)))
+            for m in (offered(ep, d.models) if d.ok else [])
+        ]
+        # Chosen, but not in the server's list: a typing mistake, perhaps.
+        data["unlisted"] = unlisted(ep, d.models)
         status = "online" if d.ok else "offline"
         return {"endpoint": _public(request, ep), "status": status, **data}
 

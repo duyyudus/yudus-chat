@@ -3001,3 +3001,65 @@ def inside(outer: Any, inner: Any) -> None:
     a, b = outer.bounding_box(), inner.bounding_box()
     assert a["x"] <= b["x"] and b["x"] + b["width"] <= a["x"] + a["width"]
     assert a["y"] <= b["y"]
+
+
+def test_choosing_an_endpoints_models(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    def saved() -> list[list[str]]:
+        return [e["models"] for e in httpx.get(f"{base_url}/api/endpoints").json()]
+
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        [endpoint] = httpx.get(f"{base_url}/api/endpoints").json()
+        page.get_by_role("button", name="Settings", exact=True).click()
+        field = page.get_by_role("combobox", name="Models (optional)")
+        listed = page.get_by_role("listbox", name="The server's models").get_by_role("option")
+        chosen = page.get_by_role("list", name="Chosen models").get_by_role("listitem")
+
+        # Picked from the list: only that one is offered, and chats use it.
+        page.get_by_role("button", name="Show the server's models").click()
+        expect(listed).to_have_count(2)
+        listed.filter(has_text="other-model").click()
+        expect(page.get_by_text("Online · 1 model ·")).to_be_visible()
+        page.get_by_role("button", name="Back to chat").click()
+        expect(page.get_by_role("button", name="other-model")).to_be_visible()
+
+        # The list stays open to pick more, one right after the other.
+        page.get_by_role("button", name="Settings", exact=True).click()
+        page.get_by_role("button", name="Show the server's models").click()
+        listed.filter(has_text="fake-model").click()
+        listed.filter(has_text="other-model").click()
+        listed.filter(has_text="other-model").click()
+        expect(chosen).to_have_text(["fake-model", "other-model"])
+        expect(page.get_by_text("Online · 2 models ·")).to_be_visible()
+
+        # Typed, and not in the server's list.
+        field.fill("typed-model")
+        expect(page.get_by_text("No models match.")).to_be_visible()
+        field.press("Enter")
+        expect(page.get_by_text("doesn't list “typed-model”")).to_be_visible()
+        assert saved() == [["fake-model", "other-model", "typed-model"]]
+        page.get_by_role("button", name="Remove other-model").click()
+        expect(page.get_by_text("Online · 2 models ·")).to_be_visible()
+
+        # The form for a new endpoint asks the server before it is added. Enter picks a model or
+        # adds a name and doesn't send the form; a name left in the field isn't lost unseen.
+        page.get_by_role("button", name="Add endpoint").click()
+        form = page.locator("form")
+        form.get_by_label("Base URL").fill(endpoint["base_url"])
+        field = form.get_by_role("combobox", name="Models (optional)")
+        field.fill("fake")
+        expect(form.get_by_role("option", name="fake-model")).to_be_visible()
+        field.press("ArrowDown")
+        field.press("Enter")
+        field.press("Escape")
+        expect(field).to_have_value("")
+        field.fill("mine")
+        form.get_by_role("button", name="Add", exact=True).click()
+        expect(form.get_by_text("Not added yet")).to_be_visible()
+        field.press("Enter")
+        expect(form.get_by_role("listitem")).to_have_text(["fake-model", "mine"])
+        form.get_by_role("button", name="Add", exact=True).click()
+        expect(form).to_have_count(0)
+        assert saved() == [["fake-model", "typed-model"], ["fake-model", "mine"]]

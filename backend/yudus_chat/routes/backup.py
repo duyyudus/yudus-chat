@@ -3,7 +3,7 @@
 Secrets stay out of the file: API keys of endpoints and search services, and MCP env / header
 values (whose names are kept, so it's clear what to fill in again). Importing adds what isn't there
 yet and never overwrites: chats and servers already present (same id / name) are skipped,
-endpoints are matched by base URL.
+endpoints are matched by base URL (and by models, where several share one).
 
 Chats come with their attachments and their tools' images, but not the files run_python wrote.
 """
@@ -173,14 +173,21 @@ async def import_all(request: Request) -> dict[str, Any]:
         except ValidationError:
             report["errors"].append("Settings were not valid and were skipped")
 
-    # Endpoints, matched by base URL. Old id → id here, for overrides and chats.
-    existing = {api_base(ep.base_url): ep.id for ep in await endpoint_store.list_all(db)}
+    # Endpoints, matched by base URL, and by models where several share the URL. Old id → id
+    # here, for overrides and chats.
+    here = await endpoint_store.list_all(db)
+    by_url = {api_base(ep.base_url): ep.id for ep in here}
+    existing = {(api_base(ep.base_url), tuple(ep.models)): ep.id for ep in here}
     ids: dict[str, str] = {}
     for e in _list(data, "endpoints"):
         url = str(e.get("base_url") or "").strip().rstrip("/")
         if not url.startswith(("http://", "https://")):
             continue
-        key = api_base(url)
+        listed = e.get("models")
+        models = [m for m in listed if m and isinstance(m, str)] if isinstance(listed, list) else []
+        key = (api_base(url), tuple(models))
+        if key not in existing and key[0] in by_url:
+            existing[key] = by_url[key[0]]
         if key not in existing:
             kind = e.get("kind") if e.get("kind") in endpoint_store.KINDS else "auto"
             ep = await endpoint_store.create(
@@ -189,6 +196,7 @@ async def import_all(request: Request) -> dict[str, Any]:
                 base_url=url,
                 enabled=bool(e.get("enabled", True)),
                 kind=kind,
+                models=models,
             )
             existing[key] = ep.id
             report["endpoints"] += 1

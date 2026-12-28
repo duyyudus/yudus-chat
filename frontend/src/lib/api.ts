@@ -85,6 +85,8 @@ export interface Endpoint {
   kind: string;
   sort: number;
   created_at: string;
+  /** The models to offer; empty: all of them. */
+  models: string[];
 }
 
 export interface EndpointInput {
@@ -95,6 +97,7 @@ export interface EndpointInput {
   api_key?: string;
   enabled?: boolean;
   kind?: EndpointKind;
+  models?: string[];
 }
 
 export type EndpointKind =
@@ -155,6 +158,8 @@ export interface EndpointModels extends Partial<Discovery> {
   endpoint: Endpoint;
   status: "online" | "offline" | "disabled";
   models: ModelInfo[];
+  /** Models chosen for the endpoint that the server doesn't list. */
+  unlisted?: string[];
 }
 
 // --- calls ---------------------------------------------------------------------------
@@ -170,6 +175,9 @@ export const updateEndpoint = (id: string, input: EndpointInput) =>
   apiPatch<Endpoint>(`/endpoints/${id}`, input);
 export const deleteEndpoint = (id: string) => apiDelete(`/endpoints/${id}`);
 export const testEndpoint = (id: string) => apiPost<Discovery>(`/endpoints/${id}/test`);
+/** The models of a server that isn't added yet. */
+export const modelsAt = (base_url: string, api_key?: string) =>
+  apiPost<Discovery>("/endpoints/models", { base_url, api_key });
 export const scanEndpoints = () => apiPost<{ found: ScanResult[] }>("/endpoints/scan");
 
 export const putModelOverride = (

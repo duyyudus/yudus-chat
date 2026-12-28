@@ -30,6 +30,7 @@ import {
   exportBackup,
   getHealth,
   importBackup,
+  modelsAt,
   scanEndpoints,
   testEndpoint,
   updateEndpoint,
@@ -41,8 +42,9 @@ import {
 } from "@/lib/api";
 import { isDesktop, saveUrl } from "@/lib/desktop";
 import { chatsKey } from "@/lib/queryClient";
-import { modelsKey, useModels } from "@/lib/models";
+import { findModel, modelsKey, useModels } from "@/lib/models";
 import { StatusDot } from "@/features/chat/ModelPicker";
+import { useSelection } from "@/features/chat/store";
 import { forgetChats, saveSettings, useSettings, useTools } from "@/features/chat/actions";
 import { CommitTextarea, SamplingFields } from "@/features/chat/ChatSettings";
 import { deleteAllChats, listChats, type SearchSettings, type ToolInfo } from "@/lib/api";
@@ -50,6 +52,7 @@ import { buttonDanger, buttonSecondary, Modal } from "@/components/Dialog";
 import { btn, CommitNumber, field, fieldInput, input, SettingRow, Toggle } from "./controls";
 import { enableNotifications, useNotify } from "@/features/chat/notify";
 import { McpSection } from "./McpServers";
+import { ModelField } from "./ModelField";
 import { ModelsSection } from "./ModelsSection";
 import { BrowserToolsCard } from "./BrowserTool";
 import { CommandToolOptions } from "./CommandTool";
@@ -321,7 +324,8 @@ function EndpointsSection() {
       </div>
       <p className="mt-4 text-xs text-text-faint">
         A URL without a path gets <code className="font-mono">/v1</code> added. API keys are stored
-        locally and never shown again after saving.
+        locally and never shown again after saving. With models chosen, only those are offered in
+        chats.
       </p>
     </section>
   );
@@ -332,8 +336,19 @@ function AddEndpoint({ onDone }: { onDone: () => void }) {
   const [name, setName] = useState("");
   const [baseUrl, setBaseUrl] = useState("http://localhost:8080/v1");
   const [apiKey, setApiKey] = useState("");
+  const [models, setModels] = useState<string[]>([]);
+  // What the list was opened for: the server isn't asked at every letter of its URL.
+  const [asked, setAsked] = useState<{ url: string; key: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+
+  const listed = useQuery({
+    queryKey: ["models-at", asked],
+    queryFn: () => modelsAt(asked!.url, asked!.key || undefined),
+    enabled: asked !== null,
+    retry: false,
+    gcTime: 0, // it has the API key
+  });
 
   const submit = async () => {
     setBusy(true);
@@ -343,6 +358,7 @@ function AddEndpoint({ onDone }: { onDone: () => void }) {
         name: name.trim(),
         base_url: baseUrl.trim(),
         api_key: apiKey || undefined,
+        models,
       });
       await qc.invalidateQueries({ queryKey: modelsKey });
       onDone();
@@ -390,6 +406,22 @@ function AddEndpoint({ onDone }: { onDone: () => void }) {
             autoComplete="off"
           />
         </Field>
+        <ModelField
+          value={models}
+          onChange={setModels}
+          onOpen={() => {
+            const now = { url: baseUrl.trim(), key: apiKey };
+            if (listed.data?.ok && asked?.url === now.url && asked.key === now.key) return;
+            setAsked(now);
+            if (asked?.url === now.url && asked.key === now.key) void listed.refetch();
+          }}
+          models={listed.data?.models ?? []}
+          message={
+            listed.isFetching
+              ? "Loading…"
+              : (listed.data?.error ?? listed.error?.message ?? "The server lists no models.")
+          }
+        />
       </div>
       {err && <p className="mt-3 text-[13px] text-danger">{err}</p>}
       <div className="mt-4 flex justify-end gap-2">
@@ -425,6 +457,10 @@ function EndpointCard({ entry }: { entry: EndpointModels }) {
   const [nameDraft, setNameDraft] = useState<string | null>(null);
   const [baseUrl, setBaseUrl] = useState(ep.base_url);
   const [apiKey, setApiKey] = useState("");
+  // Until they are saved. Changes are saved one after another, skipping those already outdated.
+  const [modelsDraft, setModelsDraft] = useState<string[] | null>(null);
+  const newestModels = useRef<string[]>(null);
+  const savingModels = useRef(Promise.resolve());
   const [busy, setBusy] = useState<null | "test" | "save" | "delete">(null);
   const [err, setErr] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -435,8 +471,10 @@ function EndpointCard({ entry }: { entry: EndpointModels }) {
     try {
       await fn();
       await qc.invalidateQueries({ queryKey: modelsKey });
+      return true;
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
+      return false;
     } finally {
       setBusy(null);
     }
@@ -451,8 +489,29 @@ function EndpointCard({ entry }: { entry: EndpointModels }) {
     setNameDraft(null);
   };
 
+  const saveModels = (models: string[]) => {
+    setModelsDraft(models);
+    newestModels.current = models;
+    savingModels.current = savingModels.current.then(async () => {
+      if (newestModels.current !== models) return;
+      const saved = await run("save", () => updateEndpoint(ep.id, { models }));
+      if (newestModels.current !== models) return;
+      setModelsDraft(null);
+      // Chats go on with a chosen one, if they were to use one that is now hidden.
+      const { selection, select } = useSelection.getState();
+      const first = models[0];
+      if (!saved || !first || selection?.endpointId !== ep.id) return;
+      const data = qc.getQueryData<EndpointModels[]>(modelsKey);
+      if (findModel(data, ep.id, selection.modelId)?.model.hidden !== false) {
+        select({ endpointId: ep.id, modelId: first });
+      }
+    });
+  };
+
   const status = entry.status;
   const visible = entry.models.filter((m) => !m.hidden);
+  // The chosen ones are shown with their field.
+  const unchosen = visible.filter((m) => !(modelsDraft ?? ep.models).includes(m.id));
 
   return (
     <div className="rounded-xl border border-surface-2 bg-card p-4">
@@ -539,11 +598,26 @@ function EndpointCard({ entry }: { entry: EndpointModels }) {
             ))}
           </select>
         </Field>
+        <ModelField
+          value={modelsDraft ?? ep.models}
+          onChange={saveModels}
+          models={entry.models}
+          message={
+            status === "disabled"
+              ? "Enable the endpoint to list its models."
+              : (entry.error ?? "The server lists no models.")
+          }
+        />
       </div>
 
-      {visible.length > 0 && (
+      {status === "online" && !!entry.unlisted?.length && (
+        <p className="mt-3 text-[13px] text-warn">
+          The server doesn't list {entry.unlisted.map((m) => `“${m}”`).join(", ")}. Used as typed.
+        </p>
+      )}
+      {unchosen.length > 0 && (
         <div className="mt-3 flex flex-wrap gap-1.5">
-          {visible.map((m) => (
+          {unchosen.map((m) => (
             <span
               key={m.id}
               className="rounded-md bg-surface px-2 py-1 font-mono text-[11.5px] text-text-muted"

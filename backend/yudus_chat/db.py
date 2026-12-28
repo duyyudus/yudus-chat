@@ -174,6 +174,16 @@ MIGRATIONS: list[str] = [
         PRIMARY KEY (chat_id, id)
     ) WITHOUT ROWID;
     """,
+    # The one model an endpoint offers; empty: all that the server lists.
+    """
+    ALTER TABLE endpoints ADD COLUMN model TEXT NOT NULL DEFAULT '';
+    """,
+    # Several models instead of one, as a JSON list.
+    """
+    ALTER TABLE endpoints ADD COLUMN models_json TEXT NOT NULL DEFAULT '[]';
+    UPDATE endpoints SET models_json = json_array(model) WHERE model != '';
+    ALTER TABLE endpoints DROP COLUMN model;
+    """,
 ]
 
 

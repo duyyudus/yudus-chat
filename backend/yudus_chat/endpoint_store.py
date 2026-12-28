@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 import aiosqlite
@@ -24,6 +25,8 @@ class Endpoint:
     kind: str
     sort: int
     created_at: str
+    # The models to offer, by name, for servers that list very many. Empty = all of them.
+    models: list[str] = field(default_factory=list)
 
     def public(self) -> dict[str, object]:
         """What the frontend may see: never the key itself, only whether one is set."""
@@ -36,6 +39,7 @@ class Endpoint:
             "kind": self.kind,
             "sort": self.sort,
             "created_at": self.created_at,
+            "models": self.models,
         }
 
 
@@ -49,6 +53,7 @@ def _row(row: aiosqlite.Row) -> Endpoint:
         kind=row["kind"],
         sort=row["sort"],
         created_at=row["created_at"],
+        models=json.loads(row["models_json"]),
     )
 
 
@@ -74,6 +79,7 @@ async def create(
     api_key: str | None = None,
     enabled: bool = True,
     kind: str = "auto",
+    models: list[str] | None = None,
 ) -> Endpoint:
     async with writing(db):
         async with (
@@ -90,10 +96,11 @@ async def create(
             kind=kind,
             sort=row[0] if row else 0,
             created_at=datetime.now(UTC).isoformat(),
+            models=models or [],
         )
         await db.execute(
-            "INSERT INTO endpoints (id, name, base_url, api_key, enabled, kind, sort, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO endpoints (id, name, base_url, api_key, enabled, kind, sort, created_at,"
+            " models_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 ep.id,
                 ep.name,
@@ -103,15 +110,18 @@ async def create(
                 ep.kind,
                 ep.sort,
                 ep.created_at,
+                json.dumps(ep.models),
             ),
         )
     return ep
 
 
-_UPDATABLE = ("name", "base_url", "api_key", "enabled", "kind", "sort")
+_UPDATABLE = ("name", "base_url", "api_key", "enabled", "kind", "sort", "models_json")
 
 
 async def update(db: aiosqlite.Connection, endpoint_id: str, **fields: object) -> Endpoint | None:
+    if "models" in fields:
+        fields["models_json"] = json.dumps(fields["models"])
     changes = {k: v for k, v in fields.items() if k in _UPDATABLE}
     if "api_key" in changes:
         changes["api_key"] = changes["api_key"] or None
