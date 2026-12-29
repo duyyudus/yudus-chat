@@ -13,7 +13,6 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import date
-from pathlib import Path
 from typing import Any, NamedTuple
 
 import httpx
@@ -104,7 +103,7 @@ def reach(tools: list[Tool]) -> Reach:
     return Reach(bool(free & {"read_file", "search_files"}), free.issuperset(WEB_TOOLS))
 
 
-def make_prompt(tools: list[Tool], work_dir: Path | None) -> str:
+def make_prompt(tools: list[Tool]) -> str:
     """The helper's system prompt. `tools` are from `helper_tools`."""
     files, web = reach(tools)
     does, how, proof = [], [], []
@@ -119,7 +118,7 @@ def make_prompt(tools: list[Tool], work_dir: Path | None) -> str:
         how.append(WEB_HOW.format(today=date.today().isoformat()))
         proof.append("source numbers")
     return PROMPT.format(
-        place=f" in the folder {work_dir}" if files else "",
+        place=" in a folder on their computer" if files else "",
         tools="; ".join(does),
         how="\n".join(how),
         proof=", ".join(proof),
@@ -251,7 +250,6 @@ def make_runner(
     body: dict[str, Any],
     tools: list[Tool],
     ctx: ToolContext,
-    work_dir: Path | None,
     max_rounds: int,
     at_once: int,
     folder_context: str = "",
@@ -265,9 +263,7 @@ def make_runner(
     by_name = {t.name: t for t in tools}
     if not reach(tools).files:
         folder_context = ""
-    system = "\n\n".join(
-        p for p in (make_prompt(tools, work_dir), instructions, folder_context) if p
-    )
+    system = "\n\n".join(p for p in (make_prompt(tools), instructions, folder_context) if p)
 
     async def run_task(prompt: str, report: Report | None, file: str | None = None) -> ToolResult:
         if file:

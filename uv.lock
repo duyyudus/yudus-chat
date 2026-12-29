@@ -2496,6 +2496,7 @@ build = [
 ]
 dev = [
     { name = "httpx2" },
+    { name = "pillow" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-xdist" },
@@ -2536,6 +2537,7 @@ requires-dist = [
 build = [{ name = "pyinstaller", specifier = ">=6" }]
 dev = [
     { name = "httpx2", specifier = ">=2.18.1" },
+    { name = "pillow", specifier = ">=13.0.0" },
     { name = "pytest", specifier = ">=8.3" },
     { name = "pytest-asyncio", specifier = ">=1.5.0" },
     { name = "pytest-xdist", specifier = ">=3.9.0" },

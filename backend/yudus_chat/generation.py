@@ -50,6 +50,7 @@ from .endpoint_store import Endpoint
 from .folder_context import Prepared, prepare
 from .folder_prompt import folder_prompt
 from .helper import helper_tools, make_runner, reach, with_helpers
+from .image_metadata import clean_url, without_metadata
 from .lifecycle import Phase, Run
 from .llm.client import UpstreamError, complete
 from .llm.thinking import think_fields
@@ -190,6 +191,13 @@ FILE_TOOLS = {
 }
 
 
+def uploads_for_tools(uploads: Path, own_folder: bool) -> str:
+    """The folder of the attached files, as the model's tools find it from the chat's folder. The
+    chat's own workspace is right beside it; a folder the user picked is somewhere else, so there
+    it takes the full path."""
+    return f"../{UPLOADS}" if own_folder else uploads.as_posix()
+
+
 def tool_guidance(
     tools: list[Tool],
     keeps_files: bool = False,
@@ -199,10 +207,12 @@ def tool_guidance(
     shell: dict[str, str] | None = None,
     skills: str = "",
     own_folder: bool = False,
+    has_uploads: bool = True,
 ) -> str:
     """What the system prompt says about the tools. `work_dir` is the folder the chat
     works in, if it has one (`own_folder`: its own workspace); `uploads` is where its attachments
-    are then. It gets the longer prompt in folder_prompt.py after the usual paragraph.
+    are then, if there are any (`has_uploads`). It gets the longer
+    prompt in folder_prompt.py after the usual paragraph.
     `skills` is the list of skills (skills.prompt_section)."""
     names = {t.name for t in tools}
     parts = [f"Today's date is {date.today().isoformat()}."]
@@ -232,10 +242,9 @@ def tool_guidance(
     text = " ".join(parts)
     if in_folder and work_dir is not None:
         text += "\n\n" + folder_prompt(
-            work_dir,
             files,
             python,
-            uploads,
+            uploads_for_tools(uploads, own_folder) if uploads is not None and has_uploads else "",
             folder_context,
             todo="todo_write" in names,
             question="question" in names,
@@ -427,7 +436,8 @@ def user_content(
                     {"type": "text", "text": f"[Attachment {name} is no longer available]"}
                 )
             elif a.is_image and vision:
-                url = f"data:{a.mime};base64,{base64.b64encode(a.data).decode()}"
+                raw = without_metadata(a.data)
+                url = f"data:{a.mime};base64,{base64.b64encode(raw).decode()}"
                 files.append({"type": "image_url", "image_url": {"url": url}})
             elif a.is_image:
                 files.append(
@@ -444,6 +454,9 @@ def user_content(
             # Picked by the user with `/name` (tools/skill.py).
             files.append({"type": "text", "text": str(p.get("text") or "")})
         elif p.get("type") == "image_url":
+            image = p.get("image_url")
+            if vision and isinstance(image, dict):
+                p = {**p, "image_url": {**image, "url": clean_url(str(image.get("url") or ""))}}
             files.append(p if vision else {"type": "text", "text": "[Image not shown]"})
     text = "\n".join(texts)
     parts = [*files, *([{"type": "text", "text": text}] if text.strip() else [])]
@@ -574,7 +587,13 @@ def build_body(
     if work_dir is None:
         files_at = loose
     elif uploads is not None and names & {"run_python", "run_command", "read_file"}:
-        files_at = FilesAt(uploads.as_posix(), elsewhere=frozenset(side_files), there=loose)
+        files_at = FilesAt(
+            uploads_for_tools(uploads, own_folder), elsewhere=frozenset(side_files), there=loose
+        )
+    # A picked folder's prompt says where they are only once there are some: that is a full path.
+    # Pictures count too: they have no path in the message, and Python or a command may be asked to
+    # work on one. A side chat's own don't count, so that its request begins as the main chat's do.
+    has_uploads = own_folder or bool(set(attachments or {}) - set(side_files))
     guidance = (
         tool_guidance(
             tools,
@@ -585,6 +604,7 @@ def build_body(
             shell,
             skills_section,
             own_folder,
+            has_uploads,
         )
         if tools
         else ""
@@ -1198,7 +1218,6 @@ async def run_reply(
                 body=body,
                 tools=for_helpers,
                 ctx=ctx,
-                work_dir=work_dir,
                 max_rounds=int(settings["max_folder_rounds"]),
                 at_once=int(settings["helpers_at_once"]),
                 folder_context=context.text,

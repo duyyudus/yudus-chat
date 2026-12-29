@@ -13,7 +13,7 @@ import openpyxl
 import pytest
 from fastapi.testclient import TestClient
 
-from test_tools import make_pdf
+from test_tools import FakeLLM, llm, make_pdf  # noqa: F401 (fixture)
 from yudus_chat import chat_files, db, generation, main
 from yudus_chat.chat_files import ChatFiles, safe_name, store_images, write_upload
 from yudus_chat.chat_store import Attachment
@@ -192,6 +192,60 @@ async def test_attached_files_are_read_in_place_not_changed(tmp_path: Path) -> N
     assert ft.COPY_FILE.always_ask is not None
     assert ft.COPY_FILE.always_ask({"source": ".env", "path": "b.txt"}, ctx)
     assert not ft.COPY_FILE.always_ask({"source": at, "path": "b.xlsx"}, ctx)
+
+
+async def test_attached_files_beside_the_chats_own_folder(tmp_path: Path) -> None:
+    files = ChatFiles(tmp_path)
+    work = files.workspace("a" * 32)
+    write_upload(files.uploads("a" * 32), "a.xlsx", "", raw := workbook(["Tea", 3]))
+    ctx = ToolContext(
+        http=None,  # type: ignore[arg-type]
+        settings={},
+        data_dir=tmp_path,
+        folder=work.parent,
+        work_dir=work,
+        own_folder=True,
+    )
+    at = "../uploads/a.xlsx"
+    r = await ft.read_file({"path": at}, ctx)
+    assert "Tea" in r.text and r.meta["path"] == at
+    r = await calculate.calculate({"path": at, "formulas": ["=B1*2"]}, ctx)
+    assert "6" in r.text
+    await ft.copy_file({"source": at, "path": "b.xlsx"}, ctx)
+    assert (work / "b.xlsx").read_bytes() == raw
+    r = await run(f"open({at!r}, 'rb').read(2)", ctx)
+    assert "PK" in r.text
+    # Older chats have full paths in their messages: they still work, and aren't repeated.
+    r = await ft.read_file({"path": str(work.parent / "uploads" / "a.xlsx")}, ctx)
+    assert r.meta["path"] == at
+    with pytest.raises(ft.FileToolError) as e:
+        await ft.read_file({"path": "../../x.txt"}, ctx)
+    assert tmp_path.name not in str(e.value)
+
+
+def test_no_full_path_is_sent(
+    client: TestClient,
+    llm: FakeLLM,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    ep = client.post("/api/endpoints", json={"base_url": "http://llm.test/v1"}).json()
+    picked = tmp_path / "picked"
+    picked.mkdir()
+
+    def sent(body: dict, *names: str) -> str:
+        made = {"endpoint_id": ep["id"], "model_id": "m", **body}
+        chat = client.post("/api/chats", json=made).json()["id"]
+        ids = [upload(client, chat, n) for n in names]
+        llm.say("Hi.")
+        r = client.post(f"/api/chats/{chat}/messages", json={"content": "Hi", "attachments": ids})
+        assert r.status_code == 200
+        return json.dumps(next(q for q in reversed(llm.requests) if q.get("tools")))
+
+    own = sent({}, "a.csv")
+    assert tmp_path.name not in own and "../uploads/a.csv" in own
+    assert tmp_path.name not in sent({"work_dir": str(picked)})
+    # Attached files are far from a picked folder: that takes the full path.
+    assert f"{tmp_path.name}/data/chats/" in sent({"work_dir": str(picked)}, "a.csv")
 
 
 async def test_formulas_on_an_attached_workbook_without_a_folder(tmp_path: Path) -> None:
@@ -419,6 +473,7 @@ async def test_tools_work_in_the_workspace(tmp_path: Path) -> None:
 def test_the_workspace_prompt_leaves_answers_alone(tmp_path: Path) -> None:
     tools = [rp.TOOL, *ft.TOOLS]
     own = tool_guidance(tools, True, tmp_path, tmp_path / "up", own_folder=True)
-    assert "a folder of its own" in own and str(tmp_path) in own and "# Using the file tools" in own
+    assert "a folder of its own" in own and "# Using the file tools" in own
+    assert tmp_path.name not in own and "in the folder ../uploads." in own
     for heading in ("# Writing code", "# Doing the task", "# Writing to the user"):
         assert heading not in own and heading in tool_guidance(tools, True, tmp_path)

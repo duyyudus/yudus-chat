@@ -27,6 +27,7 @@ from .registry import (
     Tool,
     ToolContext,
     ToolResult,
+    error_text,
 )
 
 DESCRIPTION = """\
@@ -137,7 +138,7 @@ async def _save(
             replace(ctx, approved=None), plan, folder, path, _document(result.meta)
         )
     except (files.FileToolError, files.HalfWrittenError, PlanChangedError, OSError) as exc:
-        why = "the file kept changing" if isinstance(exc, PlanChangedError) else str(exc)
+        why = "the file kept changing" if isinstance(exc, PlanChangedError) else error_text(exc)
         result.text += f"\n\n[From the app: this report could NOT be saved as {rel}: {why}]"
         result.summary += ", not saved"
         return result

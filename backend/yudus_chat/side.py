@@ -80,8 +80,9 @@ def limited(tools: list[Tool], settings: dict[str, Any]) -> list[Tool]:
     ]
 
 
-def limits(tools: list[Tool], settings: dict[str, Any], in_folder: bool) -> str:
-    """What the model is told a side chat can't do with the main chat's `tools`; "" if nothing."""
+def limits(tools: list[Tool], settings: dict[str, Any], in_folder: bool, own: bool = False) -> str:
+    """What the model is told a side chat can't do with the main chat's `tools`; "" if nothing.
+    `own`: the folder is the main chat's own workspace, where attached files are in ../uploads."""
     names = {t.name for t in tools}
     refused = [t for t in tools if refuses(t)]
     parts = []
@@ -99,7 +100,7 @@ def limits(tools: list[Tool], settings: dict[str, Any], in_folder: bool) -> str:
     if "run_python" in names and in_folder:
         parts.append(
             "run_python starts in an empty temporary folder instead of the chat's, with attached "
-            "files in uploads/."
+            f"files in uploads/{' (not ../uploads/)' if own else ''}."
         )
     if not parts:
         return ""

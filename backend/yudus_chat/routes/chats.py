@@ -880,7 +880,7 @@ async def _start_reply(
     if not await asyncio.to_thread(find_browser):
         tools = [t for t in tools if t.group != "Browser"]
     if chat.side:
-        told = side.limits(tools, settings, work_dir is not None)
+        told = side.limits(tools, settings, work_dir is not None, not main.work_dir)
         tools = side.limited(tools, settings)
         history, files = await side.context(main_store, chat.side, history, told)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -77,17 +78,20 @@ def test_export_keeps_the_folder_and_import_drops_it(client: TestClient, tmp_pat
     assert client.get(f"/api/chats/{made['id']}").json()["work_dir"] is None
 
 
-def test_guidance_names_the_folder(tmp_path: Path) -> None:
+def test_guidance_says_where_files_are(tmp_path: Path) -> None:
     tools = [rp.TOOL]
     plain = tool_guidance(tools, keeps_files=True)
     assert "uploads/ of the working directory" in plain and "stay for later runs" in plain
     uploads = tmp_path / "chat" / "uploads"
     text = tool_guidance(tools, keeps_files=True, work_dir=tmp_path, uploads=uploads)
-    assert f"working in the folder {tmp_path}" in text
-    assert f"attached to the chat are in the folder {uploads}" in text
+    assert "working in a folder" in text
+    assert f"attached to the chat are in the folder {uploads.as_posix()}" in text
+    # Without attachments there's no full path at all, which would have the user's name in it.
+    none = tool_guidance(tools, work_dir=tmp_path, uploads=uploads, has_uploads=False)
+    assert "working in a folder" in none and tmp_path.name not in none
     assert "uploads/ of the working directory" not in text
     # Without run_python the model can't reach the folder, so it isn't told about it.
-    assert "working in the folder" not in tool_guidance([], work_dir=tmp_path)
+    assert "working in a folder" not in tool_guidance([], work_dir=tmp_path)
 
 
 async def test_python_works_in_the_folder(tmp_path: Path) -> None:
@@ -160,7 +164,8 @@ def test_run_python_in_the_folder_through_a_reply(
     t.join(10)
     assert (tmp_path / "hi.txt").read_text() == "hi"
     system = llm.requests[0]["messages"][0]["content"]
-    assert f"working in the folder {tmp_path.resolve()}" in system
+    assert "working in a folder" in system
+    assert tmp_path.name not in json.dumps(llm.requests)
 
 
 def test_the_folder_prompt_fits_the_tools(tmp_path: Path) -> None:
@@ -178,7 +183,7 @@ def test_the_folder_prompt_fits_the_tools(tmp_path: Path) -> None:
         "# Writing to the user",
     ]
     assert "Don't use run_python to read, search or change files" in both
-    assert f"attached to the chat are in the folder {tmp_path / 'UPLOADS'}" in both
+    assert f"attached to the chat are in the folder {(tmp_path / 'UPLOADS').as_posix()}" in both
 
     files_only = tool_guidance(ft.TOOLS, work_dir=tmp_path)
     assert "# Checking your work" not in files_only and "run_python" not in files_only

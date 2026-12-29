@@ -132,7 +132,7 @@ class Folder:
         root = Path(os.path.realpath(work_dir))
         if not root.is_dir():
             raise FileToolError(
-                f"The chat's folder {work_dir} isn't there anymore. Tell the user: they can "
+                "The chat's folder isn't there anymore. Tell the user: they can "
                 "pick it again in the chat's settings."
             )
         data = Path(os.path.realpath(data_dir)) if data_dir else None
@@ -154,8 +154,8 @@ class Folder:
             )
         if not self.inside(real):
             raise FileToolError(
-                f"{text} is outside the chat's folder. Only files in {self.root} can be used; "
-                "give paths relative to it."
+                f"{text} is outside the chat's folder. Only files in it can be used; give "
+                "paths relative to it."
             )
         if self.off_limits(real):
             raise FileToolError(f"{text} is in the app's own data folder, which is off limits.")
@@ -181,7 +181,8 @@ class Folder:
         if path == self.root:
             return "."
         if not self.inside(path):  # attached to the chat
-            return path.as_posix()
+            beside = self.attached is not None and self.attached.parent == self.root.parent
+            return f"../{UPLOADS}/{path.name}" if beside else path.as_posix()
         return path.relative_to(self.root).as_posix()
 
 

@@ -213,6 +213,17 @@ class Tool:
         }
 
 
+def error_text(exc: BaseException) -> str:
+    """An error in words, for the model. The system's own name files by their full paths, which
+    the model has no use for: here only by name. Of two (a file put in another's place) it is the
+    second, as the first is a temporary one."""
+    if isinstance(exc, OSError) and exc.strerror:
+        name = exc.filename2 or exc.filename
+        if isinstance(name, str | Path):
+            return f"{exc.strerror}: {Path(name).name}"
+    return str(exc)
+
+
 # --- arguments -------------------------------------------------------------------------
 
 
@@ -619,7 +630,9 @@ class CallRunner:
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    error = ToolResult(f"Error: {exc}", summary=str(exc)[:200], ok=False)
+                    error = ToolResult(
+                        f"Error: {error_text(exc)}", summary=error_text(exc)[:200], ok=False
+                    )
                     return done(error, args)
             if must_ask:
                 preview["always_asks"] = True
@@ -660,7 +673,9 @@ class CallRunner:
         except (asyncio.CancelledError, PlanChangedError):
             raise
         except Exception as exc:
-            result = ToolResult(f"Error: {exc}", summary=str(exc)[:200], ok=False)
+            result = ToolResult(
+                f"Error: {error_text(exc)}", summary=error_text(exc)[:200], ok=False
+            )
             result.uncertain = begun and not getattr(exc, "nothing_done", False)
             halfway = getattr(exc, "halfway", False)
         if not tool.changes or (tool.all_or_nothing and not halfway) or unasked is not None:

@@ -38,12 +38,11 @@ opencode's licence:
 
 from __future__ import annotations
 
-from pathlib import Path
-
 FOLDER = """\
 # Working in a folder
-You are working in the folder {path} on the user's computer, which the user chose for this \
-chat. It holds the user's own files.
+You are working in a folder on the user's computer, which the user chose for this chat. It \
+holds the user's own files. Your tools start in it: give paths relative to it, like \
+notes/plan.md. You aren't told its full path, and don't need it.
 - Read them freely, but change, move or delete them only when the user's request calls for it. \
 Keep what you make inside the folder unless asked otherwise.
 - Treat files you don't know, and changes you didn't make, as the user's work: look at them \
@@ -57,8 +56,9 @@ for that, but never to do more than the user asked.
 # chats are about something else, and their answers shouldn't get shorter or turn to code.
 OWN_FOLDER = """\
 # The chat's folder
-This chat has a folder of its own for files: {path}. It starts empty, and what you put there \
-stays for the rest of the chat.
+This chat has a folder of its own for files. It starts empty, and what you put there stays for \
+the rest of the chat. Your tools start in it: give paths relative to it, like report.docx. You \
+aren't told its full path, and don't need it.
 - Use it when a file helps: something the user will keep or open (a document, a workbook, a web \
 page), or data you need again. Answer in the chat when an answer is all that's wanted.
 - The user gets buttons to open the files you make beside the chat, and to download them. \
@@ -214,10 +214,9 @@ length: when you got something wrong, say so and correct it."""
 
 
 def folder_prompt(
-    path: Path,
     files: bool,
     python: bool,
-    uploads: Path | None = None,
+    uploads: str = "",
     context: str = "",
     todo: bool = False,
     shell: dict[str, str] | None = None,
@@ -226,15 +225,17 @@ def folder_prompt(
     helpers: bool = False,
     own: bool = False,
 ) -> str:
-    """The prompt's sections for a chat in `path`: the file tools' section if it has them,
+    """The prompt's sections for a chat in a folder: the file tools' section if it has them,
     checking with run_python and run_command if it has them (`shell`, from
     run_command.prompt_note, when it has run_command), then `skills` (skills.prompt_section).
-    `context` (folder_context.py) goes last. `own`: `path` is the chat's own workspace."""
+    `uploads` is the folder of the attached files, as the tools find it. `context`
+    (folder_context.py) goes last. `own`: the folder is the chat's own workspace.
+
+    The folder's full path isn't in it: it has the user's name in it, mostly, which is nothing for
+    a model that may run on someone else's server. Relative paths work in every tool."""
     extras = ((TODO, todo), (QUESTION, question), (HELPERS, helpers))
     more = "".join(text for text, has in extras if has)
-    parts = (
-        [OWN_FOLDER.format(path=path) + more] if own else [FOLDER.format(path=path), TASK + more]
-    )
+    parts = [OWN_FOLDER + more] if own else [FOLDER, TASK + more]
     runners = [n for n, has in (("run_python", python), ("run_command", shell)) if has]
     if files:
         python_not = (

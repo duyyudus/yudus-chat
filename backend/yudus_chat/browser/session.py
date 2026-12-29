@@ -963,16 +963,15 @@ class ChatBrowser:
                 options={"disableCache": False, "includeCredentials": True},
             )
         except CdpError as exc:
-            raise BrowserError(f"{url} couldn't be loaded: {exc}") from exc
+            raise BrowserError(f"{self.local.shown(url)} couldn't be loaded: {exc}") from exc
         got = answer["resource"]
         stream, status = got.get("stream"), int(got.get("httpStatusCode") or 0)
         try:
             if status >= 400:
-                raise BrowserError(f"{url} couldn't be loaded: HTTP {status}")
+                raise BrowserError(f"{self.local.shown(url)} couldn't be loaded: HTTP {status}")
             if not got.get("success") or stream is None:
-                raise BrowserError(
-                    f"{url} couldn't be loaded: {explain(got.get('netErrorName') or 'no answer')}"
-                )
+                why = explain(got.get("netErrorName") or "no answer")
+                raise BrowserError(f"{self.local.shown(url)} couldn't be loaded: {why}")
             headers = {k.lower(): str(v) for k, v in (got.get("headers") or {}).items()}
             kind = headers.get("content-type", "").split(";")[0].strip().lower()
             handed = headers.get("content-disposition", "")
@@ -988,7 +987,8 @@ class ChatBrowser:
                     d.size += len(data)
                     if d.size > MAX_FILE:
                         raise BrowserError(
-                            f"{url} is bigger than {MAX_FILE >> 20} MB, so it isn't saved."
+                            f"{self.local.shown(url)} is bigger than {MAX_FILE >> 20} MB, "
+                            "so it isn't saved."
                         )
                     await asyncio.to_thread(file.write, data)
                     if part.get("eof"):
@@ -998,7 +998,9 @@ class ChatBrowser:
                 d.done.set()
                 d.path.unlink(missing_ok=True)
                 if isinstance(exc, CdpError):
-                    raise BrowserError(f"{url} couldn't be loaded: {exc}") from exc
+                    raise BrowserError(
+                        f"{self.local.shown(url)} couldn't be loaded: {exc}"
+                    ) from exc
                 raise
             file.close()
             d.done.set()
@@ -1201,9 +1203,9 @@ class ChatBrowser:
         self.touched()
         if is_file_url(url):
             if not self.local.may_open(url):
-                raise BrowserError(f"{url} can't be opened here.")
+                raise BrowserError(f"{self.local.shown(url)} can't be opened here.")
         elif not re.match(r"https?://[^/\s]", url, re.IGNORECASE) and url != "about:blank":
-            raise BrowserError(f"{url} isn't a web address or a file.")
+            raise BrowserError(f"{self.local.shown(url)} isn't a web address or a file.")
         elif (port := self.local.port_of(url)) in self.local.ports:
             assert port is not None
             await self.browsers.start()
@@ -1211,10 +1213,10 @@ class ChatBrowser:
         try:
             result = await self.watch(tab, self.send(tab, "Page.navigate", url=url))
         except CdpError as exc:
-            raise BrowserError(f"{url} couldn't be opened: {exc}") from exc
+            raise BrowserError(f"{self.local.shown(url)} couldn't be opened: {exc}") from exc
         problem = result.get("errorText")
         if problem and problem != "net::ERR_ABORTED":  # that one is a download
-            raise BrowserError(f"{url} couldn't be opened: {explain(problem)}")
+            raise BrowserError(f"{self.local.shown(url)} couldn't be opened: {explain(problem)}")
 
     async def history(self, step: int) -> bool:
         tab = await self.ready()

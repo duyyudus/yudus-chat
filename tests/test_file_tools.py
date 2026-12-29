@@ -16,7 +16,7 @@ from test_tools import call_chunks, chat, client, llm  # noqa: F401 (fixtures)
 from yudus_chat.generation import tool_guidance
 from yudus_chat.tools import default_registry
 from yudus_chat.tools import files as ft
-from yudus_chat.tools.registry import LEFT_OUT_TEXT, CallRunner, ToolContext, ToolResult
+from yudus_chat.tools.registry import LEFT_OUT_TEXT, CallRunner, ToolContext, ToolResult, error_text
 
 PNG = bytes.fromhex(
     "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
@@ -357,7 +357,7 @@ def test_file_tools_only_with_a_folder() -> None:
 
 def test_guidance_for_the_file_tools(tmp_path: Path) -> None:
     text = tool_guidance(ft.TOOLS, work_dir=tmp_path)
-    assert f"working in the folder {tmp_path}" in text and "edit_file" in text
+    assert "working in a folder" in text and "edit_file" in text
     assert "run_python starts" not in text
 
 
@@ -496,3 +496,16 @@ async def test_links_that_stay_inside_work(project: Path) -> None:
     ]
     r = await call("read_file", project, path="app_link/main.py")
     assert r.ok
+
+
+async def test_the_systems_errors_dont_tell_the_full_path(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def locked(*_: object) -> None:
+        raise PermissionError(13, "Permission denied", str(project / "README.md"))
+
+    monkeypatch.setattr(ft, "read_text", locked)
+    r = await call("read_file", project, path="README.md")
+    assert not r.ok and r.text == "Error: Permission denied: README.md"
+    both = PermissionError(13, "Permission denied", str(project / ".x.tmp"), None, "C:/a/b.txt")
+    assert error_text(both) == "Permission denied: b.txt"

@@ -6,6 +6,19 @@ The reports of the 32 reliability reviews aren't kept as files. Each is in git: 
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-29: Less personal data in requests
+
+With a cloud provider, requests had things in them that the model has no use for: full paths, and with them the user's name on Windows, in every saved chat; and what a camera writes into a photo (place, time, device), in photos up to 2048 px and in all that `read_file` opened.
+
+- **Paths:** the model isn't told the folder's full path. It gets relative ones, `../uploads/…` for attached files, which are real paths for the file tools, Python and commands. Nothing is translated back and forth: a masked path in a file's text would break edits.
+- **Photos:** only the copy that is sent loses its metadata. The picture isn't encoded again.
+
+A full path still goes along: with a file attached (also a picture, which Python may be asked to work on) in a chat with a picked folder, with a loaded skill, in what programs print, in browser pages from outside the folder, and in older messages of a chat. Attached files' names are sent as they are.
+
+A review found more, now fixed: a crafted JPEG with a long run of FF bytes could stop the app for minutes; previews in a JPEG's JFIF part, and what is added to a GIF's loop or a damaged file, were kept; pictures written straight into an imported message weren't cleaned; and full paths came back in the browser's errors, for attached pages, and in the system's own errors (a file that another program has locked).
+
+Not tried: a real model with the new prompts.
+
 ## 2026-12-29: Any file in the preview
 
 The preview pane was limited to the chat's folder. Now it shows any file on the computer, by its full path in the file picker or in a reply, or with Browse in the desktop window. Only the app's own data folder stays closed. HTML from outside the folder shows as text. UTF-16 and old Windows text files, which were refused or garbled, are readable.

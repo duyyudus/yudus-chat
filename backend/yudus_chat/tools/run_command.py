@@ -701,7 +701,7 @@ def _where(args: dict[str, Any], ctx: ToolContext) -> tuple[Folder, Path]:
         raise Refused("this chat has no folder to run commands in.", "No folder")
     if not ctx.work_dir.is_dir():
         raise Refused(
-            f"the chat's folder {ctx.work_dir} isn't there anymore, so the command didn't run. "
+            "the chat's folder isn't there anymore, so the command didn't run. "
             "Tell the user: they can pick it again in the chat's settings.",
             "The working folder is gone",
         )

@@ -667,7 +667,7 @@ async def run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     work_dir = None if ctx.side else ctx.work_dir
     if work_dir is not None and not work_dir.is_dir():
         return ToolResult(
-            f"Error: the chat's folder {work_dir} isn't there anymore, so the code didn't run. "
+            "Error: the chat's folder isn't there anymore, so the code didn't run. "
             "Tell the user: they can pick it again in the chat's settings.",
             summary="The working folder is gone",
             ok=False,

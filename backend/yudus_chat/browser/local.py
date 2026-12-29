@@ -81,6 +81,25 @@ class LocalAccess:
     def in_folder(self, path: Path) -> bool:
         return any(_within(path, f) for f in self.folders)
 
+    def shown(self, url: str) -> str:
+        """How the model sees an address: a file of the chat by its path from the chat's folder,
+        which browser_open takes too. The full path has the user's name in it, mostly. Attached
+        files are beside the chat's own workspace; from a picked folder, only the full path leads
+        to them."""
+        if not is_file_url(url) or not self.folders:
+            return url
+        try:
+            path = path_of(url)
+        except (LocalError, OSError, ValueError):
+            return url
+        more = url[len(url.split("#")[0].split("?")[0]) :]  # its query and fragment
+        folder, *others = self.folders
+        if _within(path, folder):
+            return path.relative_to(folder).as_posix() + more
+        if any(_within(path, o) and o.parent == folder.parent for o in others):
+            return f"../{path.relative_to(folder.parent).as_posix()}{more}"
+        return url
+
     def _off_limits(self, path: Path) -> bool:
         if self.data_dir is None or not _within(path, self.data_dir):
             return False
@@ -124,7 +143,7 @@ class LocalAccess:
             if str(path).startswith("\\\\") and not self.in_folder(path):  # a network drive
                 raise LocalError("Files on other computers can't be opened.")
             if not path.exists():
-                raise LocalError(f"There's no file {path}.")
+                raise LocalError(f"There's no file {self.shown(url)}.")
         elif self.port_of(url) in own_ports:
             raise LocalError("That's this app itself, which can't be opened in its own browser.")
 

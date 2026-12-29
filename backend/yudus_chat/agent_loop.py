@@ -45,6 +45,7 @@ import httpx
 from .compact import with_summary
 from .context_fit import WORTH_SUMMARY, ContextFit, message_chars, tools_chars
 from .endpoint_store import Endpoint
+from .image_metadata import clean_url
 from .lifecycle import Phase, Run
 from .llm.client import ContextFullError, UpstreamError, new_call_id, stream_chat
 from .settle import finished
@@ -412,7 +413,7 @@ def images_message(images: list[tuple[str, list[str]]]) -> dict[str, Any]:
         }
     ]
     for _, urls in images:
-        parts.extend({"type": "image_url", "image_url": {"url": u}} for u in urls)
+        parts.extend({"type": "image_url", "image_url": {"url": clean_url(u)}} for u in urls)
     return {"role": "user", "content": parts}
 
 

@@ -20,7 +20,7 @@ import pytest_asyncio
 import websockets
 
 from yudus_chat import workspace
-from yudus_chat.browser import Browsers, find_browser
+from yudus_chat.browser import Browsers, find_browser, local
 from yudus_chat.browser.cdp import Cdp, CdpError
 from yudus_chat.browser.session import (
     IDLE_SECONDS,
@@ -841,6 +841,7 @@ async def test_local_files_and_servers(tmp_path: Path, site: str) -> None:
         for url in ("my map.html", (folder / "my map.html").as_uri()):
             ok, text = await read(url)
             assert ok and "The map" in text and "42" in text
+            assert "Address: my map.html" in text and tmp_path.name not in text
         assert not asked
         # A page there can't lead out of it.
         ok, text = await read("frame.html")
@@ -2152,3 +2153,35 @@ async def test_a_click_that_changes_nothing_may_give_a_file_later(
     text = (await tool.browser_open({"url": site + "/export"}, ctx)).text
     said = await click("Export")
     assert tool.UNCHANGED in said and tool.MAYBE_LATER not in said
+
+
+def test_the_chats_files_are_shown_without_their_full_path(tmp_path: Path) -> None:
+    chat = tmp_path / "chats" / "c"
+    own, uploads, picked = chat / "workspace", chat / "uploads", tmp_path / "picked"
+    for folder in (own, uploads, picked):
+        folder.mkdir(parents=True)
+        (folder / "a b#1.html").write_text("x")
+    browser = Browsers(tmp_path).of("c")
+    shown = browser.local.shown
+
+    browser.use_folder(own, uploads, tmp_path, None)
+    for folder, name in ((own, "a b#1.html"), (uploads, "../uploads/a b#1.html")):
+        url = Path(os.path.realpath(folder / "a b#1.html")).as_uri()
+        for more in ("", "#part", "?q=1#part"):
+            assert shown(url + more) == name + more
+            # What is shown opens the same file.
+            again = tool._url(name + more, browser)
+            assert local.path_of(again) == local.path_of(url) and again.endswith(more)
+    with pytest.raises(local.LocalError) as e:
+        browser.local.check((own / "none.html").as_uri())
+    assert str(e.value) == "There's no file none.html."
+    with pytest.raises(tool.StepError) as said:
+        tab = Tab("t", "s", url=(own / "a.html").as_uri() + "#2")
+        sight = tool.Sight(tab.target, tab.pages, (own / "a.html").as_uri() + "#1", None, [None])
+        sight.check(0, tab, {"action": "click", "ref": 1}, None, shown=shown)
+    assert "(a.html#2)" in str(said.value) and "about a.html#1" in str(said.value)
+
+    # From a picked folder only the full path leads to attached files.
+    browser.use_folder(picked, uploads, tmp_path, None)
+    url = Path(os.path.realpath(uploads / "a b#1.html")).as_uri()
+    assert shown(url) == url and shown("https://a.example/x") == "https://a.example/x"
