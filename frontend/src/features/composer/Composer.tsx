@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   ArrowUpIcon,
   BulbIcon,
   CheckIcon,
-  GlobeIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   PageIcon,
   PaperclipIcon,
+  PlusIcon,
   StopIcon,
   WrenchIcon,
   XIcon,
@@ -56,7 +59,7 @@ interface Props {
   /** Tools available app-wide, with whether this chat has each on. */
   tools?: ComposerTool[];
   onToggleTools?: (changes: Record<string, boolean>) => void;
-  /** Set when the model is marked as not handling tools: the toggles are greyed out. */
+  /** Set when the model is marked as not handling tools: Tools is greyed out in the menu. */
   toolsOffReason?: string;
   /** Whether the model takes images; null when unknown (images are allowed). */
   vision?: boolean | null;
@@ -77,18 +80,14 @@ interface Props {
   onTakeUnsent?: () => Pick<Typed, "text" | "files"> | null;
 }
 
-const THINK_NEXT: Record<ThinkMode, ThinkMode> = { auto: "on", on: "off", off: "auto" };
-const THINK_TITLE: Record<ThinkMode, string> = {
-  auto: "Thinking: the model decides (nothing is sent). Click to turn it on.",
-  on: "Thinking: on. Click to turn it off.",
-  off: "Thinking: off. Click to let the model decide.",
-};
+const THINK_MODES: { mode: ThinkMode; label: string; tip: string }[] = [
+  { mode: "auto", label: "Auto", tip: "The model decides (nothing is sent)" },
+  { mode: "on", label: "On", tip: "Think before each reply" },
+  { mode: "off", label: "Off", tip: "Reply without thinking" },
+];
 
-const pill = "flex h-[34px] items-center gap-1.5 rounded-[10px] border px-3 text-[13px]";
-const pillOn = "border-accent bg-accent/14 text-accent-soft";
-const pillOff = "border-border text-text-muted hover:bg-surface-2 hover:text-text";
-
-const WEB_TOOLS = ["web_search", "fetch_page"];
+const menuRow =
+  "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13.5px] text-text";
 
 /** How tall a menu that opens above `el` can be, in the window or a side chat's popup. It leaves
  * the title bar free, unless it would be lower than `least`. */
@@ -102,121 +101,252 @@ function roomAbove(
   return Math.max(Math.min(least, above - 16), Math.min(most, above - 64));
 }
 
-function ToolsMenu({
+/** The chat's tools, each with its switch. */
+function ToolSwitches({
   tools,
   onToggle,
 }: {
   tools: ComposerTool[];
   onToggle: (changes: Record<string, boolean>) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  // The menu opens upwards: never taller than the room above the button.
-  const [room, setRoom] = useState(420);
-  const ref = useRef<HTMLDivElement>(null);
-  const count = tools.filter((t) => t.on).length;
   // Headings: an MCP server, or a group of built-in tools; null for the other built-in ones.
   const headingOf = (t: ComposerTool) => t.server ?? t.group ?? null;
   const servers = [...new Set(tools.map(headingOf))];
+  return (
+    <>
+      {servers.map((server) => {
+        const group = tools.filter((t) => headingOf(t) === server);
+        const allOn = group.every((t) => t.on);
+        return (
+          <div key={server ?? ""} role="group" aria-label={server ?? "Built-in tools"}>
+            {server && (
+              <div className="mt-1 flex items-center justify-between px-2.5 pt-1.5 pb-1 text-[11.5px] text-text-faint">
+                <span className="tracking-wide uppercase">{server}</span>
+                <button
+                  type="button"
+                  onClick={() => onToggle(Object.fromEntries(group.map((t) => [t.name, !allOn])))}
+                  className="text-link hover:underline"
+                >
+                  {allOn ? "None" : "All"}
+                </button>
+              </div>
+            )}
+            {group.map((t) => (
+              <button
+                key={t.name}
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={t.on}
+                data-tip={t.description}
+                data-tip-side="right"
+                onClick={() => onToggle({ [t.name]: !t.on })}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-surface-2"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`flex size-4 shrink-0 items-center justify-center rounded border ${
+                    t.on ? "border-accent bg-accent text-white" : "border-border"
+                  }`}
+                >
+                  {t.on && <CheckIcon size={11} strokeWidth={3} />}
+                </span>
+                <span className="flex min-w-0 items-center gap-1.5 font-mono text-[12.5px] text-text">
+                  <span className="truncate">
+                    {t.server ? t.name.slice(t.server.length + 2) || t.name : t.name}
+                  </span>
+                  {t.asks && (
+                    <span className="shrink-0 rounded border border-border px-1 font-sans text-[10.5px] text-text-muted">
+                      asks first
+                    </span>
+                  )}
+                </span>
+              </button>
+            ))}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+/** The `+` menu: attach files, the chat's tools (a page of their own in it), thinking. */
+function AddMenu({
+  vision,
+  onAttach,
+  tools,
+  onToggleTools,
+  toolsOffReason,
+  think,
+  onThink,
+}: Pick<Props, "vision" | "onToggleTools" | "toolsOffReason" | "onThink"> & {
+  onAttach: () => void;
+  tools: ComposerTool[];
+  think: ThinkMode;
+}) {
+  const [page, setPage] = useState<"main" | "tools" | null>(null);
+  // The menu opens upwards: never taller than the room above the button.
+  const [room, setRoom] = useState(420);
+  const ref = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  const toolsRow = useRef<HTMLButtonElement>(null);
+  const open = page !== null;
+  const count = tools.filter((t) => t.on).length;
+  const hasTools = !!onToggleTools && tools.length > 0;
+  const showTools = page === "tools" && hasTools && !toolsOffReason;
+  // "Files, tools and thinking", or what there is of it.
+  const tip = ["Files", hasTools && "tools", onThink && "thinking"]
+    .filter(Boolean)
+    .join(", ")
+    .replace(/, (\w+)$/, " and $1");
 
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+      if (!ref.current?.contains(e.target as Node)) setPage(null);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key !== "Escape" || e.isComposing) return;
+      setPage(null);
+      // Shift+Esc goes on to the message box, and Esc in a dialog over the menu to the dialog.
+      if (e.shiftKey || document.querySelector('[aria-modal="true"]')) return;
+      e.preventDefault(); // closes just the menu
+      // A click beside the buttons in the menu leaves the focus on the body.
+      const at = document.activeElement;
+      if (!at || at === document.body || ref.current?.contains(at)) button.current?.focus();
     };
     document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
+    // Before a side chat's popup or the message box takes the key.
+    document.addEventListener("keydown", onKey, true);
     return () => {
       document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, true);
     };
   }, [open]);
 
+  /** Changes the page; the focus goes along, as the row that had it is gone. */
+  const turn = (to: "main" | "tools") => {
+    flushSync(() => setPage(to));
+    (to === "tools" ? back : toolsRow).current?.focus();
+  };
+
   return (
     // In a side chat's popup the menu is placed by the whole composer, to fit the popup.
-    <div
-      ref={ref}
-      className="relative in-data-side:static"
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && open) e.preventDefault(); // closes just the menu
-      }}
-    >
+    <div ref={ref} className="relative in-data-side:static">
       <button
+        ref={button}
         type="button"
+        aria-label="Add files, tools and more"
         aria-haspopup="menu"
         aria-expanded={open}
+        data-tip={open ? undefined : tip}
         onClick={() => {
           const popup = ref.current?.closest("[data-side]");
           const under = popup ? ref.current?.closest("form") : ref.current;
           setRoom(roomAbove(under, { least: 160, most: 420 }));
-          setOpen(!open);
+          setPage(open ? null : "main");
         }}
-        className={`${pill} ${count > 0 ? pillOn : pillOff}`}
+        className={`-ml-1.5 flex size-[34px] items-center justify-center rounded-[10px] text-text hover:bg-surface-2 ${
+          open ? "bg-surface-2" : ""
+        }`}
       >
-        <WrenchIcon size={15} />
-        Tools{count > 0 ? ` · ${count}` : ""}
+        <PlusIcon size={20} />
       </button>
       {open && (
         <div
           role="menu"
+          aria-label={showTools ? "Tools" : "Add"}
           style={{ maxHeight: room }}
-          className="absolute bottom-[calc(100%+8px)] left-0 z-20 w-[280px] in-data-side:max-w-full overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.4)]"
+          className="absolute bottom-[calc(100%+8px)] -left-1.5 z-20 flex w-[280px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-[0_12px_32px_rgba(0,0,0,0.4)] in-data-side:left-0 in-data-side:max-w-full"
         >
-          {servers.map((server) => {
-            const group = tools.filter((t) => headingOf(t) === server);
-            const allOn = group.every((t) => t.on);
-            return (
-              <div key={server ?? ""} role="group" aria-label={server ?? "Built-in tools"}>
-                {server && (
-                  <div className="mt-1 flex items-center justify-between px-2.5 pt-1.5 pb-1 text-[11.5px] text-text-faint">
-                    <span className="tracking-wide uppercase">{server}</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onToggle(Object.fromEntries(group.map((t) => [t.name, !allOn])))
-                      }
-                      className="text-link hover:underline"
-                    >
-                      {allOn ? "None" : "All"}
-                    </button>
-                  </div>
-                )}
-                {group.map((t) => (
-                  <button
-                    key={t.name}
-                    type="button"
-                    role="menuitemcheckbox"
-                    aria-checked={t.on}
-                    data-tip={t.description}
-                    data-tip-side="right"
-                    onClick={() => onToggle({ [t.name]: !t.on })}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-surface-2"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`flex size-4 shrink-0 items-center justify-center rounded border ${
-                        t.on ? "border-accent bg-accent text-white" : "border-border"
-                      }`}
-                    >
-                      {t.on && <CheckIcon size={11} strokeWidth={3} />}
-                    </span>
-                    <span className="flex min-w-0 items-center gap-1.5 font-mono text-[12.5px] text-text">
-                      <span className="truncate">
-                        {t.server ? t.name.slice(t.server.length + 2) || t.name : t.name}
-                      </span>
-                      {t.asks && (
-                        <span className="shrink-0 rounded border border-border px-1 font-sans text-[10.5px] text-text-muted">
-                          asks first
-                        </span>
-                      )}
-                    </span>
-                  </button>
-                ))}
+          {showTools ? (
+            <>
+              <div className="shrink-0 border-b border-border p-1.5">
+                <button
+                  ref={back}
+                  type="button"
+                  role="menuitem"
+                  aria-label="Back"
+                  onClick={() => turn("main")}
+                  className={`${menuRow} hover:bg-surface-2`}
+                >
+                  <ChevronLeftIcon size={16} className="text-text-muted" />
+                  Tools
+                  <span className="ml-auto text-[12.5px] text-text-faint">{count} on</span>
+                </button>
               </div>
-            );
-          })}
+              <div className="min-h-0 overflow-y-auto p-1.5">
+                <ToolSwitches tools={tools} onToggle={onToggleTools} />
+              </div>
+            </>
+          ) : (
+            <div className="min-h-0 overflow-y-auto p-1.5">
+              <button
+                type="button"
+                role="menuitem"
+                data-tip={
+                  vision === false
+                    ? "PDF, Office or text files (this model doesn't take images)"
+                    : "Images, PDF, Office or text files (or drop / paste them)"
+                }
+                data-tip-side="right"
+                onClick={() => {
+                  setPage(null);
+                  onAttach();
+                }}
+                className={`${menuRow} hover:bg-surface-2`}
+              >
+                <PaperclipIcon size={16} className="text-text-muted" />
+                Attach files
+              </button>
+              {hasTools && (
+                <button
+                  ref={toolsRow}
+                  type="button"
+                  role="menuitem"
+                  aria-haspopup={toolsOffReason ? undefined : "menu"}
+                  aria-disabled={!!toolsOffReason} // not `disabled`: the reason must be reachable
+                  data-tip={toolsOffReason}
+                  data-tip-side="right"
+                  onClick={() => !toolsOffReason && turn("tools")}
+                  className={`${menuRow} ${toolsOffReason ? "opacity-45" : "hover:bg-surface-2"}`}
+                >
+                  <WrenchIcon size={16} className="text-text-muted" />
+                  Tools
+                  <span className="ml-auto flex items-center gap-1 text-[12.5px] text-text-faint">
+                    {toolsOffReason ? "off" : `${count} on`}
+                    {!toolsOffReason && <ChevronRightIcon size={14} />}
+                  </span>
+                </button>
+              )}
+              {onThink && (
+                <div role="group" aria-label="Thinking" className={menuRow}>
+                  <BulbIcon size={16} className="text-text-muted" />
+                  Think
+                  <span className="ml-auto flex rounded-lg border border-border p-0.5">
+                    {THINK_MODES.map(({ mode, label, tip }) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={think === mode}
+                        data-tip={tip}
+                        data-tip-side="bottom"
+                        onClick={() => onThink(mode)}
+                        className={`rounded-md px-2 py-0.5 text-[12.5px] ${
+                          think === mode
+                            ? "bg-accent/14 text-accent-soft"
+                            : "text-text-muted hover:text-text"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -360,8 +490,6 @@ export function Composer({
   const scans = files.filter((f) => f.scan).map((f) => f.name);
   // These can open attached files, whole.
   const opens = tools.some((t) => ["run_python", "run_command"].includes(t.name) && t.on);
-  const webTools = tools.filter((t) => WEB_TOOLS.includes(t.name));
-  const webOn = webTools.some((t) => t.name === "web_search" && t.on);
 
   const submit = () => {
     if (!canSend) return;
@@ -469,6 +597,7 @@ export function Composer({
         aria-controls={matches.length ? "skill-menu" : undefined}
         aria-activedescendant={matches.length ? `skill-menu-${at}` : undefined}
         onKeyDown={(e) => {
+          if (e.defaultPrevented) return; // Esc that closed the + menu
           if (menuKey(e)) return;
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
@@ -544,53 +673,18 @@ export function Composer({
             e.target.value = "";
           }}
         />
-        <button
-          type="button"
-          aria-label="Attach files"
-          data-tip={
-            vision === false
-              ? "Attach PDF, Office or text files (this model doesn't take images)"
-              : "Attach images, PDF, Office or text files (or drop / paste them)"
-          }
-          onClick={() => pickRef.current?.click()}
-          className="flex size-[34px] items-center justify-center rounded-[10px] border border-border text-text-muted hover:bg-surface-2 hover:text-text"
-        >
-          <PaperclipIcon size={16} />
-        </button>
-        {onToggleTools && webTools.length > 0 && (
-          <button
-            type="button"
-            aria-pressed={webOn}
-            disabled={!!toolsOffReason}
-            onClick={() => onToggleTools(Object.fromEntries(webTools.map((t) => [t.name, !webOn])))}
-            data-tip={
-              toolsOffReason ??
-              (webOn ? "Web search is on for this chat" : "Turn on web search for this chat")
-            }
-            className={`${pill} ${webOn && !toolsOffReason ? pillOn : pillOff} disabled:opacity-45`}
-          >
-            <GlobeIcon size={15} />
-            Web search
-          </button>
-        )}
-        {onToggleTools && tools.length > 0 && !toolsOffReason && (
-          <ToolsMenu tools={tools} onToggle={onToggleTools} />
-        )}
-        {onThink && (
-          <button
-            type="button"
-            onClick={() => onThink(THINK_NEXT[think])}
-            data-tip={THINK_TITLE[think]}
-            aria-label={`Thinking: ${think}`}
-            className={`${pill} ${think === "on" ? pillOn : pillOff}`}
-          >
-            <BulbIcon size={15} />
-            Think
-            <span className={think === "auto" ? "text-text-faint" : ""}>
-              {think === "auto" ? "auto" : think}
-            </span>
-          </button>
-        )}
+        <AddMenu
+          vision={vision}
+          onAttach={() => {
+            ref.current?.focus(); // where it is once the files are picked
+            pickRef.current?.click();
+          }}
+          tools={tools}
+          onToggleTools={onToggleTools}
+          toolsOffReason={toolsOffReason}
+          think={think}
+          onThink={onThink}
+        />
         {held && !streaming && (
           <span role="status" className="text-xs text-text-faint">
             {held}

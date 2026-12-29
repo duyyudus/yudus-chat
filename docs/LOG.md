@@ -6,6 +6,10 @@ The reports of the 32 reliability reviews aren't kept as files. Each is in git: 
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-29: One + menu in the composer
+
+Attach files, Tools and Think moved from buttons under the message box into one `+` menu. The Web search button is gone: `web_search` and `fetch_page` are switched in Tools, each by itself. The box no longer shows how many tools are on or whether Think is set; the menu does.
+
 ## 2026-12-29: Inspect prompt
 
 The chat's menu has "Inspect prompt": the latest request to the model, whole, as it was sent. Chats from before this have none until their next message. Each request is now also written to the chat's folder (`last-prompt.json`), one file per chat.

@@ -547,7 +547,7 @@ def test_documents_in_the_preview_pane(
     httpx.patch(f"{api}/chats/{chat}", json={"work_dir": str(folder)}).raise_for_status()
 
     with open_app(f"{base_url}/chat/{chat}") as page:
-        expect(page.get_by_role("button", name="Tools")).to_be_visible()
+        expect(page.get_by_role("button", name=ADD)).to_be_visible()
 
         def show(name: str, button: str | None) -> Any:
             if button:
@@ -661,9 +661,7 @@ def test_side_question(base_url: str) -> None:
         expect(answer.locator("a.citation")).to_have_text("2")  # numbered on from the chat's
 
         # Tools that ask first do so in the popup. The menus fit in it, and Esc closes just them.
-        tools = popup.get_by_role("button", name=re.compile("^Tools"))
-        tools.click()
-        menu = popup.get_by_role("menu")
+        menu = open_tools(popup)
         inside(popup, menu)
         python = menu.get_by_role("menuitemcheckbox", name=re.compile("run_python"))
         expect(python).to_be_checked()
@@ -671,7 +669,8 @@ def test_side_question(base_url: str) -> None:
         names = menu.get_by_role("menuitemcheckbox")
         expect(names.filter(has_text="read_file")).to_have_count(1)
         expect(names.filter(has_text=re.compile("write_file|browser_open"))).to_have_count(0)
-        tools.press("Escape")
+        page.keyboard.press("Escape")
+        expect(popup.get_by_role("button", name=ADD)).to_be_focused()
         expect(menu).to_have_count(0)
         ask.fill("Check it with python")
         ask.press("Enter")
@@ -859,12 +858,11 @@ def test_several_side_chats(base_url: str) -> None:
         page.mouse.move(b["x"] + 600, b["y"], steps=4)
         page.mouse.up()
         assert round(popup.bounding_box()["height"]) == 320
-        tools = popup.get_by_role("button", name=re.compile("^Tools"))
-        tools.click()
-        inside(popup, popup.get_by_role("menu"))
+        inside(popup, open_tools(popup))
         if path := os.environ.get("E2E_SMALL_SCREENSHOT"):
             page.screenshot(path=path)
-        tools.press("Escape")
+        page.keyboard.press("Escape")
+        expect(popup.get_by_role("button", name=ADD)).to_be_focused()
         popup.get_by_role("textbox", name="Message").press("Escape")
         expect(popup).to_have_count(0)
         expect(box).to_be_focused()
@@ -928,6 +926,114 @@ def test_chart_from_python(base_url: str) -> None:
             page.screenshot(path=path)
 
 
+def test_the_add_menu_has_files_tools_and_thinking(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        box, chat = ask_about_tea(page, base_url)
+        add = page.get_by_role("button", name=ADD)
+        menu = page.get_by_role("menu")
+
+        add.click()
+        with page.expect_file_chooser() as chooser:
+            menu.get_by_role("menuitem", name="Attach files").click()
+        expect(menu).to_have_count(0)
+        chooser.value.set_files({"name": "tea.txt", "mimeType": "text/plain", "buffer": b"Oolong"})
+        expect(page.get_by_role("list", name="Attached files")).to_contain_text("tea.txt")
+        expect(box).to_be_focused()
+
+        add.click()
+        for mode in ("On", "Off", "Auto"):
+            with page.expect_response(lambda r: r.request.method == "PATCH"):
+                menu.get_by_role("menuitemradio", name=mode, exact=True).click()
+            expect(menu.get_by_role("menuitemradio", checked=True)).to_have_text(mode)
+            think = httpx.get(chat).json()["params"].get("think")
+            assert think == (None if mode == "Auto" else mode.lower())
+
+        # The tools have a page of their own, and the keyboard's focus goes along.
+        row = menu.get_by_role("menuitem", name="Tools")
+        before = int(re.search(r"\d+", row.inner_text())[0])
+        row.press("Enter")
+        back = menu.get_by_role("menuitem", name="Back")
+        expect(back).to_be_focused()
+        menu.get_by_role("menuitemcheckbox", name="web_search").click()
+        back.press("Enter")
+        expect(row).to_be_focused()
+        expect(row).to_contain_text(f"{before - 1} on")
+        page.keyboard.press("Escape")
+        expect(menu).to_have_count(0)
+        expect(add).to_be_focused()
+
+
+def test_escape_closes_just_the_add_menu(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        box, _ = ask_about_tea(page, base_url)
+        add = page.get_by_role("button", name=ADD)
+        menu = page.get_by_role("menu")
+
+        add.click()
+        label = menu.get_by_role("group", name="Thinking")
+        label.click(position={"x": 50, "y": 18})  # takes the focus off the button
+        expect(add).not_to_be_focused()
+        page.keyboard.press("Escape")
+        expect(menu).to_have_count(0)
+        expect(add).to_be_focused()
+
+        add.click()
+        page.keyboard.press("Shift+Escape")
+        expect(menu).to_have_count(0)
+        expect(box).to_be_focused()
+
+        # The back row stays in view however far the tools are scrolled.
+        tools = open_tools(page)
+        tools.get_by_role("menuitemcheckbox").last.scroll_into_view_if_needed()
+        expect(tools.get_by_role("menuitem", name="Back")).to_be_in_viewport(ratio=1)
+        page.keyboard.press("Escape")
+
+        # In a side chat its popup stays open, also with the focus outside the menu.
+        page.get_by_role("article").get_by_text("China", exact=True).dblclick()
+        page.get_by_role("button", name="Ask side question").click()
+        popup = page.get_by_role("dialog", name="Side question")
+        ask = popup.get_by_role("textbox", name="Message")
+        popup.get_by_role("button", name=ADD).click()
+        expect(menu).to_have_count(1)
+        ask.focus()
+        page.keyboard.press("Escape")
+        expect(menu).to_have_count(0)
+        expect(ask).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(popup).to_have_count(0)
+
+
+def test_the_add_menu_of_a_model_without_tools_or_thinking(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    endpoint = httpx.get(f"{base_url}/api/endpoints").json()[0]["id"]
+    for model in ("fake-model", "other-model"):
+        httpx.put(
+            f"{base_url}/api/models/{endpoint}/{model}",
+            json={"caps": {"tools": False, "reasoning": False}},
+        ).raise_for_status()
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        add = page.get_by_role("button", name=ADD)
+        expect(add).to_have_attribute("data-tip", "Files and tools")
+        add.click()
+        menu = page.get_by_role("menu")
+        expect(menu.get_by_role("group", name="Thinking")).to_have_count(0)
+        row = menu.get_by_role("menuitem", name="Tools")
+        expect(row).to_be_disabled()
+        expect(row).not_to_have_css("cursor", "pointer")
+        page.keyboard.press("Tab")
+        page.keyboard.press("Tab")
+        expect(row).to_be_focused()
+        expect(page.get_by_role("tooltip")).to_contain_text("not handling tools")
+        page.keyboard.press("Enter")
+        expect(menu.get_by_role("menuitemcheckbox")).to_have_count(0)
+
+
 def test_mcp_tools_are_listed_once_connected_and_renamed(base_url: str) -> None:
     from playwright.sync_api import expect
 
@@ -940,7 +1046,7 @@ def test_mcp_tools_are_listed_once_connected_and_renamed(base_url: str) -> None:
         f"{base_url}/api/mcp-servers", json={**server, "args": ["-c", code]}
     ).raise_for_status()
     with open_app(base_url) as page:
-        page.get_by_role("button", name=re.compile("^Tools")).click()
+        open_tools(page)
         expect(page.get_by_role("group", name="Built-in tools")).to_be_visible()
         assert page.get_by_role("group", name="echo").count() == 0  # still starting
         expect(page.get_by_role("group", name="echo")).to_contain_text("shout")
@@ -953,7 +1059,7 @@ def test_mcp_tools_are_listed_once_connected_and_renamed(base_url: str) -> None:
         page.get_by_role("button", name="Save", exact=True).click()
         expect(page.get_by_label("Policy for all renamed tools")).to_be_visible()
         page.get_by_role("button", name="Back to chat").click()
-        page.get_by_role("button", name=re.compile("^Tools")).click()
+        open_tools(page)
         expect(page.get_by_role("group", name="renamed")).to_contain_text("shout")
         expect(page.get_by_role("group", name="echo")).to_have_count(0)
 
@@ -1229,6 +1335,18 @@ def ask_about_tea(page: Any, base_url: str) -> tuple[Any, str]:
     expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
     [chat] = httpx.get(f"{base_url}/api/chats").json()
     return box, f"{base_url}/api/chats/{chat['id']}"
+
+
+ADD = "Add files, tools and more"  # the composer's + button
+
+
+def open_tools(place: Any) -> Any:
+    """The tools in the + menu of the page's composer, or a side chat's."""
+    menu = place.get_by_role("menu", name="Tools")
+    if not menu.count():
+        place.get_by_role("button", name=ADD).click()
+        place.get_by_role("menuitem", name="Tools").click()
+    return menu
 
 
 def new_chat(page: Any) -> None:
@@ -1928,19 +2046,22 @@ def test_a_message_waits_until_web_search_is_off(
         page.route(re.compile(r"/api/chats$"), make)
         page.route(re.compile(r"/api/chats/\w+$"), change)
         page.on("request", lambda r: r.url.endswith("/messages") and posts.append(r))
-        web = page.get_by_role("button", name="Web search")
+
+        def web() -> Any:
+            return open_tools(page).get_by_role("menuitemcheckbox", name="web_search")
+
         if chat == "a new chat":
             new_chat(page)
             box.fill("And coffee?")
             box.press("Enter")
             until(page, lambda: made)
-            web.click()
+            web().click()
             made[0].continue_()
         else:
-            web.click()
+            web().click()
             box.fill("And coffee?")
             box.press("Enter")
-        expect(web).to_have_attribute("aria-pressed", "false")
+        expect(web()).not_to_be_checked()
         until(page, lambda: changes)
         page.wait_for_timeout(300)
         assert posts == []
@@ -1954,7 +2075,7 @@ def test_a_message_waits_until_web_search_is_off(
             failed = page.get_by_text("Chat settings not saved: Disk error")
             expect(failed).to_be_visible()
             expect(box).to_have_value("And coffee?")
-            expect(web).to_have_attribute("aria-pressed", "false")
+            expect(web()).not_to_be_checked()
             assert posts == []
             page.get_by_role("button", name="Retry", exact=True).click()
             expect(failed).to_have_count(0)
@@ -1964,7 +2085,7 @@ def test_a_message_waits_until_web_search_is_off(
         expect(article).to_contain_text("Unknown tool")
         expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
         assert len(searches) == 1 and len(posts) == 1
-        expect(web).to_have_attribute("aria-pressed", "false")
+        expect(web()).not_to_be_checked()
 
 
 def test_an_earlier_system_prompt_does_not_replace_a_newer_one(base_url: str) -> None:
