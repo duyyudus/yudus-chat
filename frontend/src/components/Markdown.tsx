@@ -13,6 +13,7 @@ import { looksLikeFile, useFileLink } from "@/features/preview/store";
 import { linkCitations, type Sources } from "@/lib/citations";
 import { normalizeMathDelimiters } from "@/lib/mathDelimiters";
 import { remarkMathSyntax } from "@/lib/mathSyntax";
+import { isFullPath } from "@/lib/paths";
 import { CellText, Deleted, Emphasis, Strong, TableCell, TableHead } from "./Table";
 
 // Local models use `$x$` for inline maths, so it has to work next to `$` for money.
@@ -49,10 +50,15 @@ function InlineCode({ className, children }: HTMLAttributes<HTMLElement>) {
   const links = useFileLink();
   const style = `rounded bg-muted px-1.5 py-0.5 font-mono text-sm ${className ?? ""}`;
   const text = typeof children === "string" ? children : "";
-  if (!links || links.moved || !looksLikeFile(text)) {
-    const moved = links?.moved && looksLikeFile(text) ? links.moved : undefined;
+  // A full path is the same file whatever folder the chat works in.
+  const moved = links?.moved && !isFullPath(text.trim()) ? links.moved : undefined;
+  if (!links || moved || !looksLikeFile(text)) {
     return (
-      <code className={style} title={moved} data-streamdown="inline-code">
+      <code
+        className={style}
+        title={looksLikeFile(text) ? moved : undefined}
+        data-streamdown="inline-code"
+      >
         <CellText>{children}</CellText>
       </code>
     );

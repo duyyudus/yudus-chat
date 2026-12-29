@@ -8,6 +8,7 @@ interface DesktopApi {
   save_text(filename: string, text: string): Promise<string | null>;
   save_url(filename: string, urlPath: string): Promise<string | null>;
   pick_folder?(start: string): Promise<string | null>;
+  pick_file?(start: string): Promise<string | null>;
   attention?(): Promise<void>;
   zoom?(): Promise<number | null>;
   reset_zoom?(): Promise<number | null>;
@@ -33,6 +34,14 @@ export const canPickFolder = () => !!desktopApi()?.pick_folder;
 /** Ask for a folder, starting at `start`; null if cancelled or there's no dialog. */
 export async function pickFolder(start = ""): Promise<string | null> {
   return (await desktopApi()?.pick_folder?.(start)) ?? null;
+}
+
+/** Whether a file dialog is there, which gives a file's path (the desktop window). */
+export const canPickFile = () => !!desktopApi()?.pick_file;
+
+/** Ask for a file, starting in the folder `start`; null if cancelled or there's no dialog. */
+export async function pickFile(start = ""): Promise<string | null> {
+  return (await desktopApi()?.pick_file?.(start)) ?? null;
 }
 
 /** Flash the window's taskbar button until it is brought to the front (desktop window only). */

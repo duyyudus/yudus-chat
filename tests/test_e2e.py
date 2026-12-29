@@ -556,6 +556,23 @@ def test_documents_in_the_preview_pane(
         page.keyboard.press("Control+p")
         expect(page.get_by_label("File name")).to_be_focused()
 
+        # Any file on the computer, by its full path as Explorer copies it.
+        away = tmp_path_factory.mktemp("away") / "old notes.txt"
+        away.write_bytes("Café au lait".encode("cp1252"))
+        page.get_by_label("File name").fill(f'"{away}"')
+        page.keyboard.press("Enter")
+        expect(page.get_by_text("Café au lait")).to_be_visible()
+
+        # A page in the folder can't have the app look up files. (A picture's address is refused
+        # the same way, but the browser doesn't say with what status.)
+        (folder / "asks.html").write_text(
+            f"<iframe src='/api/chats/{chat}/preview?path=site.html'></iframe>"
+        )
+        page.keyboard.press("Control+p")
+        with page.expect_response(lambda r: "/preview?path=site.html" in r.url) as asked:
+            show("asks.html", None)
+        assert asked.value.status == 403
+
 
 def test_quote(base_url: str) -> None:
     from playwright.sync_api import expect

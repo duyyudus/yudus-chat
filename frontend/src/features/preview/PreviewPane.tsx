@@ -1,5 +1,6 @@
 /**
- * The preview pane beside the chat: one file of the chat's folder, shown as it is. HTML runs in
+ * The preview pane beside the chat: one file, of the chat's folder or elsewhere on the
+ * computer, shown as it is. HTML of the folder runs in
  * a sandboxed frame (its own opaque origin: it can't reach the app's API), images show as
  * images, PDF and Office files as a page made from them, Markdown rendered, other text highlighted. It asks every second or so whether the file
  * changed, and reloads when it did.

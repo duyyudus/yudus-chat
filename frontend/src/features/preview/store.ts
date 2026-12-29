@@ -2,15 +2,16 @@ import { createContext, useContext, useMemo } from "react";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { ApiError, apiGet } from "@/lib/api";
+import { isFullPath } from "@/lib/paths";
 import { within } from "@/lib/within";
 
-/** The pane beside the chat: which file of which chat's folder it shows, or whose browser, and
+/** The pane beside the chat: which file it shows (of the chat's folder, or elsewhere), or whose browser, and
  * how wide it is. */
 
 export type PreviewKind = "html" | "image" | "document" | "markdown" | "text" | "other";
 
 export interface PreviewInfo {
-  /** Relative to the chat's folder; a folder's `index.html` when a folder was asked for. */
+  /** Relative to the chat's folder, or the full path of a file elsewhere; a folder's `index.html` when a folder was asked for. */
   path: string;
   /** Where the file is served: `/preview/{chat}/{key}/{path}`, sandboxed. */
   url: string;
@@ -64,9 +65,21 @@ const getContent = <T>(
     stop,
   );
 
+/** Text as Windows programs save it too: UTF-16 with its mark, or, if it isn't UTF-8, the old
+ *  Western encoding. */
+export function decodeText(bytes: Uint8Array): string {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder("windows-1252").decode(bytes);
+  }
+}
+
 /** The content of a file, or an error that says why not. */
 export const getText = (info: PreviewInfo, stop?: AbortSignal) =>
-  getContent(info, (res) => res.text(), stop);
+  getContent(info, async (res) => decodeText(new Uint8Array(await res.arrayBuffer())), stop);
 export const getPicture = (info: PreviewInfo, stop?: AbortSignal) =>
   getContent(info, (res) => res.blob(), stop);
 
@@ -82,9 +95,10 @@ interface PreviewState {
   /** The chat whose browser the pane shows, in place of a file. */
   browser: string | null;
   width: number;
-  /** The file picker (any file of the folder), open for this chat. */
+  /** The file picker, open for this chat. */
   picker: string | null;
   setPicker: (chatId: string | null) => void;
+  /** `folder`: the one `path` is in. A full path is the same file whatever folder the chat has. */
   show: (chatId: string, path: string, folder?: string) => void;
   close: () => void;
   /** Only when the user asks: the model's browser works in the background. */
@@ -101,7 +115,11 @@ export const usePreview = create<PreviewState>()(
       width: PANE_WIDTH.default,
       picker: null,
       setPicker: (chatId) => set({ picker: chatId }),
-      show: (chatId, path, folder) => set({ target: { chatId, path, folder }, browser: null }),
+      show: (chatId, path, folder) =>
+        set({
+          target: { chatId, path, folder: isFullPath(path) ? undefined : folder },
+          browser: null,
+        }),
       close: () => set({ target: null }),
       showBrowser: (chatId) => set({ browser: chatId }),
       closeBrowser: () => set({ browser: null }),
@@ -113,7 +131,7 @@ export const usePreview = create<PreviewState>()(
 
 /** How files named here are opened. */
 export interface FileLinks {
-  /** Opens a file of the folder in the pane. */
+  /** Opens a file in the pane: of the folder, or elsewhere by its full path. */
   open: (path: string, folder?: string) => void;
   /** The folder the chat works in now, "" for its own. */
   current: string;
@@ -146,13 +164,17 @@ const SHOWN =
 /** Whether inline code in a reply (`site/index.html`) reads as a file to open. */
 export function looksLikeFile(text: string): boolean {
   const t = text.trim();
+  // Not a file on a server: asking for it signs in there, which one click shouldn't do.
+  if (/^[\\/]{2}/.test(t)) return false;
   if (!t || t.length > 200 || /\s/.test(t) || /^[a-z]+:\/\//i.test(t)) return false;
   return SHOWN.test(t) && !/[()<>{}"'`|*?]/.test(t);
 }
 
 /** The highlighting language for a file name: its extension, a few spelled out. */
 export function languageOf(path: string): string {
-  const ext = path.toLowerCase().split(".").pop() ?? "";
+  const name = path.toLowerCase().split(/[\\/]/).pop() ?? "";
+  if (!name.includes(".")) return "text";
+  const ext = name.split(".").pop() ?? "";
   const names: Record<string, string> = {
     py: "python",
     js: "javascript",
@@ -169,6 +191,15 @@ export function languageOf(path: string): string {
     csv: "text",
   };
   return names[ext] ?? ext;
+}
+
+/** What was typed in the picker, if it is a full path: without the quotes that Explorer's "Copy as
+ *  path" puts around it. */
+export function typedPath(query: string): string | null {
+  let path = query.trim();
+  // Only pairs: a name can end with an apostrophe.
+  while (/^(["']).*\1$/.test(path) && path.length > 1) path = path.slice(1, -1).trim();
+  return isFullPath(path) && path.length > 1 ? path : null;
 }
 
 /** How well a path matches one word of the query: higher is better, null if it doesn't. */

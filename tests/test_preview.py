@@ -6,6 +6,7 @@ import os
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -82,13 +83,136 @@ def test_what_each_file_is(client: TestClient, site: Path) -> None:
     assert _info(client, cid, str(site / "notes.md")).json()["path"] == "notes.md"
 
 
-def test_only_files_in_the_folder(client: TestClient, site: Path) -> None:
+def test_what_isnt_a_file(client: TestClient, site: Path) -> None:
     cid = _chat(client, site)
-    for path in ["../secret.txt", str(site.parent / "secret.txt"), "missing.html", "docs"]:
+    for path in ["missing.html", "docs", str(site.parent), str(site.parent / "missing.txt")]:
         assert _info(client, cid, path).status_code == 404, path
-    assert "outside the chat's folder" in _info(client, cid, "../secret.txt").json()["detail"]
     assert _info(client, _chat(client, None), "index.html").status_code == 404
     assert _info(client, "nope", "index.html").status_code == 404
+
+
+def test_files_outside_the_folder(client: TestClient, site: Path) -> None:
+    cid = _chat(client, site)
+    away = site.parent / "my files"
+    away.mkdir()
+    (away / "page.html").write_bytes(b"<script>1</script>")
+    (away / "notes.md").write_bytes(b"# Notes")
+    (away / "README").write_bytes(b"no extension")
+    (away / "export.reg").write_bytes("Windows".encode("utf-16"))
+    (away / "data.bin").write_bytes(b"\0\1\2")
+    (away / "big.html").write_bytes(b"x" * (preview.MAX_TEXT + 1))
+    kinds = {p.name: _info(client, cid, f'"{p}"').json()["kind"] for p in away.iterdir()}
+    assert kinds == {
+        "page.html": "text",
+        "notes.md": "markdown",
+        "README": "text",
+        "export.reg": "text",
+        "data.bin": "other",
+        "big.html": "other",
+    }
+    info = _info(client, cid, "../my files/README").json()
+    assert info["path"] == Path(os.path.realpath(away / "README")).as_posix()
+    assert client.get(info["url"]).content == b"no extension"
+    # HTML from elsewhere never runs, also not in a tab of its own.
+    (away / "pic.svg").write_bytes(b"<svg xmlns='http://www.w3.org/2000/svg'/>")
+    for name in ("page.html", "big.html", "pic.svg"):
+        url = _info(client, cid, str(away / name)).json()["url"]
+        res = client.get(url, headers={"Accept": "text/html"})
+        assert res.headers["content-type"].startswith("text/plain") or name == "pic.svg"
+        assert res.headers["content-security-policy"] == "sandbox"  # no scripts
+        assert res.content == (away / name).read_bytes()
+
+
+def test_a_key_opens_nothing_else_outside(client: TestClient, site: Path) -> None:
+    cid, other = _chat(client, site), _chat(client, site)
+    secret = site.parent / "secret.txt"
+    (site.parent / "more.txt").write_bytes(b"more")
+    one = _info(client, cid, str(secret)).json()["url"]
+    assert client.get(one).content == b"outside"
+    inside = _info(client, cid, "index.html").json()["url"]
+    own, folders = one.split("/")[3], inside.split("/")[3]
+    assert own != folders
+    # The folder's key, which its pages know, opens no file outside; a file's opens only that one.
+    assert client.get(one.replace(own, folders)).status_code == 404
+    assert client.get(one.replace("secret.txt", "more.txt")).status_code == 404
+    assert client.get(inside.replace(folders, own)).status_code == 404
+    assert client.get(one.replace(cid, other)).status_code == 404
+
+
+def test_the_apps_own_data_stays_closed(site: Path) -> None:
+    data = site.parent / "data"
+    data.mkdir()
+    app = create_app(static_dir=None, data_dir=data)
+    with TestClient(app, base_url="http://localhost") as c:
+        (data / "private.txt").write_bytes(b"x")
+        res = _info(c, _chat(c, site), str(data / "private.txt"))
+        assert res.status_code == 404 and "off limits" in res.json()["detail"]
+
+
+def test_a_file_that_cant_be_read(
+    client: TestClient, site: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names = ["locked", "a.txt", "a.pdf", "a.png", "a.html"]
+    cid = _chat(client, site)
+    urls = {}
+    for name in names:
+        (site.parent / name).write_bytes(b"x")
+        urls[name] = _info(client, cid, str(site.parent / name)).json()["url"]
+    urls["index.html"] = _info(client, cid, "index.html").json()["url"]
+
+    fails: list[type[OSError]] = [PermissionError]
+    really = Path.open
+
+    def denied(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path.name in urls:
+            raise fails[0](13, "no", str(path))
+        return really(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", denied)
+    monkeypatch.setattr(preview.time, "sleep", lambda _: None)
+    for error, status in ((PermissionError, 403), (FileNotFoundError, 404)):
+        fails[0] = error
+        for name, url in urls.items():
+            path = name if name == "index.html" else str(site.parent / name)
+            res = _info(client, cid, path)
+            assert res.status_code == status and "can't be read" in res.json()["detail"], name
+            assert client.get(url).status_code == status, name
+            assert client.get(url, params={"view": 1}).status_code == status, name
+
+
+def test_a_file_locked_for_a_moment(site: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    really, left = Path.open, [2]
+
+    def busy(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if left[0]:
+            left[0] -= 1
+            raise PermissionError(13, "busy", str(path))
+        return really(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", busy)
+    assert preview._head(site / "notes.md") == b"# Notes\n"
+
+
+def test_quotes_in_a_name(client: TestClient, site: Path) -> None:
+    cid = _chat(client, site)
+    for folder in (site, site.parent):
+        (folder / "bob").write_bytes(b"without")
+        (folder / "bob'").write_bytes(b"with")
+        for given in (str(folder / "bob'"), f'"{folder / "bob'"}"'):
+            info = _info(client, cid, given).json()
+            assert client.get(info["url"]).content == b"with"
+
+
+def test_a_files_key_stays_for_one_file(client: TestClient, site: Path, tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "page.html").write_bytes(b"<script>1</script>")
+    cid = _chat(client, site)
+    url = _info(client, cid, str(other / "page.html")).json()["url"]
+    client.patch(f"/api/chats/{cid}", json={"work_dir": str(other)})
+    res = client.get(url, headers={"Accept": "text/html"})
+    assert res.headers["content-type"].startswith("text/plain")
+    assert res.content == b"<script>1</script>"
 
 
 def test_files_are_served_sandboxed(client: TestClient, site: Path) -> None:

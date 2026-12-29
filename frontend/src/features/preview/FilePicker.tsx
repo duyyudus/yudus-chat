@@ -1,12 +1,13 @@
 /**
- * Quick open: any file of the chat's folder, found by typing part of its name, opens in the
- * preview pane. Ctrl+P, the eye button in the header, or the pane's own "Open a file" button.
+ * Quick open: any file of the chat's folder, found by typing part of its name, or any other on
+ * the computer, by its full path or picked in a dialog (desktop window), opens in the preview pane. Ctrl+P, the eye button in the header, or the pane's own "Open a file" button.
  */
 
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { PageIcon, SearchIcon } from "@/components/icons";
-import { getFolderFiles, rankFiles, usePreview } from "./store";
+import { canPickFile, pickFile } from "@/lib/desktop";
+import { getFolderFiles, rankFiles, typedPath, usePreview } from "./store";
 
 /** `folder`: the one the chat works in, "" for its own. */
 export function FilePicker({ chatId, folder }: { chatId: string | null; folder: string }) {
@@ -28,7 +29,13 @@ function Picker({ chatId, folder }: { chatId: string; folder: string }) {
     staleTime: 0,
     retry: false,
   });
-  const matches = useMemo(() => rankFiles(data?.files ?? [], query), [data, query]);
+  const typed = typedPath(query);
+  const matches = useMemo(
+    () => (typed ? [typed] : rankFiles(data?.files ?? [], query)),
+    [data, query, typed],
+  );
+  const [failed, setFailed] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
 
   useEffect(() => {
     list.current?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
@@ -38,6 +45,20 @@ function Picker({ chatId, folder }: { chatId: string; folder: string }) {
     if (!path) return;
     show(chatId, path, folder);
     close();
+  };
+
+  const browse = async () => {
+    setFailed(null);
+    setPicking(true);
+    try {
+      const picked = await pickFile(folder);
+      // Not if the picker was closed, or is another chat's, by now.
+      if (picked && usePreview.getState().picker === chatId) open(picked);
+    } catch (e) {
+      setFailed(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPicking(false);
+    }
   };
 
   const onKey = (e: React.KeyboardEvent) => {
@@ -58,7 +79,8 @@ function Picker({ chatId, folder }: { chatId: string; folder: string }) {
   };
 
   let note: string | null = null;
-  if (isLoading) note = "Loading the folder's files…";
+  if (typed) note = null;
+  else if (isLoading) note = "Loading the folder's files…";
   else if (error) note = error instanceof Error ? error.message : String(error);
   else if (data && data.files.length === 0) note = "The folder has no files.";
   else if (matches.length === 0) note = "No file matches.";
@@ -76,7 +98,7 @@ function Picker({ chatId, folder }: { chatId: string; folder: string }) {
         aria-label="Open a file in the preview"
         className="flex max-h-[70vh] w-[560px] max-w-full flex-col overflow-hidden rounded-2xl border border-border bg-surface shadow-[0_24px_64px_rgba(0,0,0,0.5)]"
       >
-        <label className="flex items-center gap-2.5 border-b border-surface-2 px-4">
+        <div className="flex items-center gap-2.5 border-b border-surface-2 px-4">
           <SearchIcon size={16} className="shrink-0 text-text-muted" />
           <input
             autoFocus
@@ -86,7 +108,7 @@ function Picker({ chatId, folder }: { chatId: string; folder: string }) {
               setActive(0);
             }}
             onKeyDown={onKey}
-            placeholder="Open a file in the preview…"
+            placeholder="Search the folder, or paste a file's full path…"
             aria-label="File name"
             role="combobox"
             aria-expanded="true"
@@ -94,7 +116,22 @@ function Picker({ chatId, folder }: { chatId: string; folder: string }) {
             aria-activedescendant={matches.length ? `file-picker-${active}` : undefined}
             className="h-12 min-w-0 flex-1 bg-transparent text-[14px] text-text outline-none placeholder:text-text-faint"
           />
-        </label>
+          {canPickFile() && (
+            <button
+              type="button"
+              disabled={picking}
+              onClick={() => void browse()}
+              className="h-[30px] shrink-0 rounded-lg border border-border px-2.5 text-[12.5px] text-text-soft hover:bg-surface-2 disabled:opacity-50"
+            >
+              Browse…
+            </button>
+          )}
+        </div>
+        {failed && (
+          <p role="alert" className="px-4 pt-3 text-[13px] text-danger">
+            {failed}
+          </p>
+        )}
         {note ? (
           <p className="px-4 py-5 text-[13px] text-text-muted">{note}</p>
         ) : (
@@ -105,7 +142,7 @@ function Picker({ chatId, folder }: { chatId: string; folder: string }) {
             className="min-h-0 flex-1 overflow-y-auto py-1.5"
           >
             {matches.map((path, i) => {
-              const slash = path.lastIndexOf("/");
+              const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
               return (
                 <li
                   key={path}
@@ -129,7 +166,7 @@ function Picker({ chatId, folder }: { chatId: string; folder: string }) {
             })}
           </ul>
         )}
-        {data?.truncated && (
+        {data?.truncated && !typed && (
           <p className="border-t border-surface-2 px-4 py-2 text-[11.5px] text-text-faint">
             Only the first {data.files.length.toLocaleString()} files are offered.
           </p>

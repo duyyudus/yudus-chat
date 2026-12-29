@@ -6,13 +6,15 @@ Two threats, two checks:
   `http://127.0.0.1:8765`. A plain cross-site request carries an `Origin` header, so one from
   another origin is refused. With **DNS rebinding** the page makes its own name resolve to
   127.0.0.1 and becomes "same origin"; its requests then carry that name in `Host`, so without
-  a token only loopback names are accepted as `Host`.
+  a token only loopback names are accepted as `Host`. Pictures, scripts and links of a page are
+  asked for without an `Origin`; there the browser says `Sec-Fetch-Site: cross-site`, which `/api`
+  refuses. That holds for the sandboxed pages of the preview too.
 - **Other machines.** Serving beyond loopback (`--host 0.0.0.0`) needs an access token. A
   browser signs in once by opening `/?token=…`, which sets an HttpOnly, SameSite=Strict cookie;
   scripts can send `Authorization: Bearer …` instead. Names on the LAN vary (IP, hostname), so
   with a token the `Host` check is left to the token: a rebinding page never has the cookie.
 
-One exception: `/preview/…` (routes/preview.py) serves a chat folder's files to the preview
+One exception: `/preview/…` (routes/preview.py) serves files to the preview
 pane. A key in the address stands in for the token there, and `Origin: null` (the sandboxed
 pages it serves) is let through, but only there.
 """
@@ -75,8 +77,8 @@ class AccessGuard:
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
         host = headers.get("host", "")
         is_api = scope["path"] == "/api" or scope["path"].startswith("/api/")
-        # Files of a chat's folder for the preview pane (routes/preview.py): the key in the
-        # address stands in for the token, and their pages are sandboxed (`Origin: null`).
+        # Files for the preview pane (routes/preview.py): the key in the address
+        # stands in for the token, and their pages are sandboxed (`Origin: null`).
         is_preview = scope["path"].startswith("/preview/")
 
         if not self.token and not _is_local_name(_hostname(host)):
@@ -91,6 +93,10 @@ class AccessGuard:
 
         origin = headers.get("origin")
         if origin is not None and not self._origin_ok(origin, host, is_preview):
+            await _deny(send, scope, 403, "Requests from other sites aren't allowed.", is_api)
+            return
+
+        if is_api and headers.get("sec-fetch-site") == "cross-site":
             await _deny(send, scope, 403, "Requests from other sites aren't allowed.", is_api)
             return
 

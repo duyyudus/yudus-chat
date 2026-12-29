@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { FileLinkContext } from "@/features/preview/store";
 import { toPlainText } from "@/lib/plainText";
 import { Markdown } from "./Markdown";
 
@@ -72,5 +73,20 @@ describe("Markdown citations", () => {
       expect(out).toContain('title="Bench | Analysis"');
       expect(out).toContain('href="https://a.org/x%7Cy"');
     }
+  });
+});
+
+describe("Markdown file names", () => {
+  it("opens a full path after the chat got another folder, but not a relative one", () => {
+    const links = { open: () => {}, current: "D:/b", folder: "D:/a", moved: "In D:/a." };
+    const out = (name: string) =>
+      renderToStaticMarkup(
+        <FileLinkContext.Provider value={links}>
+          <Markdown>{`See \`${name}\``}</Markdown>
+        </FileLinkContext.Provider>,
+      );
+    expect(out("C:\\logs\\app.log")).toContain('role="link"');
+    expect(out("logs/app.log")).not.toContain('role="link"');
+    expect(out("logs/app.log")).toContain('title="In D:/a."');
   });
 });

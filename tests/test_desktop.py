@@ -86,6 +86,23 @@ def test_save_cancelled_writes_nothing(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
+def test_pick_file(tmp_path: Path, monkeypatch) -> None:
+    asked: list[tuple[object, str]] = []
+    answers = iter([("C:/a.txt",), None])
+
+    def dialog(kind: object, directory: str) -> object:
+        asked.append((kind, directory))
+        return next(answers)
+
+    opens = SimpleNamespace(FileDialog=SimpleNamespace(OPEN="open"))
+    monkeypatch.setitem(sys.modules, "webview", opens)
+    api = desktop.DesktopApi("http://x")
+    api._window = SimpleNamespace(create_file_dialog=dialog)
+    assert api.pick_file(str(tmp_path)) == "C:/a.txt"
+    assert api.pick_file(str(tmp_path / "gone")) is None
+    assert asked == [("open", str(tmp_path)), ("open", "")]
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="the taskbar is flashed on Windows only")
 def test_attention_flashes_unless_in_front(monkeypatch) -> None:
     import ctypes

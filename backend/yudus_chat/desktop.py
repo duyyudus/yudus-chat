@@ -212,6 +212,16 @@ class DesktopApi:
             return None
         return result if isinstance(result, str) else result[0]
 
+    def pick_file(self, start: str = "") -> str | None:
+        """Ask for a file to show in the preview; returns its path, or None if cancelled."""
+        import webview
+
+        directory = start if isinstance(start, str) and start and Path(start).is_dir() else ""
+        result = self._window.create_file_dialog(webview.FileDialog.OPEN, directory=directory)
+        if not result:
+            return None
+        return result if isinstance(result, str) else result[0]
+
     def attention(self) -> None:
         """Flash the taskbar button until the window is brought to the front (Windows).
 

@@ -46,6 +46,16 @@ def test_cross_site_origin_is_refused(origin: str) -> None:
     assert res.json() == {"detail": "Requests from other sites aren't allowed."}
 
 
+def test_another_sites_pictures_and_links_get_nothing_from_the_api(spa: Path) -> None:
+    # Without an Origin: <img>, <script>, a link. Pages of the preview send the same.
+    c = client(spa)
+    assert c.get("/api/health", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    for site in ("same-origin", "none"):
+        assert c.get("/api/health", headers={"Sec-Fetch-Site": site}).status_code == 200
+    # A link elsewhere may still open the app.
+    assert c.get("/", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 200
+
+
 @pytest.mark.parametrize("origin", [LOCAL, "http://localhost:5173"])  # same origin; Vite dev proxy
 def test_local_origins_pass(origin: str) -> None:
     assert client().get("/api/health", headers={"Origin": origin}).status_code == 200
