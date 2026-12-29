@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from test_chats import LLM, FakeLLM, llm, send
+from test_chats import LLM, FakeLLM, delta, llm, send
 from test_tools import call_chunks
 from yudus_chat import last_prompt
 from yudus_chat.main import create_app
@@ -31,6 +31,8 @@ def test_the_latest_request_is_kept_as_it_was_sent(tmp_path: Path, llm: FakeLLM)
         assert prompt(chat) is None
         # With a tool round: the request that has its result is the latest.
         llm.reply(*call_chunks(("a", "calculate", {"expression": "1+1"})))
+        answer = {"choices": [], "usage": {"prompt_tokens": 9000, "completion_tokens": 1}}
+        llm.reply(delta(content="2"), answer)
         send(c, chat, "Sum?")
         assert len(llm.requests) == 2
         kept = prompt(chat)
@@ -39,6 +41,14 @@ def test_the_latest_request_is_kept_as_it_was_sent(tmp_path: Path, llm: FakeLLM)
         assert kept["request"]["messages"][0]["content"].startswith("Be kind.")
         assert kept["request"]["messages"][-1]["role"] == "tool"
         assert kept["message_id"] == c.get(f"/api/chats/{chat}").json()["active_leaf_id"]
+
+        # The tokens the server counted, shared out.
+        tokens = kept["tokens"]
+        assert tokens["total"] == pytest.approx(9000, rel=0.01)
+        assert len(tokens["messages"]) == len(kept["request"]["messages"])
+        assert len(tokens["tools"]) == len(kept["request"]["tools"])
+        shared = sum(tokens["messages"]) + sum(tokens["tools"])
+        assert shared == pytest.approx(9000, rel=0.02)
 
         # Also of a reply that failed.
         llm.replies.append(500)
@@ -75,7 +85,9 @@ def test_a_request_that_cannot_be_kept_does_not_matter(tmp_path: Path) -> None:
     assert last_prompt.load(tmp_path / "file") is None
 
 
-@pytest.mark.parametrize("text", ["", "[]", "{}", '{"request": []}', '{"request": {"model": "m"}}'])
+@pytest.mark.parametrize(
+    "text", ["", "[]", "{}", '{"request": []}', '{"request": {"messages": [1]}}']
+)
 def test_a_damaged_file_counts_as_none(tmp_path: Path, text: str) -> None:
     (tmp_path / last_prompt.SAVED).write_text(text)
     assert last_prompt.load(tmp_path) is None

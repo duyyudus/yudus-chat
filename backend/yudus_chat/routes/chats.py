@@ -46,6 +46,7 @@ from ..chat_store import (
     now,
     path_to,
 )
+from ..context_fit import from_stats
 from ..documents import MAX_DOCUMENT_BYTES, DocumentError, extract, is_scan, kind_of
 from ..generation import (
     THINK_MODES,
@@ -1185,13 +1186,18 @@ async def run_log(request: Request, chat_id: str, message_id: str) -> dict[str, 
 
 @router.get("/chats/{chat_id}/prompt")
 async def get_prompt(request: Request, chat_id: str) -> dict[str, Any]:
-    """The chat's latest request to the model, as it was sent (last_prompt.py). `prompt` is null
-    if none was kept."""
-    _, chat = await _find(request, chat_id)
+    """The chat's latest request to the model, as it was sent (last_prompt.py), and about how many
+    `tokens` its parts have. `prompt` is null if none was kept."""
+    store, chat = await _find(request, chat_id)
     files = _chats(request).files
     if files is None or chat.temporary:
         return {"prompt": None}
-    return {"prompt": await asyncio.to_thread(last_prompt.load, files.folder(chat.id))}
+    prompt = await asyncio.to_thread(last_prompt.load, files.folder(chat.id))
+    if prompt is None:
+        return {"prompt": None}
+    path = await history_for(store, chat.id, prompt.get("message_id") or "")
+    _, ratio = from_stats([m.stats or {} for m in path])
+    return {"prompt": {**prompt, "tokens": last_prompt.tokens(prompt["request"], ratio)}}
 
 
 ANSWERED = "This call has been answered already"

@@ -572,6 +572,8 @@ export interface SentPrompt {
     tools?: { function: { name: string; description?: string; parameters?: unknown } }[];
     [setting: string]: unknown;
   };
+  /** Estimates: of all, and of each message and tool in order. */
+  tokens: { total: number; messages: number[]; tools: number[] };
 }
 
 /** The chat's latest request to the model; null if none was kept. */

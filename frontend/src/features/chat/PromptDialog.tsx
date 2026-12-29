@@ -3,24 +3,24 @@ import { Modal, buttonSecondary } from "@/components/Dialog";
 import { ChevronDownIcon } from "@/components/icons";
 import { getPrompt, type SentPrompt } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
+import { formatTokens } from "@/lib/models";
 import { promptText, promptTitles } from "./prompt";
 import { useChat } from "./store";
 import { pathTo } from "./tree";
 
-const size = (n: number) => `${n.toLocaleString("en-US")} character${n === 1 ? "" : "s"}`;
+const size = (n: number) => `~${formatTokens(n)} token${n === 1 ? "" : "s"}`;
 
 /** Sections can be in sections, so what depends on `open` looks at its own one only. */
 function Section({
   title,
   text,
-  chars = text.length,
+  tokens,
   open,
   children,
 }: {
   title: string;
   text: string;
-  /** Its length as it was sent, if `text` is laid out for reading. */
-  chars?: number;
+  tokens?: number;
   open?: boolean;
   children?: ReactNode;
 }) {
@@ -31,7 +31,9 @@ function Section({
         <span className="min-w-0 flex-1 truncate text-text-muted [[open]>summary>&]:invisible">
           {text.slice(0, 200)}
         </span>
-        <span className="shrink-0 text-[12px] text-text-muted tabular-nums">{size(chars)}</span>
+        {tokens !== undefined && (
+          <span className="shrink-0 text-[12px] text-text-muted tabular-nums">{size(tokens)}</span>
+        )}
         <ChevronDownIcon
           size={14}
           className="shrink-0 text-text-muted [[open]>summary>&]:rotate-180"
@@ -51,24 +53,20 @@ const Prompt = memo(function Prompt({ prompt }: { prompt: SentPrompt }) {
   const titles = promptTitles(messages);
   return (
     <>
-      <Section
-        title="Settings"
-        text={JSON.stringify(settings, null, 2)}
-        chars={JSON.stringify(settings).length}
-      />
+      <Section title="Settings" text={JSON.stringify(settings, null, 2)} />
       {!!tools?.length && (
         <Section
           title={`Tools (${tools.length})`}
           text={tools.map((t) => t.function.name).join(", ")}
-          chars={JSON.stringify(tools).length}
+          tokens={prompt.tokens.tools.reduce((sum, n) => sum + n, 0)}
         >
           <div className="space-y-2 border-t border-border p-2.5">
-            {tools.map((t) => (
+            {tools.map((t, i) => (
               <Section
                 key={t.function.name}
                 title={t.function.name}
                 text={`${t.function.description ?? ""}\n\n${JSON.stringify(t.function.parameters ?? {}, null, 2)}`.trim()}
-                chars={JSON.stringify(t).length}
+                tokens={prompt.tokens.tools[i]}
               />
             ))}
           </div>
@@ -79,6 +77,7 @@ const Prompt = memo(function Prompt({ prompt }: { prompt: SentPrompt }) {
           key={i}
           title={titles[i]!}
           text={promptText(m)}
+          tokens={prompt.tokens.messages[i]}
           open={m.role === "system" || i === messages.length - 1}
         />
       ))}
@@ -131,7 +130,7 @@ export function PromptDialog({ chatId, onClose }: { chatId: string; onClose: () 
         {prompt && (
           <p className="mt-1 text-[13px] text-text-muted">
             The latest request in this chat, as sent to {prompt.request.model} on{" "}
-            {new Date(prompt.sent_at).toLocaleString()}.
+            {new Date(prompt.sent_at).toLocaleString()}: {size(prompt.tokens.total)}.
             {shownId &&
               shownId !== prompt.message_id &&
               " It was for another reply than the last one shown here."}

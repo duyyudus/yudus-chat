@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from . import atomic
+from .context_fit import CHARS_PER_TOKEN, message_chars, tools_chars
 
 SAVED = "last-prompt.json"
 _DATA_URL = re.compile(r"data:([^;,]*)[^,]*,")
@@ -55,5 +56,19 @@ def load(folder: Path) -> dict[str, Any] | None:
     except (OSError, ValueError):
         return None
     request = data.get("request") if isinstance(data, dict) else None
-    whole = isinstance(request, dict) and isinstance(request.get("messages"), list)
+    messages = request.get("messages") if isinstance(request, dict) else None
+    whole = isinstance(messages, list) and all(isinstance(m, dict) for m in messages)
     return data if whole else None
+
+
+def tokens(request: dict[str, Any], chars_per_token: float | None) -> dict[str, Any]:
+    """About how many tokens each message and tool takes, in order. The server only counts the
+    whole request, so that is shared out by characters, as for the context meter."""
+    ratio = chars_per_token or CHARS_PER_TOKEN
+    messages = [message_chars(m) for m in request["messages"]]
+    specs = request.get("tools") or []
+    return {
+        "total": round((sum(messages) + tools_chars(specs)) / ratio),
+        "messages": [round(n / ratio) for n in messages],
+        "tools": [round(tools_chars([t]) / ratio) for t in specs],
+    }
