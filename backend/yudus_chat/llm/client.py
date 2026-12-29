@@ -306,6 +306,11 @@ def timeout_message(first: bool, seconds: float) -> str:
     )
 
 
+def streaming_body(body: dict[str, Any]) -> dict[str, Any]:
+    """The request `stream_chat` sends for `body`."""
+    return {**body, "stream": True, "stream_options": {"include_usage": True}}
+
+
 async def stream_chat(
     client: httpx.AsyncClient,
     ep: Endpoint,
@@ -323,7 +328,7 @@ async def stream_chat(
     (or of the last `prompt_progress`, from servers that report it), or if the server then
     sends nothing for `idle_timeout` seconds.
     """
-    body = {**body, "stream": True, "stream_options": {"include_usage": True}}
+    body = streaming_body(body)
     url = f"{api_base(ep.base_url)}/chat/completions"
     turn = _Turn(text_tools)
     loop = asyncio.get_running_loop()

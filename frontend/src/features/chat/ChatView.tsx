@@ -7,6 +7,7 @@ import { Menu, MenuItem, Modal, buttonPrimary, buttonSecondary } from "@/compone
 import {
   ArrowDownIcon,
   ChatBubbleIcon,
+  CodeIcon,
   DashedBubbleIcon,
   DotsIcon,
   DownloadIcon,
@@ -33,6 +34,7 @@ import {
 } from "./actions";
 import { ChatSettingsPanel } from "./ChatSettings";
 import { FolderChip } from "./WorkFolder";
+import { PromptDialog } from "./PromptDialog";
 import { ModelPicker } from "./ModelPicker";
 import { SelectionMenu } from "./SideQuestion";
 import { useChat, useSelection } from "./store";
@@ -238,6 +240,9 @@ function HeaderActions({
   const hasBrowser = tools?.some((t) => t.name === "browser_open" && t.available) ?? false;
   const [menu, setMenu] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  const [inspecting, setInspecting] = useState<string | null>(null);
+  // Left the chat: coming back to it doesn't open the dialog again.
+  if (inspecting && inspecting !== chat?.id) setInspecting(null);
   const keepState = useChat((s) => s.keepState);
   const [keepFailed, setKeepFailed] = useState<{ chatId: string; why: string } | null>(null);
   const keepErr = keepFailed && keepFailed.chatId === chat?.id ? keepFailed.why : null;
@@ -372,6 +377,14 @@ function HeaderActions({
               <DownloadIcon size={15} /> Export as Markdown
             </MenuItem>
             <MenuItem
+              onClick={() => {
+                setMenu(false);
+                setInspecting(chat.id);
+              }}
+            >
+              <CodeIcon size={15} /> Inspect prompt
+            </MenuItem>
+            <MenuItem
               disabled={streaming || !!continuing}
               onClick={() => {
                 setMenu(false);
@@ -405,6 +418,11 @@ function HeaderActions({
         chat &&
         createPortal(
           <RenameDialog chatId={chat.id} title={chat.title} onClose={() => setRenaming(false)} />,
+          document.body,
+        )}
+      {inspecting &&
+        createPortal(
+          <PromptDialog chatId={inspecting} onClose={() => setInspecting(null)} />,
           document.body,
         )}
     </div>

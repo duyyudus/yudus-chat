@@ -47,7 +47,7 @@ from .context_fit import WORTH_SUMMARY, ContextFit, message_chars, tools_chars
 from .endpoint_store import Endpoint
 from .image_metadata import clean_url
 from .lifecycle import Phase, Run
-from .llm.client import ContextFullError, UpstreamError, new_call_id, stream_chat
+from .llm.client import ContextFullError, UpstreamError, new_call_id, stream_chat, streaming_body
 from .settle import finished
 from .tools.registry import (
     ArgumentError,
@@ -504,6 +504,7 @@ async def run_loop(
     fit: ContextFit | None = None,
     compact: Callable[[list[dict[str, Any]], int], Awaitable[str | None]] | None = None,
     run: Run | None = None,
+    sending: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
 ) -> str:
     """Stream the reply, running tool calls between rounds. Returns the finish reason.
 
@@ -518,6 +519,7 @@ async def run_loop(
     `compact`: summarises the messages it gets, when leaving out results isn't enough. The number
     says how many of this reply's oldest open rounds are among them. None if it can't.
     `run`: is told the phase the reply is in and what happens (lifecycle.py).
+    `sending`: gets each request just before it is sent.
     Raises UpstreamError; cancelling stops the stream and any running tool, and returns only when
     nothing runs any more.
     """
@@ -677,6 +679,8 @@ async def run_loop(
         calls: list[dict[str, Any]] = []
         streamed = False
         fit.sending(request, len(messages) - conversation)
+        if sending:
+            await sending(streaming_body(request))
         sent = time.perf_counter()
         run.record("request", round=len(state.rounds), messages=len(messages), left_out=trimmed)
         try:

@@ -403,7 +403,11 @@ async def test_files_python_makes_can_be_downloaded(client: TestClient, tmp_path
 
     # Not what the app keeps there, and nothing outside.
     (folder / "folder-context.json").write_text("{}")
+    being_written = ".last-prompt.json.0123abcd.tmp"
+    for name in ("last-prompt.json", being_written):
+        (folder / name).write_text("{}")
     outside = ["uploads/in.csv", "folder-context.json", "../../yudus-chat.sqlite3", "out", "no.csv"]
+    outside += ["last-prompt.json", being_written]
     for path in [*outside, "", str(tmp_path), "out/../uploads/in.csv"]:
         assert client.get(url, params={"path": path}).status_code == 404, path
 

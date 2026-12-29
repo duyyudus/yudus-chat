@@ -551,6 +551,33 @@ export interface Compaction {
   after?: number;
 }
 
+type PromptPart = { type: string; text?: string; image_url?: { url: string } };
+
+export interface PromptMessage {
+  role: string;
+  content?: string | PromptPart[] | null;
+  reasoning_content?: string;
+  tool_calls?: { id: string; function: { name: string; arguments: string } }[];
+  tool_call_id?: string;
+}
+
+/** A request to the model as it was sent, except that pictures are only named. */
+export interface SentPrompt {
+  /** The reply it was for. */
+  message_id: string;
+  sent_at: string;
+  request: {
+    model: string;
+    messages: PromptMessage[];
+    tools?: { function: { name: string; description?: string; parameters?: unknown } }[];
+    [setting: string]: unknown;
+  };
+}
+
+/** The chat's latest request to the model; null if none was kept. */
+export const getPrompt = (id: string) =>
+  apiGet<{ prompt: SentPrompt | null }>(`/chats/${id}/prompt`);
+
 /** A summary of the chat's active branch, to start a new chat from. Can take a while. */
 export const summarizeChat = (id: string) =>
   apiPost<{ summary: string; title: string }>(`/chats/${id}/summary`);

@@ -29,7 +29,7 @@ from weakref import WeakValueDictionary
 
 import httpx
 
-from . import compact, documents, skills
+from . import compact, documents, last_prompt, skills
 from .agent_loop import Approvals, ReplyState, is_uncertain, round_messages, run_loop
 from .browser import ChatBrowser
 from .chat_files import UPLOADS, safe_name
@@ -1252,6 +1252,10 @@ async def run_reply(
                 seconds=float((settings.get("timeouts") or {}).get("first_token") or 600),
             )
 
+        async def keep_request(request: dict[str, Any]) -> None:
+            if own_place is not None:
+                await to_end(last_prompt.save, own_place, reply.id, now(), request)
+
         fit = ContextFit(
             (model_info or {}).get("context_len"), left_out, chars_per_token, forget_instructions
         )
@@ -1275,6 +1279,7 @@ async def run_reply(
             fit=fit,
             compact=summarise,
             run=run,
+            sending=keep_request,
         )
 
     # From here to `gen.over()`, whatever goes wrong ends in a reply that says so.

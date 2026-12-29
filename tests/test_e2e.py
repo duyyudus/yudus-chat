@@ -427,6 +427,25 @@ def test_conveniences(base_url: str) -> None:
         expect(box).to_be_focused()
 
         page.get_by_role("button", name="Chat options").click()
+        page.get_by_role("menuitem", name="Inspect prompt").click()
+        dialog = page.get_by_role("dialog", name="Prompt")
+        expect(dialog).to_contain_text("as sent to other-model")
+        expect(dialog.locator("pre").last).to_have_text("slow question")
+        # Open, the list of tools still shows what each one in it is.
+        dialog.locator("summary", has_text="Tools (").click()
+        first = dialog.locator("details details").first
+        expect(first.locator("summary > span").nth(1)).to_be_visible()
+        first.locator("summary").click()
+        expect(first.locator("summary > span").nth(1)).to_be_hidden()
+        # Leaving the chat closes it for good.
+        page.go_back()
+        expect(dialog).to_have_count(0)
+        page.go_forward()
+        expect(page.get_by_role("button", name="Chat options")).to_be_visible()
+        expect(reply).to_be_visible()
+        expect(dialog).to_have_count(0)
+
+        page.get_by_role("button", name="Chat options").click()
         page.get_by_role("menuitem", name="Pin").click()
         expect(nav.get_by_role("heading", name="Pinned")).to_be_visible()
         if path := os.environ.get("E2E_SCREENSHOT"):

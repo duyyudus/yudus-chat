@@ -6,6 +6,10 @@ The reports of the 32 reliability reviews aren't kept as files. Each is in git: 
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-29: Inspect prompt
+
+The chat's menu has "Inspect prompt": the latest request to the model, whole, as it was sent. Chats from before this have none until their next message. Each request is now also written to the chat's folder (`last-prompt.json`), one file per chat.
+
 ## 2026-12-29: Less personal data in requests
 
 With a cloud provider, requests had things in them that the model has no use for: full paths, and with them the user's name on Windows, in every saved chat; and what a camera writes into a photo (place, time, device), in photos up to 2048 px and in all that `read_file` opened.

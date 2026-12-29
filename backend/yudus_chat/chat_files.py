@@ -26,6 +26,7 @@ from typing import Any
 
 import aiosqlite
 
+from .atomic import is_temporary
 from .documents import kind_of
 
 log = logging.getLogger("yudus_chat.files")
@@ -35,7 +36,7 @@ UPLOADS = "uploads"
 TOOL_IMAGES = "tool-images"
 WORKSPACE = "workspace"
 # What the app itself keeps in a chat's folder; anything else there was made for the user.
-OWN_NAMES = {UPLOADS, TOOL_IMAGES, "checkpoints", "folder-context.json"}
+OWN_NAMES = {UPLOADS, TOOL_IMAGES, "checkpoints", "folder-context.json", "last-prompt.json"}
 IMAGE_TYPES = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -47,6 +48,12 @@ IMAGE_TYPES = {
 _EXTENSIONS = {mime: ext for ext, mime in IMAGE_TYPES.items() if ext != ".jpeg"}
 _IMAGE_FILE = re.compile(r"[0-9a-f]{32}(\.[a-z]+)")
 _RESERVED = re.compile(r"(con|prn|aux|nul|com\d|lpt\d)(\..*)?", re.I)
+
+
+def is_own(name: str) -> bool:
+    """Whether something in a chat's folder is the app's own. Its files are written beside
+    themselves first, also while the chat is copied."""
+    return name.lower() in OWN_NAMES or is_temporary(name)
 
 
 def safe_name(name: str, mime: str = "") -> str:
@@ -169,7 +176,7 @@ class ChatFiles:
         if work.is_dir():
             return work
         found = list(folder.iterdir()) if folder.is_dir() else []
-        old = [p for p in found if p.name.lower() not in OWN_NAMES]
+        old = [p for p in found if not is_own(p.name)]
         work.mkdir(parents=True, exist_ok=True)
         for p in old:
             try:
@@ -192,7 +199,7 @@ class ChatFiles:
                     (new / sub).mkdir(parents=True, exist_ok=True)
                     shutil.copy2(old / sub / name, new / sub / name)
         # From before chats had a workspace, there may be files that belong in it.
-        if any(p.name.lower() not in OWN_NAMES for p in old.iterdir()):
+        if any(not is_own(p.name) for p in old.iterdir()):
             work = self.workspace(source)
             shutil.copytree(work, new / WORKSPACE, symlinks=True, ignore=_links)
 
@@ -209,7 +216,7 @@ class ChatFiles:
             inside = real.relative_to(root)
         except (OSError, ValueError):
             return None
-        if not real.is_file() or inside.parts[0].lower() in OWN_NAMES:
+        if not real.is_file() or is_own(inside.parts[0]):
             return None
         return real
 

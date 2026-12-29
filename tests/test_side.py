@@ -207,7 +207,13 @@ def test_the_request_begins_as_the_main_chats(tmp_path: Path, kind: str) -> None
         (project / "AGENTS.md").write_text("Use spaces.")
         send(main, "Two")
         before = fake.requests[-1]
-        saved = {p: p.read_bytes() for p in tmp_path.rglob("folder-context.json")}
+
+        def kept() -> dict[Path, bytes]:
+            files = ("folder-context.json", "last-prompt.json")
+            return {p: p.read_bytes() for name in files for p in tmp_path.rglob(name)}
+
+        saved = kept()
+        assert any(p.name == "last-prompt.json" for p in saved) == (kind != "temporary")
 
         leaf = c.get(f"/api/chats/{main}").json()["active_leaf_id"]
         side = make(side={"chat_id": main, "message_id": leaf, "quote": "ok"})
@@ -245,9 +251,11 @@ def test_the_request_begins_as_the_main_chats(tmp_path: Path, kind: str) -> None
         # The next question goes on from there, and so does the main chat.
         send(side, "And?")
         assert fake.requests[-1]["messages"][: n + 1] == first["messages"][: n + 1]
+        assert kept() == saved
         send(main, "Three")
         assert fake.requests[-1]["messages"][:n] == before["messages"]
-        assert {p: p.read_bytes() for p in tmp_path.rglob("folder-context.json")} == saved
+        contexts = {p: b for p, b in saved.items() if p.name == "folder-context.json"}
+        assert contexts.items() <= kept().items()
 
 
 def book(value: int) -> bytes:

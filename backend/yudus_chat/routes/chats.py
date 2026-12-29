@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from .. import (
     checkpoints,
     endpoint_store,
+    last_prompt,
     model_store,
     settings_store,
     side,
@@ -1180,6 +1181,17 @@ async def run_log(request: Request, chat_id: str, message_id: str) -> dict[str, 
             for at, event, data in await store.events(chat_id, message_id)
         ],
     }
+
+
+@router.get("/chats/{chat_id}/prompt")
+async def get_prompt(request: Request, chat_id: str) -> dict[str, Any]:
+    """The chat's latest request to the model, as it was sent (last_prompt.py). `prompt` is null
+    if none was kept."""
+    _, chat = await _find(request, chat_id)
+    files = _chats(request).files
+    if files is None or chat.temporary:
+        return {"prompt": None}
+    return {"prompt": await asyncio.to_thread(last_prompt.load, files.folder(chat.id))}
 
 
 ANSWERED = "This call has been answered already"

@@ -220,10 +220,16 @@ def test_in_a_picked_folder(client: TestClient, chat: str, llm, tmp_path: Path) 
     prompt = llm.requests[-1]["messages"][0]["content"]
     (work / "later.txt").write_text("x")
 
-    new = fork(client, chat, get(client, chat)["active_leaf_id"])["id"]
+    # A later reply may be saving its request just then.
     files = client.app.state.chats.files
-    for i in (chat, new):  # neither gets a workspace it has no use for
-        assert names(files.folder(i)) == ["folder-context.json"]
+    being_written = files.folder(chat) / ".last-prompt.json.0123abcd.tmp"
+    being_written.write_text("{")
+    new = fork(client, chat, get(client, chat)["active_leaf_id"])["id"]
+    being_written.unlink()  # still where it was
+    kept = ["folder-context.json"]
+    # Neither gets a workspace it has no use for.
+    for i, there in ((chat, [*kept, "last-prompt.json"]), (new, kept)):
+        assert names(files.folder(i)) == there
         assert not (files.folder(i) / "workspace").exists()
     send(client, new, "go on")
     assert llm.requests[-1]["messages"][0]["content"] == prompt
