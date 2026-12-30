@@ -103,7 +103,7 @@ The schema is in `db.py` (`MIGRATIONS`, versioned by `PRAGMA user_version`; appe
 - **A reply is one assistant message**, however many tool rounds it takes. Each round that ended in tool calls is kept in `tool_calls_json` as `{content, reasoning, think_ms, calls}`; the last round's text is the message's content. Going back to the model, rounds become `assistant(tool_calls)` + `tool` messages. This keeps the tree and regenerate simple.
 - **Chat folders** (`chat_files.py`). Each saved chat has `<data dir>/chats/<chat id>`: `uploads/` (attached files, under their own names; a document itself, and its text as `name.pdf.txt`), `tool-images/` (images tools returned), `checkpoints/` (files as they were before a reply changed them, for undo), `folder-context.json` (the folder's context for the prompt), `last-prompt.json` (the latest request to the model) and `workspace/`, the chat's own working folder. Files `run_python` wrote before there was a workspace are moved into it when it is made. The database has the names. Only made when there is something to put in it. Files from before this are moved out of the database at startup, each written before its row changes.
 - **Working folder** (`chats.work_dir`, `work_dir.py`): the absolute, resolved path of a folder the user picked for the chat, or null: then it works in its own `workspace/`, with the same tools. Saved chats only: a temporary or side chat can't have one, since nothing of them is meant to stay on disk. A path must be a folder that exists and isn't in the data folder. It is in an export but not taken from an import, since a backup could come from anywhere.
-- **Per-browser choices** (theme, reply font and size, chat width, notifications, last model) live in the browser's localStorage, not in the database. The theme is applied before the first paint.
+- **Per-browser choices** (theme, mode, reply font and size, chat width, notifications, last model) live in the browser's localStorage, not in the database. The theme is applied before the first paint.
 
 ### Forking a chat
 "Fork into a new chat" under a reply (`POST /chats/{id}/fork`) makes a saved chat, "… (fork)", with the messages that lead to that reply, and opens it. Other versions of them stay behind, and the first chat doesn't change; it may be writing a later reply meanwhile.
@@ -419,7 +419,7 @@ Three screens: conversation, new chat, settings (Endpoints, Models, Tools, Chat 
 - **Streaming:** `fetch` with an SSE parser (`EventSource` can't POST), applied once per animation frame. The view follows the reply only while the user is at the bottom.
 
 ### Look
-Warm dark by default; light is the same roles on ivory. Tokens for both are in `frontend/src/styles/index.css`:
+Two color themes, Ayu (the default) and Claude, each with a dark (the default) and a light mode; System follows the OS. `data-palette` and `data-theme` on `<html>` pick the colors, and code blocks take the matching Shiki themes (`Markdown.tsx`). A new theme needs both modes. On a solid accent use `on-accent`, not white: Ayu's accent is yellow. Tokens are in `frontend/src/styles/index.css`; Claude's:
 
 | Token | Dark | Light | Use |
 |---|---|---|---|
@@ -433,6 +433,7 @@ Warm dark by default; light is the same roles on ivory. Tokens for both are in `
 | `text-muted` | `#A8A69C` | `#5E5D58` | Secondary |
 | `text-faint` | `#8C8A80` | `#83827C` | Labels, meta |
 | `accent` | `#D97757` | `#C96442` | Send, toggles |
+| `on-accent` | `#FFFFFF` | `#FFFFFF` | Text and icons on the accent |
 | `link` | `#E8A386` | `#B4532F` | Links, citations |
 
 Source Serif 4 for replies (or sans, a setting), Inter for the interface, JetBrains Mono for code. They are free fonts in the roles claude.ai gives its own. They are bundled, so nothing is fetched at runtime.

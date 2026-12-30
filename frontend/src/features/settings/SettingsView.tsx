@@ -21,6 +21,7 @@ import {
   CHAT_WIDTHS,
   REPLY_SIZES,
   type ReplyFont,
+  type Palette,
   type Theme,
 } from "@/app/appearance";
 import { MOD } from "@/app/shortcuts";
@@ -246,7 +247,7 @@ function ScanPanel({ onClose }: { onClose: () => void }) {
                   type="button"
                   disabled={adding !== null}
                   onClick={() => void add(r)}
-                  className="h-8 rounded-lg bg-accent px-3 text-[13px] font-medium text-white hover:brightness-110 disabled:opacity-50"
+                  className="h-8 rounded-lg bg-accent px-3 text-[13px] font-medium text-on-accent hover:brightness-110 disabled:opacity-50"
                 >
                   {adding === r.base_url ? "Adding…" : "Add"}
                 </button>
@@ -299,7 +300,7 @@ function EndpointsSection() {
             <button
               type="button"
               onClick={() => setAdding(true)}
-              className="h-9 rounded-lg bg-accent px-3.5 text-[13px] font-medium text-white hover:brightness-110"
+              className="h-9 rounded-lg bg-accent px-3.5 text-[13px] font-medium text-on-accent hover:brightness-110"
             >
               Add endpoint
             </button>
@@ -431,7 +432,7 @@ function AddEndpoint({ onDone }: { onDone: () => void }) {
         <button
           type="submit"
           disabled={busy || !baseUrl.trim()}
-          className="h-8 rounded-lg bg-accent px-3 text-[13px] font-medium text-white hover:brightness-110 disabled:opacity-50"
+          className="h-8 rounded-lg bg-accent px-3 text-[13px] font-medium text-on-accent hover:brightness-110 disabled:opacity-50"
         >
           {busy ? "Adding…" : "Add"}
         </button>
@@ -1050,6 +1051,10 @@ function DefaultsSection() {
   );
 }
 
+const PALETTES: [Palette, string][] = [
+  ["claude", "Claude"],
+  ["ayu", "Ayu"],
+];
 const THEMES: [Theme, string][] = [
   ["dark", "Dark"],
   ["light", "Light"],
@@ -1094,12 +1099,20 @@ function Segmented<T extends string>({
 }
 
 function AppearanceRows() {
-  const { theme, replyFont, replySize, chatWidth, set } = useAppearance();
+  const { palette, theme, replyFont, replySize, chatWidth, set } = useAppearance();
   return (
     <>
-      <SettingRow title="Theme" sub="Warm dark by default; System follows your OS.">
+      <SettingRow title="Theme" sub="The app's colors, and those of code in replies.">
         <Segmented
           label="Theme"
+          options={PALETTES}
+          value={palette}
+          onChange={(p) => set({ palette: p })}
+        />
+      </SettingRow>
+      <SettingRow title="Mode" sub="Dark by default; System follows your OS.">
+        <Segmented
+          label="Mode"
           options={THEMES}
           value={theme}
           onChange={(t) => set({ theme: t })}

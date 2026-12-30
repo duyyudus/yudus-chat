@@ -2,10 +2,13 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
 /**
- * Theme, reply font and chat width. Kept in this browser (localStorage), not on the backend: it is applied
+ * Color theme, light or dark, reply font and chat width. Kept in this browser (localStorage), not on the backend: it is applied
  * before the first paint (see index.html), so there is no flash of the wrong theme.
  */
 
+/** The color theme. Each has dark and light colors in styles/index.css, so "system" works in all. */
+export type Palette = "claude" | "ayu";
+/** Which of the palette's two sets of colors. */
 export type Theme = "dark" | "light" | "system";
 export type ReplyFont = "serif" | "sans";
 
@@ -15,6 +18,7 @@ export const CHAT_WIDTHS = { min: 600, max: 1600, default: 760 };
 export const STORAGE_KEY = "yudus.appearance";
 
 interface Look {
+  palette: Palette;
   theme: Theme;
   replyFont: ReplyFont;
   replySize: number;
@@ -28,6 +32,7 @@ interface Appearance extends Look {
 export const useAppearance = create<Appearance>()(
   persist(
     (set) => ({
+      palette: "ayu",
       theme: "dark",
       replyFont: "serif",
       replySize: REPLY_SIZES.default,
@@ -49,6 +54,7 @@ export function resolveTheme(theme: Theme): "dark" | "light" {
 export function applyAppearance(a: Look) {
   const root = document.documentElement;
   const theme = resolveTheme(a.theme);
+  root.dataset.palette = a.palette;
   root.dataset.theme = theme;
   root.style.colorScheme = theme;
   root.dataset.replyFont = a.replyFont;

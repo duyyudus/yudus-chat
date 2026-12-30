@@ -453,7 +453,7 @@ export function ApprovalBar({
         type="button"
         disabled={unknown || tooSoon}
         onClick={() => void answer(call.id, true, false, checked)}
-        className={`${btn} bg-accent text-white hover:brightness-110`}
+        className={`${btn} bg-accent text-on-accent hover:brightness-110`}
       >
         Run
       </button>

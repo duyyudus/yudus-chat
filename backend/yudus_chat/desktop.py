@@ -30,7 +30,7 @@ log = logging.getLogger("yudus_chat.desktop")
 TITLE = "Yudus Chat"
 DEFAULT_SIZE = (1280, 840)
 MIN_SIZE = (720, 520)
-BACKGROUND = "#262624"  # theme `bg`, so the window doesn't flash white before the first paint
+BACKGROUND = "#10141c"  # default theme's `bg`, so there is no white flash before the first paint
 STATE_FILE = "window.json"
 
 

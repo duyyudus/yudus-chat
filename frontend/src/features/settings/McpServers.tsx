@@ -464,7 +464,7 @@ function ServerForm({
         <button
           type="submit"
           disabled={busy || !name.trim()}
-          className="h-8 rounded-lg bg-accent px-3 text-[13px] text-white hover:brightness-110 disabled:opacity-50"
+          className="h-8 rounded-lg bg-accent px-3 text-[13px] text-on-accent hover:brightness-110 disabled:opacity-50"
         >
           {busy ? "Saving…" : server ? "Save" : "Add server"}
         </button>
@@ -536,7 +536,7 @@ function ImportForm({ onCancel, onDone }: { onCancel: () => void; onDone: () => 
           type="button"
           onClick={() => void submit()}
           disabled={busy || !text.trim()}
-          className="h-8 rounded-lg bg-accent px-3 text-[13px] text-white hover:brightness-110 disabled:opacity-50"
+          className="h-8 rounded-lg bg-accent px-3 text-[13px] text-on-accent hover:brightness-110 disabled:opacity-50"
         >
           {busy ? "Adding…" : "Add servers"}
         </button>

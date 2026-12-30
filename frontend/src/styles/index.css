@@ -8,7 +8,8 @@
 /* streamdown's code blocks pick their Shiki colours with `dark:`. */
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
-/* Theme tokens, also listed in docs/BRIEF.md §8. Dark is the default. */
+/* Theme tokens, also listed in docs/BRIEF.md §8. These are Claude dark; the others
+   override them. */
 @theme static {
   --color-bg: #262624;
   --color-sidebar: #1f1e1d;
@@ -21,6 +22,8 @@
   --color-text-muted: #a8a69c;
   --color-text-faint: #8c8a80;
   --color-accent: #d97757;
+  /* Text and icons on a solid accent. */
+  --color-on-accent: #ffffff;
   /* Text on accent-tinted pills. */
   --color-accent-soft: #f2c2ac;
   --color-link: #e8a386;
@@ -43,7 +46,7 @@
     "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "Cascadia Code", monospace;
 }
 
-/* Light theme: the same roles on an ivory base. */
+/* Claude light: the same roles on an ivory base. */
 :root[data-theme="light"] {
   --color-bg: #faf9f5;
   --color-sidebar: #f3f1ea;
@@ -67,6 +70,48 @@
   --color-part-messages: #00b894;
   --color-part-replies: #f2a600;
   --color-part-tool-calls: #ee7fac;
+}
+
+/* Ayu: background, text and accent are the ones of its editor themes (github.com/ayu-theme); the
+   steps between are tuned for this app. The context meter keeps its colours. */
+:root[data-palette="ayu"] {
+  --color-bg: #10141c;
+  --color-sidebar: #0d1017;
+  --color-surface: #1a1f29;
+  --color-surface-2: #252b38;
+  --color-card: #141821;
+  --color-border: #2f3746;
+  --color-text: #bfbdb6;
+  --color-text-soft: #acadab;
+  --color-text-muted: #8b94a5;
+  --color-text-faint: #717c90;
+  --color-accent: #e6b450;
+  --color-on-accent: #10141c;
+  --color-accent-soft: #f0cd86;
+  --color-link: #e6b450;
+  --color-online: #70bf56;
+  --color-warn: #ff8f40;
+  --color-danger: #e06363;
+}
+/* Its own yellow and orange are too pale for text on white, so links are darker. */
+:root[data-palette="ayu"][data-theme="light"] {
+  --color-bg: #fcfcfc;
+  --color-sidebar: #f3f4f5;
+  --color-surface: #ffffff;
+  --color-surface-2: #e7e9ec;
+  --color-card: #f8f9fa;
+  --color-border: #d5d9de;
+  --color-text: #5c6166;
+  --color-text-soft: #62686f;
+  --color-text-muted: #69717c;
+  --color-text-faint: #7a8696;
+  --color-accent: #f29718;
+  --color-on-accent: #2e1c00;
+  --color-accent-soft: #8f5600;
+  --color-link: #a06000;
+  --color-online: #4a8c2a;
+  --color-warn: #b8620a;
+  --color-danger: #cf3f3f;
 }
 
 /* shadcn-style variables that streamdown's code blocks and tables read. */
@@ -105,6 +150,13 @@
 /* The user bubble sits on the page in light mode: tint it instead of white. */
 :root[data-theme="light"] .user-bubble {
   background: #f0eee6;
+}
+:root[data-palette="ayu"][data-theme="light"] .user-bubble {
+  background: #eff1f3;
+}
+/* With a pale accent, Chromium draws the rest of a slider or checkbox dark. */
+:root[data-palette="ayu"][data-theme="light"] input {
+  accent-color: #b87000;
 }
 
 html,

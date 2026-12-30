@@ -648,7 +648,7 @@ function PageQuestion({
           >
             Cancel
           </button>
-          <button type="submit" className={`${btn} bg-accent text-white hover:brightness-110`}>
+          <button type="submit" className={`${btn} bg-accent text-on-accent hover:brightness-110`}>
             OK
           </button>
         </div>

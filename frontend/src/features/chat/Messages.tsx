@@ -270,7 +270,7 @@ export function UserBubble({ message, branch, canEdit, onEdit }: UserProps) {
             type="button"
             onClick={submit}
             disabled={(!text.trim() && !hasFiles) || !canEdit}
-            className="h-8 rounded-lg bg-accent px-3 text-[13px] font-medium text-white hover:brightness-110 disabled:opacity-40"
+            className="h-8 rounded-lg bg-accent px-3 text-[13px] font-medium text-on-accent hover:brightness-110 disabled:opacity-40"
           >
             Send
           </button>

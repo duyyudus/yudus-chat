@@ -103,7 +103,7 @@ function AnswerForm({ call }: { call: ToolCall }) {
         <button
           type="submit"
           disabled={busy || !text}
-          className={`${btn} bg-accent text-white hover:brightness-110`}
+          className={`${btn} bg-accent text-on-accent hover:brightness-110`}
         >
           Answer
         </button>

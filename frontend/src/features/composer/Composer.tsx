@@ -145,7 +145,7 @@ function ToolSwitches({
                 <span
                   aria-hidden="true"
                   className={`flex size-4 shrink-0 items-center justify-center rounded border ${
-                    t.on ? "border-accent bg-accent text-white" : "border-border"
+                    t.on ? "border-accent bg-accent text-on-accent" : "border-border"
                   }`}
                 >
                   {t.on && <CheckIcon size={11} strokeWidth={3} />}
@@ -720,7 +720,7 @@ export function Composer({
             disabled={!canSend}
             aria-label="Send"
             data-tip="Send (Enter)"
-            className="ml-auto flex size-9 items-center justify-center rounded-[10px] bg-accent text-white hover:brightness-110 disabled:opacity-40"
+            className="ml-auto flex size-9 items-center justify-center rounded-[10px] bg-accent text-on-accent hover:brightness-110 disabled:opacity-40"
           >
             <ArrowUpIcon size={16} />
           </button>

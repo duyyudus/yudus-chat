@@ -49,7 +49,7 @@ export const buttonSecondary =
 export const buttonDanger =
   "h-9 rounded-[10px] bg-[#c9553f] px-4 text-[13.5px] font-medium text-white hover:brightness-110 disabled:opacity-50";
 export const buttonPrimary =
-  "h-9 rounded-[10px] bg-accent px-4 text-[13.5px] font-medium text-white hover:brightness-110 disabled:opacity-50";
+  "h-9 rounded-[10px] bg-accent px-4 text-[13.5px] font-medium text-on-accent hover:brightness-110 disabled:opacity-50";
 
 /** The app's single confirm dialog, driven by `useUi().askConfirm`. */
 export function ConfirmDialog() {

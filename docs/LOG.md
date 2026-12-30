@@ -6,6 +6,10 @@ The reports of the 32 reliability reviews aren't kept as files. Each is in git: 
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-30: Color themes
+
+Settings › Appearance has a theme picker: Ayu, now the default, and Claude (the colors so far). Who had chosen a mode keeps it, but gets Ayu too. Dark / Light / System is now called Mode and works in both. Ayu's light mode is made from Ayu Light, the official counterpart of Ayu Dark. Its accents are too pale for text on white, so links there are darker. Code in replies follows the theme.
+
 ## 2026-12-29: One + menu in the composer
 
 Attach files, Tools and Think moved from buttons under the message box into one `+` menu. The Web search button is gone: `web_search` and `fetch_page` are switched in Tools, each by itself. The box no longer shows how many tools are on or whether Think is set; the menu does.

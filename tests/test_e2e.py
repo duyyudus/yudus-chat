@@ -373,6 +373,43 @@ navigator.clipboard.writeText = async (t) => { window.copied.push(t); };
 """
 
 
+def test_color_themes(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url, DESKTOP) as page:
+        body = page.locator("body")
+        # Chosen before there were themes: the mode stays, in the default colors.
+        page.evaluate(
+            "localStorage.setItem('yudus.appearance',"
+            " JSON.stringify({state: {theme: 'light'}, version: 0}))"
+        )
+        page.reload()
+        nav = page.get_by_role("navigation")
+        nav.get_by_role("button", name="Settings").click()
+        page.get_by_role("button", name="Appearance & data").click()
+        themes = page.get_by_role("radiogroup", name="Theme")
+        modes = page.get_by_role("radiogroup", name="Mode")
+        expect(themes.get_by_role("radio", name="Ayu")).to_be_checked()
+        expect(modes.get_by_role("radio", name="Light")).to_be_checked()
+        expect(body).to_have_css("background-color", "rgb(252, 252, 252)")
+
+        themes.get_by_role("radio", name="Claude").click()
+        expect(body).to_have_css("background-color", "rgb(250, 249, 245)")
+        themes.get_by_role("radio", name="Ayu").click()
+        modes.get_by_role("radio", name="Dark").click()
+        expect(body).to_have_css("background-color", "rgb(16, 20, 28)")
+        modes.get_by_role("radio", name="System").click()
+        page.emulate_media(color_scheme="light")
+        expect(body).to_have_css("background-color", "rgb(252, 252, 252)")
+        page.emulate_media(color_scheme="dark")
+        expect(body).to_have_css("background-color", "rgb(16, 20, 28)")
+
+        # Set by index.html already, before the app's own script runs.
+        page.route("**/assets/*.js", lambda route: route.abort())
+        page.reload()
+        expect(body).to_have_css("background-color", "rgb(16, 20, 28)")
+
+
 def test_conveniences(base_url: str) -> None:
     from playwright.sync_api import expect
 
