@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
+import { useAppearance, type SideCorner } from "@/app/appearance";
 import { useUi } from "@/app/ui";
 import { ChatBubbleIcon, QuoteIcon, SlidersIcon, XIcon } from "@/components/icons";
 import { focusComposer, focusComposerEnd } from "@/lib/focus";
@@ -182,6 +183,7 @@ function placeInChat(
   popup: HTMLElement | null,
   moved: { x: number; y: number } | null,
   slot: number,
+  corner: SideCorner,
 ) {
   const pane = chatBox();
   // The size it was given, by the user too, not the one it may be kept to now.
@@ -191,7 +193,7 @@ function placeInChat(
   };
   return moved
     ? placePopup(pane, size, moved)
-    : startPopup(pane, size, slot, { width: WIDTH, height: HEIGHT });
+    : startPopup(pane, size, slot, { width: WIDTH, height: HEIGHT }, corner);
 }
 
 function Popup({
@@ -205,6 +207,7 @@ function Popup({
   several: boolean;
 }) {
   const { slot } = side;
+  const corner = useAppearance((s) => s.sideCorner);
   const { messageId, quote } = side.passage;
   const messages = useThisChat((s) => s.messages);
   const leafId = useThisChat((s) => s.leafId);
@@ -229,7 +232,7 @@ function Popup({
   const ready = !!findModel(data, selection?.endpointId, selection?.modelId);
   const { scrollRef, onScroll, stick } = useFollowScroll(path, null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [box, setBox] = useState(() => placeInChat(null, null, slot));
+  const [box, setBox] = useState(() => placeInChat(null, null, slot, corner));
   /** Where the user put it. It goes back there when the chat has room again. */
   const moved = useRef<{ x: number; y: number } | null>(null);
   const drag = useRef<{ dx: number; dy: number } | null>(null);
@@ -247,11 +250,11 @@ function Popup({
     const pane = chatPane();
     if (!shown || !pane) return;
     const observer = new ResizeObserver(() =>
-      setBox(placeInChat(rootRef.current, moved.current, slot)),
+      setBox(placeInChat(rootRef.current, moved.current, slot, corner)),
     );
     observer.observe(pane);
     return () => observer.disconnect();
-  }, [shown, slot]);
+  }, [shown, slot, corner]);
 
   const dismiss = () => {
     useSide.getState().close(side.seq);
@@ -297,7 +300,7 @@ function Popup({
         onPointerMove={(e) => {
           if (!drag.current) return;
           const at = { x: e.clientX - drag.current.dx, y: e.clientY - drag.current.dy };
-          const placed = placeInChat(rootRef.current, at, slot);
+          const placed = placeInChat(rootRef.current, at, slot, corner);
           moved.current = { x: placed.left, y: placed.top };
           setBox(placed);
         }}
@@ -386,7 +389,7 @@ function Popup({
           popup.style.width = `${right - left}px`;
           popup.style.height = `${height}px`;
           moved.current = { x: left, y: top };
-          setBox(placeInChat(popup, moved.current, slot));
+          setBox(placeInChat(popup, moved.current, slot, corner));
         }}
         onLostPointerCapture={() => (sizing.current = null)}
         className="absolute bottom-0 left-0 z-30 size-4 cursor-nesw-resize touch-none select-none text-text-faint"

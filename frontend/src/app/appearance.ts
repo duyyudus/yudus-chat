@@ -2,8 +2,9 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
 /**
- * Color theme, light or dark, reply font and chat width. Kept in this browser (localStorage), not on the backend: it is applied
- * before the first paint (see index.html), so there is no flash of the wrong theme.
+ * Color theme, light or dark, reply font, chat width and where side chats open. Kept in this browser
+ * (localStorage), not on the backend: the theme is applied before the first paint (see index.html),
+ * so there is no flash of the wrong one.
  */
 
 /** The color theme. Each has dark and light colors in styles/index.css, so "system" works in all. */
@@ -11,6 +12,8 @@ export type Palette = "claude" | "ayu";
 /** Which of the palette's two sets of colors. */
 export type Theme = "dark" | "light" | "system";
 export type ReplyFont = "serif" | "sans";
+/** The corner of the chat where the popups of side chats start. */
+export type SideCorner = "top-left" | "top-right";
 
 export const REPLY_SIZES = { min: 14, max: 20, default: 16.5 };
 /** Width of the message column and the message box, in px. A narrower window still wins. */
@@ -23,6 +26,7 @@ interface Look {
   replyFont: ReplyFont;
   replySize: number;
   chatWidth: number;
+  sideCorner: SideCorner;
 }
 
 interface Appearance extends Look {
@@ -37,6 +41,7 @@ export const useAppearance = create<Appearance>()(
       replyFont: "serif",
       replySize: REPLY_SIZES.default,
       chatWidth: CHAT_WIDTHS.default,
+      sideCorner: "top-left",
       set: (patch) => set(patch),
     }),
     { name: STORAGE_KEY },

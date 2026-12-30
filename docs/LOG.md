@@ -6,6 +6,10 @@ The reports of the 32 reliability reviews aren't kept as files. Each is in git: 
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-30: Side chats open at the top left
+
+Settings › Appearance & data has "Side chat position": Top left, now the default, or Top right (as so far). One that was moved stays where it was put. At the top left a popup can cover the start of the replies and the buttons under them; at the top right it covers less of them.
+
 ## 2026-12-30: Widgets in replies
 
 A new tool, `widget`: the model shows a small interactive page in the reply itself, like a calculator with sliders. Until now that took an HTML file in the folder and the preview pane. It is on by default, and can be turned off per chat or in Settings.

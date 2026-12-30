@@ -7,6 +7,7 @@
  */
 
 import { create } from "zustand";
+import type { SideCorner } from "@/app/appearance";
 import { useUi } from "@/app/ui";
 import type { ChatMeta } from "@/lib/api";
 import { createSideChat, useChat, type ChatStore, type Passage } from "./store";
@@ -124,20 +125,24 @@ const TOP = 68;
 const SMALLEST = 320;
 
 /**
- * Where a popup starts until it is moved: top right, each further one lower and to the left, so
- * that a strip of every title bar shows. With little room the steps are smaller, then the popups.
+ * Where a popup starts until it is moved: in a top corner, each further one lower and more to the
+ * middle, so that a strip of every title bar shows. With little room the steps are smaller, then
+ * the popups.
  */
 export function startPopup(
   pane: { left: number; top: number; right: number; bottom: number },
   size: { width: number; height: number },
   slot: number,
   usual: { width: number; height: number },
+  corner: SideCorner,
 ) {
   const room = pane.bottom - pane.top - TOP - MARGIN;
   const step = Math.max(24, Math.min(48, (room - usual.height) / (MAX_SIDES - 1)));
   const down = slot * step;
   const height = Math.max(SMALLEST, Math.min(size.height, room - down));
-  const at = { x: pane.right - usual.width - 24 - slot * 36, y: pane.top + TOP + down };
+  const inward = 24 + slot * 36;
+  const x = corner === "top-left" ? pane.left + inward : pane.right - usual.width - inward;
+  const at = { x, y: pane.top + TOP + down };
   return placePopup(pane, { ...size, height }, at);
 }
 

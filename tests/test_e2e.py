@@ -890,6 +890,7 @@ def test_side_question(base_url: str) -> None:
     body = {"tools_enabled": {"run_python": True}}
     httpx.put(f"{base_url}/api/settings", json=body).raise_for_status()
     with open_app(base_url) as page:
+        side_chats_top_right(page)
         expect(page.get_by_text("2 models detected")).to_be_visible()
         box = page.get_by_role("textbox", name="Message")
         box.fill("Where does tea come from?")
@@ -1008,6 +1009,7 @@ def test_side_chat_from_a_reply(base_url: str) -> None:
     from playwright.sync_api import expect
 
     with open_app(base_url) as page:
+        side_chats_top_right(page)
         expect(page.get_by_text("2 models detected")).to_be_visible()
         box = page.get_by_role("textbox", name="Message")
         box.fill("Where does tea come from?")
@@ -1055,10 +1057,56 @@ def test_side_chat_from_a_reply(base_url: str) -> None:
         expect(reply).to_have_count(1)
 
 
+def test_side_chat_position(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        box = page.get_by_role("textbox", name="Message")
+        box.fill("Where does tea come from?")
+        box.press("Enter")
+        reply = page.locator("main").get_by_role("article")
+        expect(reply).to_contain_text("Tea comes from China")
+        reply.get_by_role("button", name="Side chat").click()
+        popup = page.get_by_role("dialog", name="Side chat")
+        expect(popup).to_be_visible()
+
+        def gaps() -> tuple[int, int]:
+            """To the left and right edges of the chat."""
+            a, b = page.locator("[data-chat-pane]").bounding_box(), popup.bounding_box()
+            left = b["x"] - a["x"]
+            return round(left), round(a["width"] - left - b["width"])
+
+        assert gaps()[0] == 24
+        if path := os.environ.get("E2E_SIDE_LEFT_SCREENSHOT"):
+            page.screenshot(path=path)
+
+        # One that is open already goes to the other corner too.
+        nav = page.get_by_role("navigation")
+        nav.get_by_role("button", name="Settings").click()
+        page.get_by_role("button", name="Appearance & data").click()
+        corners = page.get_by_role("radiogroup", name="Side chat position")
+        expect(corners.get_by_role("radio", name="Top left")).to_be_checked()
+        corners.get_by_role("radio", name="Top right").click()
+        if path := os.environ.get("E2E_SIDE_SETTING_SCREENSHOT"):
+            page.screenshot(path=path)
+        nav.get_by_role("button", name=re.compile("^Tea origins")).click()
+        expect(popup).to_be_visible()
+        page.wait_for_timeout(300)
+        assert gaps()[1] == 24
+
+        # Kept after a reload.
+        page.reload()
+        reply.get_by_role("button", name="Side chat").click()
+        expect(popup).to_be_visible()
+        assert gaps()[1] == 24
+
+
 def test_several_side_chats(base_url: str) -> None:
     from playwright.sync_api import expect
 
     with open_app(base_url) as page:
+        side_chats_top_right(page)
         expect(page.get_by_text("2 models detected")).to_be_visible()
         box = page.get_by_role("textbox", name="Message")
         box.fill("Where does tea come from?")
@@ -3419,6 +3467,15 @@ def test_a_message_sent_twice_does_not_come_back(base_url: str, body: str) -> No
         page.wait_for_timeout(300)
         expect(box).to_have_value("")
         assert len(httpx.get(url).json()["messages"]) == 4
+
+
+def side_chats_top_right(page: Any) -> None:
+    """At the top left, the default, they would cover the replies' buttons."""
+    page.evaluate(
+        "localStorage.setItem('yudus.appearance',"
+        " JSON.stringify({state: {sideCorner: 'top-right'}, version: 0}))"
+    )
+    page.reload()
 
 
 def in_front(*popups: Any) -> int:

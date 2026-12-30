@@ -23,6 +23,7 @@ import {
   REPLY_SIZES,
   type ReplyFont,
   type Palette,
+  type SideCorner,
   type Theme,
 } from "@/app/appearance";
 import { MOD } from "@/app/shortcuts";
@@ -1068,6 +1069,10 @@ const FONTS: [ReplyFont, string][] = [
   ["serif", "Serif"],
   ["sans", "Sans"],
 ];
+const SIDE_CORNERS: [SideCorner, string][] = [
+  ["top-left", "Top left"],
+  ["top-right", "Top right"],
+];
 
 function Segmented<T extends string>({
   label,
@@ -1093,7 +1098,7 @@ function Segmented<T extends string>({
           role="radio"
           aria-checked={value === v}
           onClick={() => onChange(v)}
-          className="h-7 rounded-md px-3 text-[13px] text-text-muted hover:text-text aria-checked:bg-surface-2 aria-checked:text-text"
+          className="h-7 rounded-md px-3 text-[13px] whitespace-nowrap text-text-muted hover:text-text aria-checked:bg-surface-2 aria-checked:text-text"
         >
           {text}
         </button>
@@ -1103,7 +1108,7 @@ function Segmented<T extends string>({
 }
 
 function AppearanceRows() {
-  const { palette, theme, replyFont, replySize, chatWidth, set } = useAppearance();
+  const { palette, theme, replyFont, replySize, chatWidth, sideCorner, set } = useAppearance();
   return (
     <>
       <SettingRow title="Theme" sub="The app's colors, and those of code in replies.">
@@ -1193,6 +1198,17 @@ function AppearanceRows() {
             </button>
           )}
         </div>
+      </SettingRow>
+      <SettingRow
+        title="Side chat position"
+        sub="Where side chats and side questions open. You can still move them."
+      >
+        <Segmented
+          label="Side chat position"
+          options={SIDE_CORNERS}
+          value={sideCorner}
+          onChange={(c) => set({ sideCorner: c })}
+        />
       </SettingRow>
     </>
   );

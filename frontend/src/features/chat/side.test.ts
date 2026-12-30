@@ -245,7 +245,7 @@ it("goes with a temporary chat, and with a deleted one", () => {
   expect(useSide.getState().sides).toEqual([]);
 });
 
-it("starts where every title bar can be reached", () => {
+it.each(["top-left", "top-right"] as const)("starts %s, every title bar in reach", (corner) => {
   const usual = { width: 520, height: 560 };
   for (const [width, height] of [
     [1240, 900],
@@ -254,8 +254,16 @@ it("starts where every title bar can be reached", () => {
     [404, 500],
   ] as const) {
     const pane = { left: 260, top: 0, right: 260 + width, bottom: height };
-    const all = Array.from({ length: MAX_SIDES }, (_, n) => startPopup(pane, usual, n, usual));
+    const all = Array.from({ length: MAX_SIDES }, (_, n) =>
+      startPopup(pane, usual, n, usual, corner),
+    );
     expect(all[0]!.top).toBe(68);
+    if (width > 1000) {
+      const inward = all.map(({ left }) =>
+        corner === "top-left" ? left - pane.left : pane.right - left - usual.width,
+      );
+      expect(inward).toEqual([24, 60, 96, 132]);
+    }
     for (let n = 1; n < all.length; n++) {
       expect(all[n]!.top - all[n - 1]!.top).toBeGreaterThanOrEqual(24);
       expect(all[n]!.maxHeight).toBeGreaterThanOrEqual(320);
