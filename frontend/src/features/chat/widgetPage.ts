@@ -84,7 +84,8 @@ const BASE = `
 :where(button:hover) { border-color: var(--muted); }
 :where(button:disabled) { opacity: 0.5; cursor: default; }
 :where(input) { accent-color: var(--control); }
-:where(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+::selection { background-color: color-mix(in srgb, var(--accent) 30%, transparent); }
+:where(:focus-visible) { outline: 2px solid var(--control); outline-offset: 2px; }
 :where(table) { border-collapse: collapse; }
 :where(th, td) { padding: 5px 10px; border-bottom: 1px solid var(--border); text-align: left; }
 `;

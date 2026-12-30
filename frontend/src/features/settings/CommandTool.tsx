@@ -22,7 +22,7 @@ export function CommandToolOptions({
 
   return (
     <div className="flex flex-col gap-3">
-      <p className="rounded-lg border border-[#B4552F]/50 bg-[#B4552F]/10 px-3 py-2 text-[12.5px] leading-normal text-text-soft">
+      <p className="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[12.5px] leading-normal text-text-soft">
         Not a sandbox: commands run on this computer with your user&apos;s rights, in the
         chat&apos;s folder, with your environment minus the app&apos;s own variables and ones named
         like secrets (…KEY, …TOKEN, …PASSWORD). Undo doesn&apos;t cover what they change. Temporary

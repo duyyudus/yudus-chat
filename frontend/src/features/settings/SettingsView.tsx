@@ -652,7 +652,7 @@ function EndpointCard({ entry }: { entry: EndpointModels }) {
               type="button"
               disabled={busy !== null}
               onClick={() => void run("delete", () => deleteEndpoint(ep.id))}
-              className="h-8 rounded-lg bg-danger px-3 text-[13px] font-medium text-white hover:brightness-110"
+              className="h-8 rounded-lg bg-danger px-3 text-[13px] font-medium text-on-danger hover:brightness-110"
             >
               Remove
             </button>

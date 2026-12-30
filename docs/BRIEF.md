@@ -427,7 +427,7 @@ Three screens: conversation, new chat, settings (Endpoints, Models, Tools, Chat 
 - **Streaming:** `fetch` with an SSE parser (`EventSource` can't POST), applied once per animation frame. The view follows the reply only while the user is at the bottom.
 
 ### Look
-Two color themes, Ayu (the default) and Claude, each with a dark (the default) and a light mode; System follows the OS. `data-palette` and `data-theme` on `<html>` pick the colors, and code blocks take the matching Shiki themes (`Markdown.tsx`). A new theme needs both modes. On a solid accent use `on-accent`, not white: Ayu's accent is yellow. Tokens are in `frontend/src/styles/index.css`; Claude's:
+Two color themes, Ayu (the default) and Claude, each with a dark (the default) and a light mode; System follows the OS. `data-palette` and `data-theme` on `<html>` pick the colors, and code blocks take the matching Shiki themes (`Markdown.tsx`). A new theme needs both modes. On a solid accent use `on-accent`, not white: Ayu's accent is yellow. Likewise `on-danger` on solid red. Tokens are in `frontend/src/styles/index.css`; Claude's:
 
 | Token | Dark | Light | Use |
 |---|---|---|---|
@@ -442,6 +442,8 @@ Two color themes, Ayu (the default) and Claude, each with a dark (the default) a
 | `text-faint` | `#8C8A80` | `#83827C` | Labels, meta |
 | `accent` | `#D97757` | `#C96442` | Send, toggles |
 | `on-accent` | `#FFFFFF` | `#FFFFFF` | Text and icons on the accent |
+| `danger` | `#EA7A75` | `#C0392B` | Errors, delete |
+| `on-danger` | `#210A08` | `#FFFFFF` | Text on solid red |
 | `link` | `#E8A386` | `#B4532F` | Links, citations |
 
 Source Serif 4 for replies (or sans, a setting), Inter for the interface, JetBrains Mono for code. They are free fonts in the roles claude.ai gives its own. They are bundled, so nothing is fetched at runtime.

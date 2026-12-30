@@ -89,7 +89,7 @@ function AnswerForm({ call }: { call: ToolCall }) {
           onChange={(e) => setOwn(e.target.value)}
           aria-label="Your answer"
           placeholder={options.length ? "Or type your own answer" : "Type your answer"}
-          className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-transparent px-3 text-[13px] text-text placeholder:text-text-faint"
+          className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-transparent px-3 text-[13px] text-text outline-none placeholder:text-text-faint focus:border-text-faint"
         />
         <button
           type="button"

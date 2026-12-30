@@ -47,7 +47,7 @@ export function Modal({
 export const buttonSecondary =
   "h-9 rounded-[10px] border border-border px-4 text-[13.5px] text-text-soft hover:bg-surface-2 disabled:opacity-50";
 export const buttonDanger =
-  "h-9 rounded-[10px] bg-[#c9553f] px-4 text-[13.5px] font-medium text-white hover:brightness-110 disabled:opacity-50";
+  "h-9 rounded-[10px] bg-danger px-4 text-[13.5px] font-medium text-on-danger hover:brightness-110 disabled:opacity-50";
 export const buttonPrimary =
   "h-9 rounded-[10px] bg-accent px-4 text-[13.5px] font-medium text-on-accent hover:brightness-110 disabled:opacity-50";
 
@@ -176,7 +176,7 @@ export function MenuItem({
       onClick={onClick}
       disabled={disabled}
       className={`flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px] whitespace-nowrap hover:bg-surface-2 disabled:pointer-events-none disabled:opacity-40 ${
-        danger ? "text-[#e0796a]" : "text-text-soft"
+        danger ? "text-danger" : "text-text-soft"
       }`}
     >
       {children}

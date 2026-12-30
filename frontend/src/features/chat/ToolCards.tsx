@@ -535,7 +535,7 @@ export function PythonCard({ call, earlier }: { call: ToolCall; earlier?: ToolIm
           {stderr && (
             <div>
               <div className={smallLabel}>Errors</div>
-              <pre className={`${pre} text-[#F0A3A3]`}>{stderr}</pre>
+              <pre className={`${pre} text-danger!`}>{stderr}</pre>
             </div>
           )}
           {result != null && (

@@ -230,7 +230,7 @@ export function Sidebar() {
               type="button"
               disabled={n === 0}
               onClick={() => confirmDelete([...picked], undefined, exitSelect)}
-              className="h-9 flex-1 rounded-[10px] bg-[#c9553f] text-[13.5px] font-medium text-white hover:brightness-110 disabled:bg-surface-2 disabled:text-text-faint"
+              className="h-9 flex-1 rounded-[10px] bg-danger text-[13.5px] font-medium text-on-danger hover:brightness-110 disabled:bg-surface-2 disabled:text-text-faint"
             >
               {n > 0 ? `Delete ${n}` : "Delete"}
             </button>

@@ -101,8 +101,8 @@ export function McpSection({
 }
 
 const STATUS: Record<McpServer["status"], [string, string]> = {
-  connected: ["bg-[#7BBF7B]", "Connected"],
-  connecting: ["bg-[#D9B657]", "Connecting…"],
+  connected: ["bg-online", "Connected"],
+  connecting: ["bg-warn", "Connecting…"],
   error: ["bg-danger", "Failed"],
   stopped: ["bg-text-faint", "Not connected"],
   disabled: ["bg-text-faint", "Off"],
