@@ -56,6 +56,8 @@ export type ChatEvent =
       meta: Record<string, unknown>;
       duration_ms: number;
       cached?: boolean;
+      /** If the call's arguments had to be mended (names, types): as the tool got them. */
+      arguments?: unknown;
     }
   | ({ type: "usage" } & Usage)
   | { type: "done"; finish_reason: string; think_ms?: number | null; duration_ms?: number | null }

@@ -14,6 +14,7 @@ import {
   PageIcon,
   SidebarIcon,
   TrashIcon,
+  WidgetIcon,
   WrenchIcon,
 } from "@/components/icons";
 import {
@@ -716,6 +717,7 @@ const TOOL_ICONS: Record<string, typeof GlobeIcon> = {
   run_command: TerminalIcon,
   skill: BookIcon,
   draw: ImageIcon,
+  widget: WidgetIcon,
   calculate: CalculatorIcon,
 };
 
@@ -730,6 +732,8 @@ const TOOL_TEXT: Record<string, string> = {
     "Lets the model ask you something in the middle of its work, with answers to pick from. Not in temporary chats.",
   task: "Lets the model send helpers to look things up in the folder or on the web and report back, several at a time, so the chat's context stays free. They only read, and never change anything.",
   draw: "Draws diagrams, infographics and illustrations as SVG. Scripts and outside links are taken out; models that take images see the result.",
+  widget:
+    "Shows a small interactive page in the reply, like a calculator with sliders. It runs in a sandbox, with no access to the app, your files or the internet.",
   calculate:
     "Works out Excel formulas, by themselves or on a workbook in the working folder or attached to the chat, so the model needn't do sums in its head. It only reads, and runs no code.",
   run_python:

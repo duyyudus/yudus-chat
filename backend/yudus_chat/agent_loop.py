@@ -13,7 +13,7 @@ Events, beyond the plain streaming ones:
                  arguments?, meta?}
                  # started_at in ms, when running; arguments and meta (the tool's preview,
                  # such as a diff) with needs_approval
-    tool_result  {call_id, ok, status, summary, meta, duration_ms, cached}
+    tool_result  {call_id, ok, status, summary, meta, duration_ms, cached, arguments?}
     compacting   {}  # the conversation's older part is being summarised, to fit the context…
     compacted    {summary, before, after}  # …and this stands for it now (null: it didn't work out)
 
@@ -766,6 +766,7 @@ async def run_loop(
             await progress()
 
         async def one(entry: dict[str, Any], raw: Any, refusal: str) -> bool:
+            shown = entry["arguments"]  # as `tool_call` had them
             if refusal:
                 res = ToolResult(f"Error: {refusal}", summary="Not run", ok=False)
                 outcome = CallOutcome(entry["id"], entry["name"], entry["arguments"], res, 0)
@@ -819,6 +820,8 @@ async def run_loop(
                     "meta": res.meta,
                     "duration_ms": outcome.duration_ms,
                     "cached": outcome.cached,
+                    # Mended (names, types), so the card shows what is kept, not what came.
+                    **({"arguments": outcome.arguments} if outcome.arguments != shown else {}),
                 },
             )
             return repeated

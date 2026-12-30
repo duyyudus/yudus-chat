@@ -44,6 +44,21 @@ CHART = """s = '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"
 open("chart.svg", "w").write(s)"""
 
 
+WIDGET = """<label>Years <input type="range" id="years" min="1" max="30" value="10"></label>
+<p id="sum"></p><div id="bars"></div>
+<script>
+  const years = document.getElementById("years");
+  let themes = 0;
+  function show() {
+    document.getElementById("sum").textContent = `After ${years.value} years: ${years.value * 5}`;
+    document.getElementById("bars").style.height = years.value * 10 + "px";
+  }
+  years.oninput = show;
+  addEventListener("themechange", () => (document.body.dataset.themes = ++themes));
+  show();
+</script>"""
+
+
 WIDE_TABLE = """| Topic | First | Second | Third | Fourth |
 |---|---|---|---|---|
 | Organisers | {0} | {0} | {0} | {1} |
@@ -91,6 +106,8 @@ class FakeModel(BaseHTTPRequestHandler):
             text = "It means **Yunnan** [2]." if side else "Tea comes from **China** [1]."
             if "wide table" in said:
                 text = WIDE_TABLE
+            if "shows the widget" in req["messages"][-1]["content"]:
+                text = "Drag the slider."
             if "chart.svg" in req["messages"][-1]["content"]:
                 text = "Here it is:\n\n![My chart](chart.svg)\n\nIt went up."
             delta, reason = {"content": text}, "stop"
@@ -110,6 +127,17 @@ class FakeModel(BaseHTTPRequestHandler):
                     for i, (name, args) in enumerate(calls)
                 ]
             }
+            reason = "tool_calls"
+        elif "widget" in asked:
+            page = WIDGET
+            if "tall" in asked:
+                page = (
+                    f'<div style="min-height: 100vh">{WIDGET}<form><input id="name"></form></div>'
+                )
+            # By other names, as loose models do: the reply must show it all the same.
+            args = json.dumps({"name": "Savings", "code": page})
+            fn = {"name": "widget", "arguments": args}
+            delta = {"tool_calls": [{"index": 0, "id": "w1", "type": "function", "function": fn}]}
             reason = "tool_calls"
         elif "chart" in asked:
             fn = {"name": "run_python", "arguments": json.dumps({"code": CHART})}
@@ -628,6 +656,196 @@ def test_documents_in_the_preview_pane(
         with page.expect_response(lambda r: "/preview?path=site.html" in r.url) as asked:
             show("asks.html", None)
         assert asked.value.status == 403
+
+
+def test_a_widget_in_the_reply(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        box = page.get_by_role("textbox", name="Message")
+        box.fill("Show me a widget")
+        box.press("Enter")
+        expect(page.get_by_role("article")).to_contain_text("Drag the slider.")
+        widget = page.locator("section[aria-label=Savings]")
+        outer = widget.locator("iframe")
+        inside = outer.content_frame.locator("iframe").content_frame
+        expect(inside.get_by_text("After 10 years: 50")).to_be_visible()
+
+        # As tall as what is in it, also when that changes.
+        def height() -> float:
+            return outer.bounding_box()["height"]
+
+        until(page, lambda: 150 < height() < 230)
+        slider = inside.get_by_role("slider")
+        slider.fill("20")
+        until(page, lambda: 250 < height() < 330)
+
+        # What the user set stays: with the card open, in the large view, in other colors.
+        page.get_by_role("button", name="Made a widget").click()
+        expect(page.locator("pre", has_text="themechange")).to_be_visible()
+        widget.get_by_role("button", name="Enlarge the widget").click()
+        large = page.get_by_role("dialog", name="Savings")
+        assert large.bounding_box() == {"x": 0, "y": 0, **page.viewport_size}
+        slider.fill("28")  # it grows while it is large, and the room in the chat stays
+        assert 290 < widget.locator("..").bounding_box()["height"] < 380
+        reached = set()
+        for _ in range(8):  # Tab never leaves it, and gets to every button
+            page.keyboard.press("Tab")
+            assert widget.evaluate("w => w.contains(document.activeElement)")
+            reached.add(page.evaluate("document.activeElement.ariaLabel"))
+        assert {"Start the widget over", "Save the widget as a file"} <= reached
+        slider.focus()
+        page.keyboard.press("Escape")  # the key goes to the widget
+        expect(large).to_have_count(0)
+        until(page, lambda: 330 < height() < 410)
+        slider.fill("20")
+        until(page, lambda: 250 < height() < 330)
+        color = "getComputedStyle(document.documentElement).backgroundColor"
+        before = inside.locator("body").evaluate(color)
+        page.evaluate("document.documentElement.dataset.theme = 'light'")
+        expect(inside.locator("body")).to_have_attribute("data-themes", "1")
+        assert inside.locator("body").evaluate(color) != before
+        expect(inside.get_by_text("After 20 years: 100")).to_be_visible()
+
+        with page.expect_download() as saved:
+            widget.get_by_role("button", name="Save the widget as a file").click()
+        assert saved.value.suggested_filename == "savings.html"
+        assert WIDGET in Path(saved.value.path()).read_text(encoding="utf-8")
+
+        # As a script's error arrives; a real one would count as the app's here.
+        failed = "dispatchEvent(new ErrorEvent('error', {message: 'years is not defined'}))"
+        inside.locator("body").evaluate(failed)
+        expect(widget.get_by_role("alert")).to_contain_text("years is not defined")
+        if path := os.environ.get("E2E_WIDGET_SCREENSHOT"):
+            page.screenshot(path=path)
+        widget.get_by_role("button", name="Start the widget over").click()
+        expect(inside.get_by_text("After 10 years: 50")).to_be_visible()
+        expect(widget.get_by_role("alert")).to_have_count(0)
+
+        page.reload()
+        expect(inside.get_by_text("After 10 years: 50")).to_be_visible()
+
+
+def test_a_widget_as_tall_as_its_frame_does_not_grow_for_ever(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        box = page.get_by_role("textbox", name="Message")
+        box.fill("Show me a tall widget")
+        box.press("Enter")
+        widget = page.locator("section[aria-label=Savings]")
+        outer = widget.locator("iframe")
+        inside = outer.content_frame.locator("iframe").content_frame
+        expect(inside.get_by_role("slider")).to_be_visible()
+        page.wait_for_timeout(1500)
+        assert outer.bounding_box()["height"] < 500
+        # Enter in a form sends nothing, and isn't an error.
+        inside.locator("#name").press("Enter")
+        page.wait_for_timeout(300)
+        expect(widget.get_by_role("alert")).to_have_count(0)
+        expect(inside.get_by_role("slider")).to_be_visible()
+        # Nor by being large for a while.
+        for _ in range(2):
+            before = outer.bounding_box()["height"]
+            widget.get_by_role("button", name="Enlarge the widget").click()
+            until(page, lambda: outer.bounding_box()["height"] > 600)
+            page.wait_for_timeout(300)
+            widget.get_by_role("button", name="Close the large view").click()
+            page.wait_for_timeout(1000)
+            assert outer.bounding_box()["height"] == before
+        # What really is in it still counts.
+        inside.locator("#bars").evaluate("b => (b.style.height = '700px')")
+        until(page, lambda: 750 < outer.bounding_box()["height"] < 1000)
+
+        # One without it that grows and shrinks smoothly is never cut off.
+        box.fill("Show me a widget")
+        box.press("Enter")
+        outer = widget.nth(1).locator("iframe")
+        smooth = outer.content_frame.locator("iframe").content_frame
+        expect(smooth.get_by_role("slider")).to_be_visible()
+        bars = smooth.locator("#bars")
+        fits = "() => document.documentElement.scrollHeight <= innerHeight"
+        for to in (600, 100, 437):
+            bars.evaluate(
+                "(b, to) => { b.style.transition = 'height .4s linear'; "
+                "b.style.height = to + 'px' }",
+                to,
+            )
+            page.wait_for_timeout(1300)
+            assert smooth.locator("body").evaluate(fits), to
+            assert to < outer.bounding_box()["height"] < to + 130
+
+
+def test_a_widget_reaches_nothing(base_url: str) -> None:
+    """Neither the app nor another server, whatever its scripts try."""
+    from playwright.sync_api import expect
+
+    asked: list[str] = []
+
+    class Outside(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            asked.append(self.path)
+            self.send_response(200)
+            self.send_header("access-control-allow-origin", "*")
+            self.end_headers()
+
+        do_POST = do_GET
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Outside)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    at = f"http://127.0.0.1:{server.server_port}"
+    add = "(tag, more) => document.body.append(Object.assign(document.createElement(tag), more))"
+    ways = {
+        "fetch": f"fetch('{at}/fetch').catch(() => 0)",
+        "app": f"fetch('{base_url}/api/chats').catch(() => 0)",
+        "beacon": f"navigator.sendBeacon('{at}/beacon')",
+        "image": f"new Image().src = '{at}/image'",
+        "script": f"({add})('script', {{src: '{at}/script'}})",
+        "style": f"({add})('link', {{rel: 'stylesheet', href: '{at}/style'}})",
+        "frame": f"({add})('iframe', {{src: '{at}/frame'}})",
+        "form": f"({add})('form', {{action: '{at}/form', id: 'f'}}); f.submit()",
+        "popup": f"open('{at}/popup')",
+        "itself": f"location.href = '{at}/itself'",
+        "refresh": f"document.head.innerHTML += '<meta http-equiv=refresh content=\"0;{at}/r\">'",
+        "link": f"({add})('a', {{href: '{at}/link', id: 'l'}}); l.click()",
+        "around": f"parent.location.href = '{at}/around'",
+        "top": f"top.location.href = '{at}/top'",
+        "in a frame": f"({add})('iframe', {{srcdoc: '<script>location = \"{at}/in\"</script>'}})",
+    }
+    try:
+        with open_app(base_url) as page:
+            expect(page.get_by_text("2 models detected")).to_be_visible()
+            box = page.get_by_role("textbox", name="Message")
+            box.fill("Show me a widget")
+            box.press("Enter")
+            widget = page.locator("section[aria-label=Savings]")
+            inside = widget.locator("iframe").content_frame.locator("iframe").content_frame
+            expect(inside.get_by_role("slider")).to_be_visible()
+            # The probe works: from the app itself the server is reached.
+            page.evaluate(f"fetch('{at}/probe')")
+            until(page, lambda: asked == ["/probe"])
+            sent: list[str] = []
+            page.on("response", lambda r: sent.append(r.url))
+            for name, way in ways.items():
+                expect(inside.get_by_role("slider")).to_be_visible()
+                inside.locator("body").evaluate(
+                    f"() => setTimeout(() => {{ try {{ {way} }} catch {{}} }})"
+                )
+                page.wait_for_timeout(300)
+                assert asked == ["/probe"], name
+                widget.get_by_role("button", name="Start the widget over").click()
+            assert not [u for u in sent if "/api/chats" in u and "/messages" not in u]
+            hidden = "() => { try { return !parent.parent.document } catch { return true } }"
+            assert inside.locator("body").evaluate(hidden)
+            assert page.url.startswith(base_url)
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_quote(base_url: str) -> None:

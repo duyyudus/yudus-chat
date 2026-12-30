@@ -41,6 +41,11 @@ FILE_TEXT_TOOLS = {
     "format_workbook",
     "write_document",
 }
+# A widget's page is nowhere else, but the user still has it on screen.
+LEFT_OUT_PAGE = (
+    "[This page was left out to make room in the context. The user still sees it. To change it, "
+    "write the whole page again. This note is not a page: never give it.]"
+)
 MIN_TEXT = 2 * len(LEFT_OUT_TEXT)
 
 START = 0.8  # share of the context at which results are left out…
@@ -108,8 +113,9 @@ def _is_long(v: Any) -> bool:
 
 
 def _short_arguments(name: str, arguments: str) -> str | None:
-    """A file call's arguments without the long texts, or None if there is nothing to leave out."""
-    if name not in FILE_TEXT_TOOLS or len(arguments) <= MIN_TEXT:
+    """A file or widget call's arguments without the long texts, or None if there is nothing to
+    leave out."""
+    if name not in FILE_TEXT_TOOLS | {"widget"} or len(arguments) <= MIN_TEXT:
         return None
     try:
         args = json.loads(arguments)
@@ -118,7 +124,8 @@ def _short_arguments(name: str, arguments: str) -> str | None:
     if not isinstance(args, dict):
         return None
     # Not by name: the model may have used another one (registry.normalize_arguments).
-    short = {k: LEFT_OUT_TEXT if _is_long(v) else v for k, v in args.items()}
+    note = LEFT_OUT_PAGE if name == "widget" else LEFT_OUT_TEXT
+    short = {k: note if _is_long(v) else v for k, v in args.items()}
     return json.dumps(short, ensure_ascii=False) if short != args else None
 
 

@@ -6,6 +6,19 @@ The reports of the 32 reliability reviews aren't kept as files. Each is in git: 
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2026-12-30: Widgets in replies
+
+A new tool, `widget`: the model shows a small interactive page in the reply itself, like a calculator with sliders. Until now that took an HTML file in the folder and the preview pane. It is on by default, and can be turned off per chat or in Settings.
+
+- **No network:** a sandboxed frame with a policy inside its page isn't enough, as the page can still send its own frame to another address. It takes a second frame around it. The browser test tries 15 ways out; with a loose policy 12 of them reached the test's server, so it does notice.
+- **Left out for now:** showing a widget while it is written, widgets that send something to the chat, chart libraries, and changing a widget without writing all of it again.
+
+Tried with Qwen4-35B-A3B (llama.cpp): it made a widget for each of four questions where one helps, without being told to, and none for four others; the widgets worked. It wrote one again after finding a mistake in it, and both showed: now the second takes the first one's place.
+
+A review found more, now fixed. The live reply showed a call's arguments as the model wrote them, so a widget given as `code` instead of `html` was blank until the chat was loaded again; `tool_result` now has the mended ones, for all tools. The check refused a comment like `// from "https://…"`, and let through what the page's policy blocks. And enlarging a widget could mix up its height.
+
+Not tried: the real desktop window, and browsers other than Edge.
+
 ## 2026-12-30: Color themes
 
 Settings › Appearance has a theme picker: Ayu, now the default, and Claude (the colors so far). Who had chosen a mode keeps it, but gets Ayu too. Dark / Light / System is now called Mode and works in both. Ayu's light mode is made from Ayu Light, the official counterpart of Ayu Dark. Its accents are too pale for text on white, so links there are darker. Code in replies follows the theme.

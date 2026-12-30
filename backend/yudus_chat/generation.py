@@ -161,6 +161,13 @@ DIAGRAM_GUIDANCE = (
 )
 
 
+WIDGET_GUIDANCE = (
+    "When the user wants to understand how something behaves, and trying values or steps would "
+    "show it better than words, call widget: a small interactive page right in the chat. Most "
+    "answers need none, and one is enough."
+)
+
+
 CALCULATE_GUIDANCE = (
     "Don't do sums in your head, not even short ones: call calculate before you write a number "
     "you worked out yourself."
@@ -226,6 +233,8 @@ def tool_guidance(
         parts.append(DIAGRAM_GUIDANCE)
     if "draw" in names:
         parts.append(DRAW_GUIDANCE)
+    if "widget" in names:
+        parts.append(WIDGET_GUIDANCE)
     if "calculate" in names:
         parts.append(CALCULATE_GUIDANCE)
     # The folder is only mentioned when the model has a way to reach it.

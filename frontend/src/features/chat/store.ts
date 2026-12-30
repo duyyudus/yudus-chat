@@ -1219,6 +1219,7 @@ const chatState =
                   meta: ev.meta,
                   durationMs: ev.duration_ms,
                   cached: ev.cached,
+                  ...(ev.arguments !== undefined ? { arguments: ev.arguments } : {}),
                 }));
               }
               break;

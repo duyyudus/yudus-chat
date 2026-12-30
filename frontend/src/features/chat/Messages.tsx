@@ -47,6 +47,8 @@ import { picturesOf, type CallPictures } from "./pictures";
 import { TodoCard } from "./TaskList";
 import { finished, inTaskList, replyTodos } from "./todos";
 import { ToolCard, ToolGroup } from "./ToolCards";
+import { Widget } from "./Widget";
+import { widgetsOf } from "./widgetPage";
 
 const iconBtn =
   "flex size-8 items-center justify-center rounded-lg text-text-faint hover:bg-surface hover:text-text disabled:pointer-events-none disabled:opacity-40";
@@ -393,9 +395,14 @@ function RoundView({
   segment,
   sources,
   pictures,
+  widgets,
+  replyId,
 }: {
+  replyId: string;
   segment: Segment;
   sources?: Sources;
+  /** The calls whose widgets show. */
+  widgets: ToolCall[];
   pictures: Map<string, CallPictures>;
 }) {
   const { round, calls } = segment;
@@ -414,6 +421,11 @@ function RoundView({
       ) : (
         calls.length > 1 && <ToolGroup calls={calls} pictures={pictures} />
       )}
+      {calls
+        .filter((c) => widgets.includes(c))
+        .map((c) => (
+          <Widget key={c.id} call={c} replyId={replyId} />
+        ))}
     </>
   );
 }
@@ -656,6 +668,7 @@ function ReplyBody({
   const text = replyText(message);
   const usedTools = message.rounds.some((r) => r.calls.length > 0);
   const pictures = picturesOf(message);
+  const widgets = widgetsOf(message.rounds.flatMap((r) => r.calls));
   // Until the work is done, the panel above the message box shows the list.
   const lists = replyTodos(message).filter((t) => !streaming || finished(t));
   const stats: string[] = [];
@@ -670,7 +683,14 @@ function ReplyBody({
     <article className="flex flex-col gap-3" aria-busy={streaming}>
       {message.compacted && <Compacted compacted={message.compacted} />}
       {segmentsOf(message.rounds).map((seg, i) => (
-        <RoundView key={i} segment={seg} sources={sources} pictures={pictures} />
+        <RoundView
+          key={i}
+          replyId={message.id}
+          segment={seg}
+          sources={sources}
+          pictures={pictures}
+          widgets={widgets}
+        />
       ))}
       {message.reasoning && (
         <Reasoning

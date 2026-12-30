@@ -30,6 +30,7 @@ NO_TOOLS = [
     "browser_act",
     "diagram",
     "draw",
+    "widget",
     "calculate",
 ]
 

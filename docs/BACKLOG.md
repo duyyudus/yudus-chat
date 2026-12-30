@@ -8,6 +8,7 @@ Work in a folder is built (2026-12-21), the preview pane included: how it works 
 
 ### If wanted
 
+- **More of widgets**: changing passages of one instead of writing it all again (as `draw` can), and showing the model a picture of it or its script's error.
 - **More of the browser**: uploading files to a site, opening pages on the local network, tabs that survive a restart of the app.
 
 - **More of a Word file to change:** headers and footers, notes and comments, new tables and pictures, rows in or out where cells are merged over rows, and changes marked as tracked. Empty table rows aren't in the text the model reads, so it can't take them out.

@@ -12,6 +12,7 @@ import {
   PlugIcon,
   SearchIcon,
   WrenchIcon,
+  WidgetIcon,
   TerminalIcon,
   BookIcon,
 } from "@/components/icons";
@@ -977,6 +978,55 @@ function CalculateCard({ call }: { call: ToolCall }) {
   );
 }
 
+/** widget: its code. The widget itself shows below the card (Widget.tsx). */
+function WidgetCard({ call }: { call: ToolCall }) {
+  const waiting = call.status === "needs_approval";
+  const [opened, setOpen] = useState<boolean | null>(null);
+  const open = opened ?? waiting;
+  const html = arg(call, "html");
+  const failed = call.ok === false && (call.status === "error" || call.status === "unknown");
+  const title = waiting
+    ? "Wants to show a widget"
+    : isPending(call)
+      ? "Making a widget"
+      : failed
+        ? "Couldn't make a widget"
+        : call.status === "skipped" || call.status === "cancelled"
+          ? "Didn't make a widget"
+          : "Made a widget";
+  return (
+    <div className={`${card} ${waiting ? "border-accent/60" : ""}`}>
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        className={`${row} hover:bg-surface/40`}
+      >
+        <WidgetIcon size={16} className="shrink-0 text-accent" />
+        <span className="shrink-0">{title}</span>
+        <span className="min-w-0 truncate text-text-muted">{arg(call, "title")}</span>
+        <Status call={call} extra={failed ? "Didn't work" : undefined} />
+        <ChevronDownIcon
+          size={12}
+          strokeWidth={2.4}
+          className={`shrink-0 text-text-muted ${open ? "rotate-180" : ""}`}
+        />
+      </button>
+      {open && (
+        <div className="flex flex-col gap-2.5 px-3.5 pb-3">
+          {failed && <p className="text-[12.5px] break-words text-danger">{call.summary}</p>}
+          {html ? (
+            <pre className={pre}>{html}</pre>
+          ) : (
+            <p className="text-[12.5px] text-text-faint">It gave no page.</p>
+          )}
+        </div>
+      )}
+      <ApprovalBar call={call} what="this widget" />
+    </div>
+  );
+}
+
 /** In a card: pictures of the call that a later one made again. */
 function EarlierImages({ images = [] }: { images?: ToolImage[] }) {
   if (images.length === 0) return null;
@@ -998,6 +1048,7 @@ function CheckingImages() {
 
 function Card({ call, earlier }: { call: ToolCall; earlier?: ToolImage[] }) {
   if (call.name === "calculate") return <CalculateCard call={call} />;
+  if (call.name === "widget") return <WidgetCard call={call} />;
   if (call.name === "question") return <QuestionCard call={call} />;
   if (call.name === "task") return <TaskCard call={call} />;
   if (call.name === "web_search") return <WebSearchCard call={call} />;
@@ -1032,6 +1083,7 @@ function kindOf(call: ToolCall): string {
   if (call.name === "skill") return "skill";
   if (call.name === "draw") return "drawing";
   if (call.name === "diagram") return "diagram";
+  if (call.name === "widget") return "widget";
   if (call.name === "todo_write") return "task list";
   if (call.name === "calculate") return "calculation";
   if (call.name === "question") return "question";

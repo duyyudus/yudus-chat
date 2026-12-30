@@ -106,6 +106,7 @@
   --color-text-muted: #69717c;
   --color-text-faint: #7a8696;
   --color-accent: #f29718;
+  --color-control: #b87000; /* sliders and checkboxes, see below */
   --color-on-accent: #2e1c00;
   --color-accent-soft: #8f5600;
   --color-link: #a06000;
@@ -156,7 +157,7 @@
 }
 /* With a pale accent, Chromium draws the rest of a slider or checkbox dark. */
 :root[data-palette="ayu"][data-theme="light"] input {
-  accent-color: #b87000;
+  accent-color: var(--color-control);
 }
 
 html,

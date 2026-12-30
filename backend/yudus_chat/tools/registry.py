@@ -501,7 +501,8 @@ class CallRunner:
         self.report = report
         self.starts = starts  # called with (call id, arguments) right before a call runs
         self._slots = asyncio.Semaphore(AT_ONCE)
-        self._cache: dict[str, ToolResult] = {}
+        # With the arguments as the tool left them: `widget` mends its own.
+        self._cache: dict[str, tuple[dict[str, Any], ToolResult]] = {}
         self._asked: set[str] = set()  # calls the user was asked about
         self._changed: set[str] = set()  # those whose target changed since
         # Identical calls that change something run one after the other, so that each knows
@@ -545,7 +546,8 @@ class CallRunner:
 
         key = call_key(name, args)
         if tool.reuses(args) and key in self._cache:
-            return done(self._cache[key], args, cached=True)
+            args, result = self._cache[key]
+            return done(result, args, cached=True)
         run = partial(tool.run, args, self.ctx)
         if tool.reports and self.report is not None:
             run = partial(run, partial(self.report, call_id))
@@ -687,7 +689,7 @@ class CallRunner:
             result.text += UNCERTAIN_TEXT
             self.ctx.uncertain.append(call)
         if result.ok and tool.reuses(args):
-            self._cache[key] = result
+            self._cache[key] = args, result
         outcome = done(result, args, since=started)
         outcome.confirmed, outcome.settled = uncertain, settled
         return outcome
