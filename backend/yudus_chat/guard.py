@@ -178,7 +178,7 @@ async def _deny(send: Send, scope: Scope, status: int, message: str, as_json: bo
     else:
         body = (
             "<!doctype html><meta charset=utf-8><title>Yudus Chat</title>"
-            "<body style='font:16px system-ui;background:#262624;color:#F3F1EA;padding:3rem'>"
+            "<body style='font:16px system-ui;background:#1F1F1E;color:#E3E2DE;padding:3rem'>"
             f"<p>{html.escape(message)}</p>"
         ).encode()
         ctype = b"text/html; charset=utf-8"

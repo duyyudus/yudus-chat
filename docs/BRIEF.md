@@ -431,20 +431,20 @@ Two color themes, Ayu (the default) and Claude, each with a dark (the default) a
 
 | Token | Dark | Light | Use |
 |---|---|---|---|
-| `bg` | `#262624` | `#FAF9F5` | Main background |
-| `sidebar` | `#1F1E1D` | `#F3F1EA` | Sidebar, code blocks |
-| `surface` | `#30302E` | `#FFFFFF` | User bubble, composer, menus |
-| `surface-2` | `#3A3936` | `#EBE8DF` | Hover, selected |
-| `card` | `#2B2A28` | `#F6F4EE` | Tool cards |
-| `border` | `#45433F` | `#DAD7CD` | Inputs, menus |
-| `text` | `#F3F1EA` | `#141413` | Primary text |
-| `text-muted` | `#A8A69C` | `#5E5D58` | Secondary |
-| `text-faint` | `#8C8A80` | `#83827C` | Labels, meta |
-| `accent` | `#D97757` | `#C96442` | Send, toggles |
+| `bg` | `#1F1F1E` | `#F4F4F1` | Main background |
+| `sidebar` | `#191818` | `#EDECE8` | Sidebar, code blocks |
+| `surface` | `#2A2A29` | `#FFFFFF` | User bubble, composer, menus |
+| `surface-2` | `#343432` | `#E3E2DD` | Hover, selected |
+| `card` | `#242423` | `#F0EFEC` | Tool cards |
+| `border` | `#403F3D` | `#D2D1CC` | Inputs, menus |
+| `text` | `#E3E2DE` | `#141413` | Primary text |
+| `text-muted` | `#A7A6A1` | `#5D5D5A` | Secondary |
+| `text-faint` | `#8B8A85` | `#7D7D7A` | Labels, meta |
+| `accent` | `#D07D62` | `#C06B4E` | Send, toggles |
 | `on-accent` | `#FFFFFF` | `#FFFFFF` | Text and icons on the accent |
 | `danger` | `#EA7A75` | `#C0392B` | Errors, delete |
 | `on-danger` | `#210A08` | `#FFFFFF` | Text on solid red |
-| `link` | `#E8A386` | `#B4532F` | Links, citations |
+| `link` | `#E1A68E` | `#A85638` | Links, citations |
 
 Source Serif 4 for replies (or sans, a setting), Inter for the interface, JetBrains Mono for code. They are free fonts in the roles claude.ai gives its own. They are bundled, so nothing is fetched at runtime.
 

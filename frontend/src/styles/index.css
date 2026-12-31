@@ -11,22 +11,22 @@
 /* Theme tokens, also listed in docs/BRIEF.md §8. These are Claude dark; the others
    override them. */
 @theme static {
-  --color-bg: #262624;
-  --color-sidebar: #1f1e1d;
-  --color-surface: #30302e;
-  --color-surface-2: #3a3936;
-  --color-card: #2b2a28;
-  --color-border: #45433f;
-  --color-text: #f3f1ea;
-  --color-text-soft: #cfcdc4;
-  --color-text-muted: #a8a69c;
-  --color-text-faint: #8c8a80;
-  --color-accent: #d97757;
+  --color-bg: #1f1f1e;
+  --color-sidebar: #191818;
+  --color-surface: #2a2a29;
+  --color-surface-2: #343432;
+  --color-card: #242423;
+  --color-border: #403f3d;
+  --color-text: #e3e2de;
+  --color-text-soft: #cecdc8;
+  --color-text-muted: #a7a6a1;
+  --color-text-faint: #8b8a85;
+  --color-accent: #d07d62;
   /* Text and icons on a solid accent. */
   --color-on-accent: #ffffff;
   /* Text on accent-tinted pills. */
-  --color-accent-soft: #f2c2ac;
-  --color-link: #e8a386;
+  --color-accent-soft: #edc4b1;
+  --color-link: #e1a68e;
   --color-online: #8fbf7a;
   --color-warn: #d9a54a;
   --color-danger: #ea7a75;
@@ -48,21 +48,21 @@
     "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "Cascadia Code", monospace;
 }
 
-/* Claude light: the same roles on an ivory base. */
+/* Claude light: the same roles on an off-white base. */
 :root[data-theme="light"] {
-  --color-bg: #faf9f5;
-  --color-sidebar: #f3f1ea;
+  --color-bg: #f4f4f1;
+  --color-sidebar: #edece8;
   --color-surface: #ffffff;
-  --color-surface-2: #ebe8df;
-  --color-card: #f6f4ee;
-  --color-border: #dad7cd;
+  --color-surface-2: #e3e2dd;
+  --color-card: #f0efec;
+  --color-border: #d2d1cc;
   --color-text: #141413;
-  --color-text-soft: #3d3d3a;
-  --color-text-muted: #5e5d58;
-  --color-text-faint: #83827c;
-  --color-accent: #c96442;
-  --color-accent-soft: #a4482a;
-  --color-link: #b4532f;
+  --color-text-soft: #3d3d3b;
+  --color-text-muted: #5d5d5a;
+  --color-text-faint: #7d7d7a;
+  --color-accent: #c06b4e;
+  --color-accent-soft: #9c4f36;
+  --color-link: #a85638;
   --color-online: #4f8a3c;
   --color-warn: #b7832b;
   --color-danger: #c0392b;
@@ -155,7 +155,7 @@
 }
 /* The user bubble sits on the page in light mode: tint it instead of white. */
 :root[data-theme="light"] .user-bubble {
-  background: #f0eee6;
+  background: #e9e8e4;
 }
 :root[data-palette="ayu"][data-theme="light"] .user-bubble {
   background: #eff1f3;

@@ -422,7 +422,7 @@ def test_color_themes(base_url: str) -> None:
         expect(body).to_have_css("background-color", "rgb(252, 252, 252)")
 
         themes.get_by_role("radio", name="Claude").click()
-        expect(body).to_have_css("background-color", "rgb(250, 249, 245)")
+        expect(body).to_have_css("background-color", "rgb(244, 244, 241)")
         themes.get_by_role("radio", name="Ayu").click()
         modes.get_by_role("radio", name="Dark").click()
         expect(body).to_have_css("background-color", "rgb(16, 20, 28)")
