@@ -194,6 +194,32 @@ body {
   background-color: color-mix(in srgb, var(--color-accent) 30%, transparent);
 }
 
+/* Scrollbars, also in widgets (widgetPage.ts). Chromium ignores these once `scrollbar-color` is
+   set, so only browsers without them (Firefox) get that. */
+::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+/* The clear border leaves a gap around the thumb. */
+::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--color-text-faint) 50%, transparent) padding-box;
+}
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--color-text-faint);
+}
+@supports not selector(::-webkit-scrollbar) {
+  :root {
+    scrollbar-color: color-mix(in srgb, var(--color-text-faint) 50%, transparent) transparent;
+  }
+}
+
 button {
   cursor: pointer;
 }

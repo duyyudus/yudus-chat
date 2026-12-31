@@ -85,6 +85,11 @@ const BASE = `
 :where(button:disabled) { opacity: 0.5; cursor: default; }
 :where(input) { accent-color: var(--control); }
 ::selection { background-color: color-mix(in srgb, var(--accent) 30%, transparent); }
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 9999px;
+  background: color-mix(in srgb, var(--muted) 45%, transparent) padding-box; }
+::-webkit-scrollbar-thumb:hover, ::-webkit-scrollbar-thumb:active { background-color: var(--muted); }
 :where(:focus-visible) { outline: 2px solid var(--control); outline-offset: 2px; }
 :where(table) { border-collapse: collapse; }
 :where(th, td) { padding: 5px 10px; border-bottom: 1px solid var(--border); text-align: left; }
