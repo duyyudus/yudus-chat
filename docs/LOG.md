@@ -6,6 +6,14 @@ The reports of the 32 reliability reviews aren't kept as files. Each is in git: 
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2027-01-01: Navigation rail
+
+Ticks at the left of the chat, one for each of the user's messages, to see and go to any of them, and to bookmark some. Until now a long chat could only be scrolled.
+
+During a reply it goes there at once instead of gliding: as the reply grows, the chat would be pulled back to the bottom.
+
+Not tried: touch screens, and the real desktop window.
+
 ## 2027-01-01: Permission of a tool in the composer
 
 In the `+` menu's Tools, a tool that asks first has a choice: Manual (asks each time, as before), Auto (the model decides which calls to ask about) or Allowed (runs without asking in this chat). It can be set before the first message, for one tool or at the top for all. Until now a tool could only be allowed from the card of a call that waited. A call that is already waiting isn't answered by the choice: its card is.

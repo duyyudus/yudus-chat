@@ -275,6 +275,8 @@ export interface MessageStats {
   undone?: { at: string; files: string[] };
   /** Copied from another chat, which has what undo needs. */
   forked?: boolean;
+  /** A user message marked in the navigation rail. */
+  bookmarked?: boolean;
 }
 
 export type ToolCallStatus =
@@ -678,6 +680,13 @@ export const undoReply = (chatId: string, messageId: string, token: string, keep
     token,
     keep,
   });
+
+export const bookmarkMessage = (
+  chatId: string,
+  messageId: string,
+  on: boolean,
+  signal?: AbortSignal,
+) => apiPost<void>(`/chats/${chatId}/messages/${messageId}/bookmark`, { on }, { signal });
 
 /** A skill (SKILL.md in its folder): the model sees its name and description. */
 export interface SkillInfo {

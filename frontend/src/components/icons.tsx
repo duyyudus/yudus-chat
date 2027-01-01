@@ -298,6 +298,12 @@ export const KeyboardIcon = (p: IconProps) => (
   </Icon>
 );
 
+export const BookmarkIcon = ({ filled, ...p }: IconProps & { filled?: boolean }) => (
+  <Icon strokeWidth={1.8} {...p}>
+    <path d="M6 4h12v16l-6-4.5L6 20z" fill={filled ? "currentColor" : "none"} />
+  </Icon>
+);
+
 export const UploadIcon = (p: IconProps) => (
   <Icon {...p}>
     <path d="M12 16V4M7 9l5-5 5 5M5 20h14" />

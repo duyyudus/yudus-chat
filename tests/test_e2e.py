@@ -388,6 +388,111 @@ def test_fork_from_a_reply(base_url: str) -> None:
         expect(page.get_by_role("button", name="Fork into a new chat")).to_have_count(0)
 
 
+def test_navigation_rail(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        if page.get_by_role("button", name="Choose a model").count():
+            page.get_by_role("button", name="Choose a model").click()
+            page.get_by_role("option", name="fake-model").click()
+        box = page.get_by_role("textbox", name="Message")
+        replies = page.get_by_role("article")
+        rail = page.get_by_role("toolbar", name="Your messages in this chat")
+        ticks = rail.get_by_role("button")
+        card = page.locator("[data-rail-card]")
+        asked = [f"Question {n} about tea?" for n in range(1, 6)]
+        for n, text in enumerate(asked, 1):
+            box.fill(text)
+            box.press("Enter")
+            expect(replies).to_have_count(n)
+            expect(replies.last).to_contain_text("Tea comes from China")
+            expect(rail).to_have_count(int(n > 1))  # nothing to navigate with one
+        expect(page.get_by_role("button", name="Regenerate", exact=True).last).to_be_visible()
+        expect(ticks).to_have_count(5)
+        expect(ticks.last).to_have_attribute("aria-current", "true")
+
+        ticks.first.hover()
+        expect(card).to_contain_text(asked[0])
+        expect(card).to_contain_text("Tea comes from China [1].")
+        if shot := os.environ.get("E2E_SHOT"):
+            page.wait_for_timeout(300)
+            page.screenshot(path=shot)
+        first = page.locator("[data-message-id]").first
+        expect(first).not_to_be_in_viewport()
+        ticks.first.click()
+        expect(first).to_be_in_viewport()
+        expect(ticks.first).to_have_attribute("aria-current", "true")
+
+        # The pointer can go over to the card. The bookmark is saved with the chat.
+        card.get_by_role("button", name="Bookmark this message").click()
+        expect(card.get_by_role("button", name="Remove bookmark")).to_be_visible()
+        expect(ticks.first).to_have_accessible_name(f"Go to: {asked[0]} (bookmarked)")
+        box.hover()
+        expect(card).to_have_count(0)
+        page.reload()
+        expect(ticks.first).to_have_accessible_name(f"Go to: {asked[0]} (bookmarked)")
+
+        # By keyboard: one stop for Tab, the arrows from there.
+        ticks.last.focus()
+        page.keyboard.press("ArrowUp")
+        expect(card).to_contain_text(asked[3])
+        page.keyboard.press("Home")
+        expect(card).to_contain_text(asked[0])
+        page.keyboard.press("Enter")
+        expect(page.locator("[data-message-id]").first).to_be_in_viewport()
+        page.keyboard.press("Escape")
+        expect(card).to_have_count(0)
+        # The focus stays where it was, and shows, though another message is read.
+        page.keyboard.press("End")
+        page.keyboard.press("ArrowUp")
+        page.keyboard.press("Escape")
+        expect(ticks.first).to_have_attribute("aria-current", "true")
+        expect(ticks.nth(3)).to_be_focused()
+        expect(ticks.nth(3).locator("span")).to_have_css("outline-style", "solid")
+        page.keyboard.press("ArrowUp")
+        expect(ticks.nth(2)).to_be_focused()
+        expect(card).to_contain_text(asked[2])
+        # Esc on the card's button, which goes with it: back to the tick.
+        page.keyboard.press("Tab")
+        expect(card.get_by_role("button", name="Bookmark this message")).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(card).to_have_count(0)
+        expect(ticks.nth(2)).to_be_focused()
+        box.focus()
+        expect(card).to_have_count(0)
+
+        # A bookmark that isn't saved goes back, and the card says so.
+        page.route("**/bookmark", lambda route: route.fulfill(status=500, body="{}"))
+        ticks.nth(1).hover()
+        card.get_by_role("button", name="Bookmark this message").click()
+        expect(card.get_by_role("alert")).to_have_text("The bookmark couldn't be saved")
+        expect(ticks.nth(1)).to_have_accessible_name(f"Go to: {asked[1]}")
+        box.hover()
+        expect(card).to_have_count(0)
+
+        # Too many for the window: the rail scrolls, and keeps to the one that is read.
+        page.set_viewport_size({"width": 1000, "height": 330})
+        page.get_by_role("button", name="Jump to latest").click()
+        expect(ticks.last).to_have_attribute("aria-current", "true")
+        expect(ticks.last).to_be_in_viewport()
+        # Scrolled under the pointer: the card is of the tick that is there now.
+        ticks.last.hover()
+        expect(card).to_contain_text(asked[4])
+        page.mouse.wheel(0, -200)
+        expect(card).not_to_contain_text(asked[4])
+        # Or none, if only the space at the end of the rail is there; and it stays scrolled.
+        page.mouse.wheel(0, 200)
+        expect(card).to_contain_text(asked[4])
+        at = rail.bounding_box()
+        page.mouse.move(at["x"] + 12, at["y"] + 8)
+        expect(card).not_to_contain_text(asked[4])
+        page.mouse.wheel(0, -200)
+        expect(card).to_have_count(0)
+        page.wait_for_timeout(300)
+        assert rail.evaluate("e => e.scrollTop") == 0
+
+
 # Stands in for the system: which notifications were shown, and whether the window is in front.
 DESKTOP = """
 window.shown = []; window.copied = []; window.inFront = true;

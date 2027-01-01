@@ -3720,3 +3720,85 @@ describe("chat store", () => {
     });
   });
 });
+
+describe("bookmarks", () => {
+  const URL = "POST /api/chats/c1/messages/u1/bookmark";
+  const opened = async (
+    handlers: Parameters<typeof mockFetch>[0],
+    stats: ServerMessage["stats"] = null,
+  ) => {
+    const messages = [
+      { ...msg("u1", null, "user", "one", 1), stats },
+      msg("a1", "u1", "assistant", "re one", 2),
+    ];
+    const calls = mockFetch({
+      "GET /api/chats/c1": () => Response.json(meta({ messages, active_leaf_id: "a1" })),
+      "GET /api/chats": () => Response.json([]),
+      ...handlers,
+    });
+    await state().open("c1");
+    return () => calls.filter((c) => c.url.endsWith("/bookmark")).map((c) => c.body);
+  };
+  const marked = () => !!state().messages.u1?.bookmarked;
+  const ok = () => new Response(null, { status: 204 });
+  const no = () => Response.json({ detail: "no" }, { status: 500 });
+
+  it("isn't on the message an edit makes", async () => {
+    let atSend: unknown = "not sent";
+    await opened(
+      {
+        "POST /api/chats/c1/messages": () => {
+          atSend = path()[0]!.bookmarked;
+          return sse([
+            ["user_message", msg("u2", null, "user", "new", 3)],
+            ["message_start", { message_id: "a2", parent_id: "u2", model: "m1" }],
+            ["done", { finish_reason: "stop" }],
+          ]);
+        },
+      },
+      { bookmarked: true },
+    );
+    await state().edit("u1", "new", sel);
+    await settled();
+    expect(atSend).toBeUndefined();
+    expect(path()[0]!.content).toBe("new");
+    expect(path()[0]!.bookmarked).toBeUndefined();
+    expect(marked()).toBe(true); // the one before keeps its own
+  });
+
+  it("is taken back if it can't be saved", async () => {
+    await opened({ [URL]: no });
+    const saving = state().bookmark("u1", true);
+    expect(marked()).toBe(true);
+    await expect(saving).rejects.toThrow();
+    expect(marked()).toBe(false);
+  });
+
+  it("is saved as the last click has it", async () => {
+    const answers: ((r: Response) => void)[] = [];
+    const sent = await opened({ [URL]: () => new Promise<Response>((r) => answers.push(r)) });
+    const clicks = [state().bookmark("u1", true)];
+    await vi.waitFor(() => expect(answers.length).toBe(1));
+    clicks.push(...[false, true, false].map((on) => state().bookmark("u1", on)));
+    await tick();
+    expect(answers.length).toBe(1); // the others wait for it
+    answers[0]!(no()); // an older one that fails changes nothing
+    await vi.waitFor(() => expect(answers.length).toBe(2));
+    expect(marked()).toBe(false);
+    answers[1]!(ok());
+    await Promise.all(clicks);
+    expect(sent()).toEqual([{ on: true }, { on: false }]);
+    expect(marked()).toBe(false);
+  });
+
+  it("goes back to what was saved, not to the click before", async () => {
+    const replies = [ok, no];
+    await opened({ [URL]: () => replies.shift()!() });
+    const first = state().bookmark("u1", true);
+    await tick();
+    const second = state().bookmark("u1", false);
+    await first;
+    await expect(second).rejects.toThrow();
+    expect(marked()).toBe(true);
+  });
+});

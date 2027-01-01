@@ -552,6 +552,22 @@ class SqliteChats:
             (stats, messages[0].chat_id, stats),
         )
 
+    async def bookmark(self, chat_id: str, message_id: str, on: bool) -> bool:
+        """Mark a user message, or unmark it. Only that is written: the chat isn't newer for it.
+        False if there is no such message."""
+        change = (
+            "json_set(coalesce(stats_json, '{}'), '$.bookmarked', json('true'))"
+            if on
+            else "json_remove(stats_json, '$.bookmarked')"
+        )
+        async with writing(self.db):
+            cur = await self.db.execute(
+                f"UPDATE messages SET stats_json = {change}"
+                " WHERE id = ? AND chat_id = ? AND role = 'user'",
+                (message_id, chat_id),
+            )
+        return cur.rowcount > 0
+
     async def save_message(self, msg: Message) -> None:
         """Write a message's content, reasoning and stats back (after a reply finishes)."""
         async with writing(self.db):
@@ -932,6 +948,15 @@ class MemoryChats:
     async def save_messages(self, messages: list[Message]) -> None:
         for m in messages:
             await self.save_message(m)
+
+    async def bookmark(self, chat_id: str, message_id: str, on: bool) -> bool:
+        entry = self._entry(chat_id)
+        msg = entry.messages.get(message_id) if entry else None
+        if msg is None or msg.role != "user":
+            return False
+        stats = {k: v for k, v in (msg.stats or {}).items() if k != "bookmarked"}
+        msg.stats = {**stats, "bookmarked": True} if on else stats
+        return True
 
     async def save_message(self, msg: Message) -> None:
         entry = self._entry(msg.chat_id)

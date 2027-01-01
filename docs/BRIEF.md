@@ -248,6 +248,11 @@ The log of each reply (`run_events`: phases, requests, tool calls, times; no con
 - **Continue in a new chat:** the model summarises the active branch and the summary goes into a new chat's message box to edit. Nothing is sent and the old chat doesn't change. The transcript has no tool results, reasoning or file contents, long messages are cut in the middle (the question is usually at either end), and it is shrunk and sent again if it doesn't fit. If the answer is empty or cut off (a model that thinks even when told not to), it is asked once more with room to think.
 - **Inspect prompt** (`last_prompt.py`), in the chat's menu, shows the latest request to the model: settings, tools and every message, with Copy as JSON. Tools and messages have about how many tokens they take: the server only counts the whole request, so that is shared out by characters, as for the context meter. It is saved just before it is sent, not put together again, so it is what the model got. Pictures are only named. Only the latest is kept, as each has the whole conversation in it; the dialog says so if it was for another reply than the last one shown. Not kept: requests of temporary and side chats, of helpers, and for titles and summaries.
 
+### Navigation rail
+At the left of a chat with two messages or more (`NavRail.tsx`): a tick for each of the user's messages in the shown branch. Pointing at one shows the message and how its reply starts, a click goes there, and the one being read is lighter. A rail too long for the window scrolls along with the chat. It is one stop for Tab, then the arrow keys, Home and End. Side chats have none.
+
+The card's bookmark button marks a message: its tick gets the accent color. It is saved in the message's stats (`bookmarked`), so forks, backups and a temporary chat that is kept have it too. An edited message is a new one, without it.
+
 ### Quotes
 Select text in the chat, then "Quote": it goes into the message box as Markdown's `> ` lines, after what is typed, and the caret after it. Several passages can be quoted in one message, and edited like any text. The message is saved and sent as it is written; its bubble shows quotes set apart (`lib/quote.ts`), only those that start the message or follow an empty line, so that other text with `>` stays as it is.
 

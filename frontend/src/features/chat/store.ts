@@ -34,6 +34,7 @@ import {
   isNotSaved,
   isRefusal,
   undoReply,
+  bookmarkMessage,
   type Compaction,
   type ToolInfo,
 } from "@/lib/api";
@@ -127,6 +128,8 @@ export interface Msg {
   skill?: { name: string; text: string };
   /** The user undid this reply's file changes. */
   undone?: boolean;
+  /** A user message marked in the navigation rail. */
+  bookmarked?: boolean;
   /** Copied from another chat: its file changes can only be undone there. */
   forked?: boolean;
   /** The picked folder a reply worked in, "" for the chat's own; not known for older ones. */
@@ -216,6 +219,8 @@ export interface ChatState {
   answerQuestion: (callId: string, answer: string | null) => Promise<void>;
   /** Undo a reply's file changes, and what else is in the plan the user was shown (`token`). */
   undo: (messageId: string, token: string, keep: boolean) => Promise<void>;
+  /** Mark a user message in the navigation rail, or unmark it. Throws if it wasn't saved. */
+  bookmark: (messageId: string, on: boolean) => Promise<void>;
   /** System prompt, sampling or title; before the chat exists this edits the draft. */
   update: (
     patch: Pick<
@@ -382,6 +387,7 @@ export function fromServer(m: ServerMessage): Msg | null {
     msg.compacted = { summary, before, after };
   }
   if (s.undone) msg.undone = true;
+  if (s.bookmarked) msg.bookmarked = true;
   if (s.forked) msg.forked = true;
   if (s.folder !== undefined) msg.folder = s.folder;
   if (s.think_ms != null) msg.thinkMs = s.think_ms;
@@ -510,6 +516,9 @@ const chatState =
     /** Choices being saved, by chat: one at a time, so that the last one stays. `leafId`: what
      *  it is, or null once a newer message counts. */
     const saves = new Map<string, { leafId: string | null; done: Promise<unknown> }>();
+    /** Bookmarks being saved, by message: the latest click, what the backend has as far as is
+     *  known, and the end of the requests so far. */
+    const marking = new Map<string, { n: number; saved: boolean; done: Promise<void> }>();
     /** How often in a row a reply couldn't be followed to its end. */
     let misses = { id: "", n: 0 };
     /** What a stream broke off from, and nobody could tell what became of it. */
@@ -2080,6 +2089,7 @@ const chatState =
           content,
           createdAt: nowIso(),
           skill: undefined, // the backend finds it again in the new text
+          bookmarked: undefined, // a new message, without it
         };
         await deliver(user, selection, { ...message, n: ++sends });
       },
@@ -2186,6 +2196,39 @@ const chatState =
         if (!chat) return;
         const { undone } = await undoReply(chat.id, messageId, token, keep);
         for (const id of undone) patchMsg(chat.id, id, () => ({ undone: true }));
+      },
+
+      async bookmark(messageId, on) {
+        const chat = get().chat;
+        if (!chat) return;
+        const show = (bookmarked: boolean) => patchMsg(chat.id, messageId, () => ({ bookmarked }));
+        const mark = marking.get(messageId) ?? {
+          n: 0,
+          saved: !!get().messages[messageId]?.bookmarked,
+          done: Promise.resolve(),
+        };
+        marking.set(messageId, mark);
+        const n = ++mark.n;
+        show(on);
+        // One at a time, so that they arrive in order. Only the latest click counts.
+        const mine = mark.done.then(async () => {
+          if (mark.n !== n) return;
+          try {
+            await within(15_000, (signal) => bookmarkMessage(chat.id, messageId, on, signal));
+            mark.saved = on;
+          } catch (e) {
+            if (mark.n === n) throw e;
+          }
+        });
+        mark.done = mine.catch(() => {});
+        try {
+          await mine;
+        } finally {
+          if (mark.n === n) {
+            marking.delete(messageId);
+            show(mark.saved); // also if the chat was loaded again meanwhile
+          }
+        }
       },
 
       async update(patch) {

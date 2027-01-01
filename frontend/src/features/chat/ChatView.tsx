@@ -34,6 +34,7 @@ import {
 } from "./actions";
 import { ChatSettingsPanel } from "./ChatSettings";
 import { FolderChip } from "./WorkFolder";
+import { NavRail } from "./NavRail";
 import { PromptDialog } from "./PromptDialog";
 import { ModelPicker } from "./ModelPicker";
 import { SelectionMenu } from "./SideQuestion";
@@ -487,7 +488,10 @@ export function ChatView() {
   }, [last, folderChat, folderNow, showFile]);
 
   const empty = path.length === 0;
-  const { scrollRef, onScroll, atBottom, jump, stick } = useFollowScroll(path, chat?.id ?? null);
+  const { scrollRef, onScroll, atBottom, jump, jumpTo, stick } = useFollowScroll(
+    path,
+    chat?.id ?? null,
+  );
 
   const ready = !!(selection && current);
   const model = current?.model;
@@ -571,6 +575,7 @@ export function ChatView() {
             <Thread path={path} selection={ready ? selection : null} onAct={stick} />
           </div>
         </div>
+        <NavRail key={place} path={path} scrollRef={scrollRef} jumpTo={jumpTo} />
         <SelectionMenu scrollRef={scrollRef} />
         <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-bg from-60% to-transparent px-6 pt-10 pb-4">
           {!atBottom && (

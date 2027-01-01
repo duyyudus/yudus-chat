@@ -388,3 +388,45 @@ def test_titles() -> None:
     assert fork_title("A", {"A"}) == "A (fork)"
     assert fork_title("A (fork)", {"A", "A (fork)"}) == "A (fork 2)"
     assert len(fork_title("x" * 200, set())) <= 200
+
+
+def test_bookmarks(client: TestClient, chat: str, llm) -> None:  # noqa: F811
+    for word in ("one", "two"):
+        llm.say(f"re {word}")
+        send(client, chat, word)
+    before = get(client, chat)
+    asked, reply, other, last = before["messages"]
+
+    def mark(message: dict, on: bool, where: str = chat) -> int:
+        url = f"/api/chats/{where}/messages/{message['id']}/bookmark"
+        return client.post(url, json={"on": on}).status_code
+
+    def marked(where: str) -> list[str]:
+        found = get(client, where)["messages"]
+        return [m["content"] for m in found if (m["stats"] or {}).get("bookmarked")]
+
+    assert mark(asked, True) == mark(other, True) == 204
+    assert marked(chat) == ["one", "two"]
+    assert get(client, chat)["updated_at"] == before["updated_at"]
+    # A fork has them too, as its own.
+    made = fork(client, chat, last["id"])["id"]
+    assert mark(other, False) == 204
+    assert (marked(chat), marked(made)) == (["one"], ["one", "two"])
+    # Only the user's messages, and only the chat's own.
+    assert mark(reply, True) == mark(asked, True, made) == 404
+
+
+def test_bookmark_in_a_temporary_chat_is_kept_with_it(
+    client: TestClient,
+    chat: str,
+    llm,  # noqa: F811
+) -> None:
+    made = {k: get(client, chat)[k] for k in ("endpoint_id", "model_id", "tools")}
+    temp = client.post("/api/chats", json={**made, "temporary": True}).json()["id"]
+    llm.say("re one")
+    send(client, temp, "one")
+    asked = get(client, temp)["messages"][0]
+    url = f"/api/chats/{temp}/messages/{asked['id']}/bookmark"
+    assert client.post(url, json={"on": True}).status_code == 204
+    assert client.post(f"/api/chats/{temp}/keep", json={}).is_success
+    assert get(client, temp)["messages"][0]["stats"]["bookmarked"]

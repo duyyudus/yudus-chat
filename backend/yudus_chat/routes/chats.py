@@ -1204,6 +1204,19 @@ async def run_log(request: Request, chat_id: str, message_id: str) -> dict[str, 
     }
 
 
+class BookmarkIn(BaseModel):
+    on: bool
+
+
+@router.post("/chats/{chat_id}/messages/{message_id}/bookmark", status_code=204)
+async def bookmark(request: Request, chat_id: str, message_id: str, body: BookmarkIn) -> Response:
+    """Mark one of the user's messages in the chat's navigation rail, or unmark it."""
+    store, _ = await _find(request, chat_id)
+    if not await store.bookmark(chat_id, message_id, body.on):
+        raise HTTPException(404, "Message not found")
+    return Response(status_code=204)
+
+
 @router.get("/chats/{chat_id}/prompt")
 async def get_prompt(request: Request, chat_id: str) -> dict[str, Any]:
     """The chat's latest request to the model, as it was sent (last_prompt.py), and about how many
