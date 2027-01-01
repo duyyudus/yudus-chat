@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from yudus_chat import db, db_backups, main
+from yudus_chat.chat_store import default_permissions
 
 
 def add_chat(client: TestClient, title: str) -> str:
@@ -98,6 +99,28 @@ def test_copy_before_an_upgrade_can_be_used_again(tmp_path: Path, monkeypatch) -
     (restored / db.DB_FILENAME).write_bytes(copy.read_bytes())
     with app(restored) as c:
         assert [x["title"] for x in c.get("/api/chats").json()] == ["old"]
+
+
+def test_files_and_browser_are_up_to_the_model_in_older_chats(tmp_path: Path, monkeypatch) -> None:
+    current = db.MIGRATIONS
+    step = next(i for i, sql in enumerate(current) if "'auto:' ||" in sql)
+    monkeypatch.setattr(db, "MIGRATIONS", current[:step])
+    with app(tmp_path):
+        pass
+    had = {"a": None, "b": "[]", "c": '["run_python", "write_file", "auto:edit_file"]', "d": "null"}
+    with closing(sqlite3.connect(tmp_path / db.DB_FILENAME)) as c, c:
+        c.executemany(
+            "INSERT INTO chats (id, title, created_at, updated_at, allow_tools_json)"
+            " VALUES (?, 'old', '', '', ?)",
+            had.items(),
+        )
+    monkeypatch.setattr(db, "MIGRATIONS", current)
+    with app(tmp_path) as c:
+        now = {i: c.get(f"/api/chats/{i}").json()["allow_tools"] for i in had}
+    auto = default_permissions()
+    assert now["a"] == now["b"] == now["d"] == auto
+    left = [t for t in auto if t not in ("auto:write_file", "auto:edit_file")]
+    assert now["c"] == ["run_python", "write_file", "auto:edit_file", *left]
 
 
 def test_deleted_chats_leave_the_copies(tmp_path: Path, no_daily: None) -> None:

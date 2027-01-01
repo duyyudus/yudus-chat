@@ -184,6 +184,41 @@ MIGRATIONS: list[str] = [
     UPDATE endpoints SET models_json = json_array(model) WHERE model != '';
     ALTER TABLE endpoints DROP COLUMN model;
     """,
+    # The model decides which changes of the chat's files ask the user, as in a new chat
+    # (chat_store.AUTO_TOOLS), unless they run without asking already.
+    """
+    UPDATE chats SET allow_tools_json = (
+        WITH had AS (
+            SELECT value FROM json_each(
+                CASE WHEN allow_tools_json LIKE '[%' THEN allow_tools_json ELSE '[]' END)
+        )
+        SELECT json_group_array(value) FROM (
+            SELECT value FROM had
+            UNION ALL
+            SELECT 'auto:' || value FROM json_each(
+                '["write_file", "edit_file", "copy_file", "write_workbook", "edit_workbook",'
+                || ' "format_workbook", "write_document"]')
+            WHERE value NOT IN (SELECT value FROM had)
+                AND 'auto:' || value NOT IN (SELECT value FROM had)
+        )
+    );
+    """,
+    # The same for acting in the browser.
+    """
+    UPDATE chats SET allow_tools_json = (
+        WITH had AS (
+            SELECT value FROM json_each(
+                CASE WHEN allow_tools_json LIKE '[%' THEN allow_tools_json ELSE '[]' END)
+        )
+        SELECT json_group_array(value) FROM (
+            SELECT value FROM had
+            UNION ALL
+            SELECT 'auto:' || value FROM json_each('["browser_act", "browser_save"]')
+            WHERE value NOT IN (SELECT value FROM had)
+                AND 'auto:' || value NOT IN (SELECT value FROM had)
+        )
+    );
+    """,
 ]
 
 

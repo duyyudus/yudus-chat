@@ -8,18 +8,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ServerMessage } from "@/lib/api";
 import { calm, orders, playAll, random } from "./orders.testing";
-import { Permissions, permissions } from "./permissions";
+import { autoFor, Permissions, permissions, toolOf } from "./permissions";
 import { useChat } from "./store";
 
 const state = () => useChat.getState();
 const TOOL = "y";
+const OTHER = "z";
 const CALLS = 6;
 
 type Ev = [string, Record<string, unknown>];
 
 /** Does what the backend does with a chat whose reply makes CALLS calls of a tool that asks. */
 class Backend {
-  allowed = false;
+  /** What its tools may do. In Auto, every call here is one the model asks about. */
+  allow: string[] = [];
   asking: { id: string; always_id: string } | null = null;
   over = false;
   events: Ev[] = [["message_start", { message_id: "a1", parent_id: "u1", model: "m1" }]];
@@ -33,6 +35,9 @@ class Backend {
 
   constructor(private onEvent: () => void) {
     this.next();
+  }
+  get allowed() {
+    return this.allow.includes(TOOL);
   }
   private emit(...e: Ev) {
     this.events.push(e);
@@ -73,7 +78,7 @@ class Backend {
       ...{ id: "b", title: "B", endpoint_id: "ep1", model_id: "m1", system_prompt: null },
       ...{ params: {}, tools: null, skills: null, pinned: false, work_dir: null },
       ...{ active_leaf_id: "a1", temporary: false, created_at: "", updated_at: "" },
-      allow_tools: this.allowed ? [TOOL] : [],
+      allow_tools: [...this.allow],
       as_of: { run: "r", n: ++this.n },
       asking: this.asking ? [{ ...this.asking }] : [],
     };
@@ -103,7 +108,7 @@ class Backend {
     if (b.approval_id !== q.id) return [409, { detail: "It has changed" }];
     if (b.always && b.always_id !== q.always_id) return [409, { detail: "Set to ask again" }];
     this.asking = null;
-    if (b.always) this.allowed = true;
+    if (b.always) this.permit([TOOL]);
     const chat = b.always ? { chat: this.settings() } : {};
     if (!b.approve) this.finish(false);
     else {
@@ -121,14 +126,34 @@ class Backend {
     this.next();
     return [200, { ok: true, tool: TOOL, ...chat }];
   }
+  /** The newest change of the permissions so far. */
+  newest = 0;
+  patch(b: Record<string, unknown>): [number, unknown] {
+    const { n } = b.edit as { n: number };
+    if (n < this.newest && !b.ask_tools) return [409, { detail: "Changed again since" }];
+    this.newest = Math.max(n, this.newest);
+    if (b.ask_tools) return [200, this.askAgain()];
+    const permits = b.permit_tools as string[];
+    this.permit(permits);
+    if (permits.includes(autoFor(TOOL))) this.renew();
+    return [200, this.settings()];
+  }
+  private permit(tools: string[]) {
+    const names = tools.map(toolOf);
+    this.allow = [...this.allow.filter((t) => !names.includes(toolOf(t))), ...tools];
+  }
   askAgain() {
-    this.allowed = false;
+    this.allow = this.allow.filter((t) => toolOf(t) !== TOOL);
+    this.renew();
+    return this.settings();
+  }
+  /** An "Always allow" that is on its way doesn't count any more. */
+  private renew() {
     if (this.asking) {
       this.asking.always_id = `w${++this.ids}`;
       const { id, always_id } = this.asking;
       this.status("needs_approval", { approval_id: id, always_id });
     }
-    return this.settings();
   }
 }
 
@@ -169,7 +194,7 @@ async function play(seed: number) {
 
   const handle = (what: string, body: Record<string, unknown>): [number, unknown] => {
     if (what === "GET b") return [200, backend.full()];
-    if (what === "PATCH b") return [200, backend.askAgain()];
+    if (what === "PATCH b") return backend.patch(body);
     if (what === "answer") return backend.answer(body);
     return [200, { state: "here" }];
   };
@@ -202,7 +227,7 @@ async function play(seed: number) {
         take() {
           // Given up as lost, so the app looked at the settings: it can't know of this. The tool
           // stays listed though it asks again, never the other way round.
-          if (s.heard && !s.taken && what === "PATCH b") late = true;
+          if (s.heard && !s.taken && body.ask_tools) late = true;
           s.taken ??= handle(what, body);
         },
         reply() {
@@ -229,8 +254,8 @@ async function play(seed: number) {
     const sent = call && state().answers[call.approvalId!];
     return call && (!sent || sent.state === "open") ? call : null;
   };
-  const listed = () =>
-    !!state().chat?.allow_tools.includes(TOOL) || state().maybeAllowed.includes(TOOL);
+  const shown = () => [...(state().chat?.allow_tools ?? []), ...state().maybeAllowed];
+  const listed = () => shown().some((t) => toolOf(t) === TOOL);
   /** What may never be otherwise. */
   const check = () => {
     if (!here()) return;
@@ -241,9 +266,13 @@ async function play(seed: number) {
         s.body.always &&
         s.body.always_id === backend.asking?.always_id,
     );
-    if (backend.allowed || mayYet) {
-      expect(listed(), `can be taken back (order ${seed}):\n${log.join("\n")}`).toBe(true);
-    }
+    const mayGrant = net
+      .filter((s) => !s.taken && s.body.permit_tools)
+      .filter((s) => (s.body.edit as { n: number }).n > backend.newest)
+      .flatMap((s) => s.body.permit_tools as string[]);
+    const may = [...backend.allow, ...(mayYet ? [TOOL] : []), ...mayGrant];
+    const why = `can be taken back (order ${seed}):\n${log.join("\n")}`;
+    expect(shown(), why).toEqual(expect.arrayContaining(may));
   };
 
   void state().open("b");
@@ -284,6 +313,15 @@ async function play(seed: number) {
         4,
       );
     }
+    const permit = (name: string, tools: string[], weight = 1) => {
+      if (!here() || tools.every((t) => shown().includes(t))) return;
+      const act = () => state().update({ permit_tools: tools });
+      add(name, () => void act().catch(() => {}), weight);
+    };
+    permit("Allow", [TOOL], 2);
+    permit("Auto", [autoFor(TOOL)], 2);
+    permit("Allow all", [TOOL, OTHER]);
+    permit("Auto for all", [autoFor(TOOL), autoFor(OTHER)]);
     if (here()) add("leave", () => state().open("a"));
     else add("come back", () => void state().open("b"), 4);
     if (backend.asking && !backend.changed) add("the file changes", () => (backend.changed = true));
@@ -321,7 +359,7 @@ async function play(seed: number) {
     // By then whatever was never answered is given up, and has been looked at.
     const settled = i >= 8;
     const sure = settled && !late && !state().maybeAllowed.length;
-    if (sure) expect(state().chat!.allow_tools, why()).toEqual(backend.allowed ? [TOOL] : []);
+    if (sure) expect(state().chat!.allow_tools, why()).toEqual(backend.allow);
     if (backend.over && settled) break;
     const call = card();
     if (call) await state().answerTool(call.id, true); // the user is never stuck
@@ -374,6 +412,128 @@ describe("what the backend said", () => {
   });
 });
 
+describe("allowing a tool in the composer", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    permissions.reset();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const openB = (answer: (body: Record<string, unknown>) => Promise<Response>) => {
+    const backend = new Backend(() => {});
+    backend.over = true;
+    const sent: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", (_url: string, init: RequestInit = {}) => {
+      if (init.method !== "PATCH") return Promise.resolve(Response.json([]));
+      const body = JSON.parse(init.body as string) as Record<string, unknown>;
+      sent.push(body);
+      return answer(body);
+    });
+    useChat.setState({ chat: backend.settings(), answers: {} });
+    return { backend, sent };
+  };
+
+  it("is tried again if a change of another tool got there first", async () => {
+    let n = 0;
+    const { backend, sent } = openB((body) =>
+      Promise.resolve(
+        n++ ? Response.json(backend.patch(body)[1]) : Response.json({}, { status: 409 }),
+      ),
+    );
+    await state().update({ permit_tools: [TOOL] });
+    expect(sent).toHaveLength(2);
+    expect(state().chat!.allow_tools).toEqual([TOOL]);
+  });
+
+  it("is not tried again once the user wants it to ask", async () => {
+    let refuse = () => {};
+    const { backend, sent } = openB((body) =>
+      body.permit_tools
+        ? new Promise((done) => (refuse = () => done(Response.json({}, { status: 409 }))))
+        : Promise.resolve(Response.json(backend.patch(body)[1])),
+    );
+    const allowing = state().update({ permit_tools: [TOOL] });
+    expect(state().maybeAllowed).toEqual([TOOL]);
+    await state().update({ ask_tools: [TOOL] });
+    refuse();
+    await allowing;
+    expect(sent).toHaveLength(2);
+    expect([state().chat!.allow_tools, state().maybeAllowed]).toEqual([[], []]);
+  });
+
+  it.each([
+    ["Manual", { ask_tools: [TOOL] }, [OTHER]],
+    ["Auto", { permit_tools: [autoFor(TOOL)] }, [OTHER, autoFor(TOOL)]],
+  ])(
+    "is not tried again over a later %s, also if it was known to be late",
+    async (_, later, end) => {
+      let refuse = () => {};
+      const { backend, sent } = openB((body) =>
+        sent.length === 1
+          ? new Promise((done) => (refuse = () => done(Response.json({}, { status: 409 }))))
+          : Promise.resolve(Response.json(backend.patch(body)[1])),
+      );
+      const allowing = state().update({ permit_tools: [TOOL] });
+      await state().update({ permit_tools: [OTHER] }); // so the first can't come any more
+      expect(state().maybeAllowed).toEqual([]);
+      await state().update(later);
+      refuse();
+      await allowing;
+      expect(sent).toHaveLength(3);
+      expect(state().chat!.allow_tools).toEqual(end);
+    },
+  );
+
+  it("is tried again for the other tools, if one of them was changed since", async () => {
+    let refuse = () => {};
+    const { backend, sent } = openB((body) =>
+      sent.length === 1
+        ? new Promise((done) => (refuse = () => done(Response.json({}, { status: 409 }))))
+        : Promise.resolve(Response.json(backend.patch(body)[1])),
+    );
+    const all = state().update({ permit_tools: [TOOL, OTHER] });
+    await state().update({ permit_tools: [autoFor(TOOL)] });
+    refuse();
+    await all;
+    expect(sent[2]).toMatchObject({ permit_tools: [OTHER] });
+    expect(state().chat!.allow_tools).toEqual([autoFor(TOOL), OTHER]);
+  });
+
+  it("says so if it fails, until it is chosen again", async () => {
+    let status = 507;
+    const { backend } = openB((body) =>
+      Promise.resolve(
+        status === 200
+          ? Response.json(backend.patch(body)[1])
+          : Response.json({ detail: "The disk is full" }, { status }),
+      ),
+    );
+    await state()
+      .update({ permit_tools: [autoFor(TOOL)] })
+      .catch(() => {});
+    expect(state().permissionErr).toContain("The disk is full");
+    expect([state().chat!.allow_tools, state().maybeAllowed]).toEqual([[], []]);
+    status = 200;
+    await state().update({ permit_tools: [autoFor(TOOL)] });
+    expect(state().permissionErr).toBeNull();
+  });
+
+  it("belongs to a new chat before that is made", async () => {
+    vi.stubGlobal("fetch", () => Promise.resolve(Response.json([])));
+    state().newChat();
+    await state().update({ permit_tools: ["a", "b", "auto:c"] });
+    await state().update({ permit_tools: ["auto:b", "c"] });
+    await state().update({ ask_tools: ["a"] });
+    await state().update({ params: { top_k: 1 } });
+    expect(state().draft.allow_tools).toEqual(["auto:b", "c"]);
+    state().newChat();
+    expect(state().draft.allow_tools).toBeUndefined();
+  });
+});
+
 describe("permissions, in any order", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -389,10 +549,26 @@ describe("permissions, in any order", () => {
     const seen = await playAll({ from, many }, play);
     // All of it came up.
     if (many >= 1000) {
-      for (const s of ["Always", "Run", "Skip", "Ask again", "leave", "come back"]) {
+      for (const s of [
+        "Always",
+        "Run",
+        "Skip",
+        "Ask again",
+        "Allow",
+        "Auto",
+        "Allow all",
+        "Auto for all",
+      ]) {
         expect(seen).toContain(s);
       }
-      for (const s of ["answer is lost", "PATCH b is lost", "the file changes", "16 seconds"]) {
+      for (const s of [
+        "leave",
+        "come back",
+        "answer is lost",
+        "PATCH b is lost",
+        "the file changes",
+        "16 seconds",
+      ]) {
         expect(seen).toContain(s);
       }
     }

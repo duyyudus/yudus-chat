@@ -6,6 +6,20 @@ The reports of the 32 reliability reviews aren't kept as files. Each is in git: 
 
 M0 to M6 were the milestones of the original implementation plan, and `§` numbers below point into it: `git show 0038b78:docs/IMPLEMENTATION_PLAN.md`.
 
+## 2027-01-01: Permission of a tool in the composer
+
+In the `+` menu's Tools, a tool that asks first has a choice: Manual (asks each time, as before), Auto (the model decides which calls to ask about) or Allowed (runs without asking in this chat). It can be set before the first message, for one tool or at the top for all. Until now a tool could only be allowed from the card of a call that waited. A call that is already waiting isn't answered by the choice: its card is.
+
+The tools that change files in the chat's folder, and those that act in the browser, are on Auto by default. File changes can be undone; what is done on a website can't. Chats from before get that too, except for tools they already run without asking. Files that always ask still do, and so does saving a helper's report.
+
+In Settings, an MCP tool's "Auto" is now called "Don't ask", which is what it does.
+
+A review found more, now fixed. A model that said `ask_user: false` for `task` could have the report saved unasked, as `write_file` is on Auto; and the same worked for a tool set to Auto during the reply. A permission changed while a new chat was being made could come after its first message. And a change that failed did so without a word. A second review found a change that was tried again over a later choice, and one that was lost when the new chat was left before it was made.
+
+An older backup that is imported keeps its chats' permissions as they were: they don't get the new default.
+
+Not tried: how well real models decide.
+
 ## 2026-12-30: Side chats open at the top left
 
 Settings › Appearance & data has "Side chat position": Top left, now the default, or Top right (as so far). One that was moved stays where it was put. At the top left a popup can cover the start of the replies and the buttons under them; at the top right it covers less of them.

@@ -81,6 +81,7 @@ def test_side_chat(client: TestClient, llm: FakeLLM, new_chat: Callable[..., dic
 
     made = new_chat(side=passage)
     assert made["temporary"] is True and made["allow_tools"] == ["run_python"]
+    assert new_chat(side=passage, allow_tools=[])["allow_tools"] == []  # as set in the popup
     side = f"/api/chats/{made['id']}"
     llm.say("Yunnan.")
     events = parse_sse(client.post(f"{side}/messages", json={"content": "Which part?"}).text)

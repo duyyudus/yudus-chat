@@ -9,11 +9,25 @@
  * - Of two, the one with the higher `as_of` is right, whichever came last.
  * - An "Always allow" may count until the backend, asked after it was sent, no longer has that
  *   offer open. Until then its tool is listed as one that may run without asking.
+ * - The same goes for a tool allowed in the composer, until the backend has taken that change or a
+ *   later one (they are numbered): then it can't come any more.
  * - An answer that got lost can be given again once the backend, asked after that, still has the
  *   question open. It is never sent again by itself.
  */
 
-import type { ChatMeta } from "@/lib/api";
+import type { ChatMeta, ToolInfo } from "@/lib/api";
+
+/** Before a tool's name in `allow_tools`: the model decides which of its calls ask. */
+const AUTO = "auto:";
+export const autoFor = (tool: string) => AUTO + tool;
+export const isAuto = (permission: string) => permission.startsWith(AUTO);
+/** The tool an entry of `allow_tools` is about. */
+export const toolOf = (permission: string) =>
+  isAuto(permission) ? permission.slice(AUTO.length) : permission;
+
+/** `allow_tools` of a new chat, as the backend makes it. */
+export const defaultsOf = (tools: ToolInfo[]) =>
+  tools.filter((t) => t.auto).map((t) => autoFor(t.name));
 
 /** What became of the user's answer to a question. `open`: it didn't count, for the reason in
  *  `error`, so the question can be answered again. */
@@ -34,6 +48,17 @@ export interface SentAnswer extends Answer {
   lostAt?: number;
 }
 
+/** A change that allows tools, until it is known what became of it. */
+export interface Grant {
+  chatId: string;
+  tools: string[];
+  n: number;
+  /** Those of them the user hasn't chosen something else for since. */
+  wanted: string[];
+  /** It can't come any more. Its request may still be told so, and want to try again. */
+  over: boolean;
+}
+
 const isOlder = (a: ChatMeta, b: ChatMeta) =>
   !!b.as_of && (!a.as_of || (a.as_of.run === b.as_of.run && a.as_of.n < b.as_of.n));
 
@@ -42,6 +67,7 @@ export class Permissions {
   private clock = 0;
   private known = new Map<string, ChatMeta>();
   private sent: SentAnswer[] = [];
+  private grants: Grant[] = [];
   /** Chats to be asked about, since when. */
   private marked = new Map<string, number>();
 
@@ -116,10 +142,44 @@ export class Permissions {
     );
   }
 
+  /** Tools are being allowed, by change `n` of the chat's permissions. */
+  grant(chatId: string, tools: string[], n: number): Grant {
+    const g = { chatId, tools, n, wanted: tools, over: false };
+    this.grants.push(g);
+    return g;
+  }
+
+  /** The user wants something else for these tools (null: all): allowing them isn't to be tried
+   *  again. */
+  withdraw(chatId: string, tools: string[] | null): void {
+    const names = tools?.map(toolOf);
+    for (const g of this.grants) {
+      if (g.chatId === chatId)
+        g.wanted = names ? g.wanted.filter((t) => !names.includes(toolOf(t))) : [];
+    }
+  }
+
+  /** The backend took change `n`, so it takes none before it any more. To be followed by `learn`
+   *  with what it said then. */
+  reached(chatId: string, n: number): void {
+    for (const g of this.grants) if (g.chatId === chatId && g.n <= n) g.over = true;
+  }
+
+  /** Its request is done with: it isn't tried again. */
+  drop(grant: Grant): void {
+    this.grants = this.grants.filter((g) => g !== grant);
+  }
+
+  isOpen(grant: Grant): boolean {
+    return this.grants.includes(grant) && !grant.over;
+  }
+
   /** Tools that may run without asking, or soon will. */
   maybe(chatId: string): string[] {
     const mine = this.sent.filter((a) => a.chatId === chatId && a.always !== null);
-    return [...new Set(mine.map((a) => a.tool))];
+    const open = this.grants.filter((g) => g.chatId === chatId && !g.over);
+    const granted = open.flatMap((g) => g.tools);
+    return [...new Set([...mine.map((a) => a.tool), ...granted])];
   }
 
   /** For tests, which use the same ids again. */
@@ -127,6 +187,7 @@ export class Permissions {
     this.known.clear();
     this.marked.clear();
     this.sent = [];
+    this.grants = [];
   }
 
   /** By question. */

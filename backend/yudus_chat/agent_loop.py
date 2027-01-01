@@ -50,13 +50,17 @@ from .lifecycle import Phase, Run
 from .llm.client import ContextFullError, UpstreamError, new_call_id, stream_chat, streaming_body
 from .settle import finished
 from .tools.registry import (
+    ASK_USER,
+    AUTO,
     ArgumentError,
     CallOutcome,
     CallRunner,
     Tool,
     ToolContext,
     ToolResult,
+    deciding,
     parse_arguments,
+    take_decision,
 )
 
 DEFAULT_MAX_ROUNDS = 8
@@ -204,7 +208,8 @@ class Asked:
 class Approvals:
     """Tool calls waiting for the user's Run / Skip, for one reply.
 
-    `allowed` holds tools the chat runs without asking; "Always allow in this chat" adds to it
+    `allowed` holds tools the chat runs without asking, and as `auto:<name>` those where the model
+    decides which calls ask; "Always allow in this chat" adds to it
     and also answers this reply's other waiting calls of the same tool. Neither holds for calls
     that always ask (changes to private files).
     """
@@ -215,6 +220,9 @@ class Approvals:
 
     def is_allowed(self, tool_name: str) -> bool:
         return tool_name in self.allowed
+
+    def is_auto(self, tool_name: str) -> bool:
+        return AUTO + tool_name in self.allowed
 
     def pending(self) -> list[str]:
         return list(self._pending)
@@ -357,6 +365,15 @@ def _request_ids(calls: list[dict[str, Any]]) -> list[str]:
     return [g if given.count(g) == 1 else c["id"] for g, c in zip(given, calls, strict=True)]
 
 
+def _as_said(call: dict[str, Any]) -> Any:
+    """A call's arguments with what the model decided about asking. Without it, it would see calls
+    that lack a required argument, and may leave it out itself."""
+    args = call.get("arguments")
+    if ASK_USER in call and isinstance(args, dict):
+        return {**args, ASK_USER: call[ASK_USER]}
+    return args
+
+
 def round_messages(
     rounds: list[dict[str, Any]], *, reasoning: bool = False
 ) -> list[dict[str, Any]]:
@@ -381,7 +398,7 @@ def round_messages(
                 {
                     "id": i,
                     "type": "function",
-                    "function": {"name": c["name"], "arguments": _args_json(c.get("arguments"))},
+                    "function": {"name": c["name"], "arguments": _args_json(_as_said(c))},
                 }
                 for i, c in zip(ids, calls, strict=True)
             ],
@@ -545,7 +562,10 @@ async def run_loop(
     async def approve(
         call_id: str, tool: Tool, args: dict[str, Any], preview: dict[str, Any]
     ) -> bool | str:
-        if approvals.is_allowed(tool.name) and not preview.get("always_asks"):
+        # A call for another tool's work (a helper's report) has no say of its own: that one asks.
+        own = call_id in entries and entries[call_id]["name"] == tool.name
+        sure = own and call_id in runner.sure and approvals.is_auto(tool.name)
+        if (sure or approvals.is_allowed(tool.name)) and not preview.get("always_asks"):
             return True
         return await wait_for_user(call_id, tool, args, preview)
 
@@ -639,7 +659,13 @@ async def run_loop(
         await emit("compacted", {"summary": summary, **state.compacted_sizes})
         return True
 
-    runner = CallRunner(tools, ctx, approve, ask, report, running)
+    # As the chat is now: what is set to Auto during the reply asks until the next one.
+    decides = {
+        t.name
+        for t in tools
+        if approvals.is_auto(t.name) and (t.needs_approval if t.told_asks is None else t.told_asks)
+    }
+    runner = CallRunner(tools, ctx, approve, ask, report, running, decides)
     base_messages = list(body["messages"])
     asked = base_messages[-1]
     squeezed_at = -1
@@ -648,7 +674,7 @@ async def run_loop(
     finish_reason = "stop"
     round_no = 0
     fit = fit or ContextFit()
-    specs = [t.spec() for t in tools]
+    specs = [deciding(t.spec()) if t.name in decides else t.spec() for t in tools]
     extra = tools_chars(specs)
     while True:
         run.move(Phase.GENERATING)
@@ -748,8 +774,14 @@ async def run_loop(
             }
             if call_id != c["id"]:
                 entry["provider_id"] = c["id"]
-            if (tool := runner.tools.get(c["name"])) and tool.changes:
-                entry["changes"] = True
+            if tool := runner.tools.get(c["name"]):
+                if isinstance(entry["arguments"], dict):
+                    said = entry["arguments"]
+                    entry["arguments"], sure = take_decision(tool, said)
+                    if tool.name in decides and entry["arguments"] is not said:
+                        entry[ASK_USER] = not sure  # for the model, which sees its calls again
+                if tool.changes:
+                    entry["changes"] = True
             rnd.calls.append(entry)
             entries[call_id] = entry
             await emit(

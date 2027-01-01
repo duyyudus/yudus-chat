@@ -1,6 +1,7 @@
 """M4: the approval flow, run_python and MCP servers."""
 
 import asyncio
+import json
 import sys
 import threading
 import time
@@ -12,10 +13,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from test_chats import FakeLLM, delta
-from test_tools import call_chunks, chat, client, llm, send  # noqa: F401 (fixtures)
+from test_tools import call_chunks, chat, client, llm, send, unasked  # noqa: F401 (fixtures)
 from yudus_chat import db as dbmod
 from yudus_chat import mcp_store
 from yudus_chat.agent_loop import Approvals
+from yudus_chat.chat_store import AUTO_TOOLS, default_permissions
 from yudus_chat.mcp_store import MASK
 from yudus_chat.tools import run_python as rp
 from yudus_chat.tools.mcp_tools import McpManager, convert_result, tool_name
@@ -153,7 +155,7 @@ def test_always_allow_in_this_chat(
     t.join(5)
     assert not t.is_alive()
     assert sorted(r["x"] for r in risky.runs) == ["a", "b"]
-    assert client.get(f"/api/chats/{chat['id']}").json()["allow_tools"] == ["risky"]
+    assert unasked(client.get(f"/api/chats/{chat['id']}").json()) == ["risky"]
 
     # The next reply runs it without asking.
     llm.reply(*call_chunks(("c3", "risky", {"x": "c"})))
@@ -164,7 +166,226 @@ def test_always_allow_in_this_chat(
 
     # Clearing the list makes it ask again.
     r = client.patch(f"/api/chats/{chat['id']}", json={"allow_tools": None})
-    assert r.json()["allow_tools"] == []
+    assert unasked(r.json()) == []
+
+
+def test_tools_are_allowed_one_by_one(
+    client: TestClient,  # noqa: F811
+    llm: FakeLLM,  # noqa: F811
+    chat: dict,  # noqa: F811
+    risky: Recorder,
+) -> None:
+    model = {k: chat[k] for k in ("endpoint_id", "model_id")}
+    allow = {"allow_tools": ["risky", "other", "risky"]}
+    made = client.post("/api/chats", json={**model, **allow}).json()
+    assert made["allow_tools"] == ["risky", "other"]
+    url = f"/api/chats/{made['id']}"
+    edit = {"by": "me", "n": 5}
+    r = client.patch(url, json={"ask_tools": ["risky"], "edit": edit})
+    assert unasked(r.json()) == ["other"]
+
+    # One that comes late doesn't count; having a tool ask always does.
+    late = {"by": "me", "n": 4}
+    assert client.patch(url, json={"permit_tools": ["risky"], "edit": late}).status_code == 409
+    r = client.patch(url, json={"ask_tools": ["other"], "edit": late})
+    assert unasked(r.json()) == []
+    assert client.patch(url, json={"permit_tools": ["risky"], "edit": late}).status_code == 409
+    newer = {"by": "me", "n": 6}
+    r = client.patch(url, json={"permit_tools": ["risky"], "edit": newer})
+    assert unasked(r.json()) == ["risky"]
+    r = client.patch(url, json={"permit_tools": [], "edit": {"by": "me", "n": 7}})
+    assert unasked(r.json()) == ["risky"]
+
+    llm.reply(*call_chunks(("c1", "risky", {"x": "a"})))
+    llm.say("Done.")
+    events = send(client, made["id"], "go")
+    assert not any(e == "tool_status" and d["status"] == "needs_approval" for e, d in events)
+    assert risky.runs == [{"x": "a"}]
+
+
+def test_a_tool_allowed_while_a_reply_is_written(
+    client: TestClient,  # noqa: F811
+    llm: FakeLLM,  # noqa: F811
+    chat: dict,  # noqa: F811
+    risky: Recorder,
+) -> None:
+    """The call that waits is still up to the user; those after it run."""
+    llm.reply(*call_chunks(("c1", "risky", {"x": "a"})))
+    llm.reply(*call_chunks(("c2", "risky", {"x": "b"})))
+    llm.say("Done.")
+    t, _ = send_in_background(client, chat["id"], "go")
+    deadline = time.monotonic() + 5
+    while not asked(client, chat["id"], "c1")["approval_id"] and time.monotonic() < deadline:
+        time.sleep(0.02)
+    client.patch(f"/api/chats/{chat['id']}", json={"permit_tools": ["risky"]})
+    assert risky.runs == []
+    answer(client, chat["id"], "c1")
+    t.join(5)
+    assert not t.is_alive()
+    assert [r["x"] for r in risky.runs] == ["a", "b"]
+
+
+def test_the_model_decides_what_to_ask(
+    client: TestClient,  # noqa: F811
+    llm: FakeLLM,  # noqa: F811
+    chat: dict,  # noqa: F811
+    risky: Recorder,
+) -> None:
+    url = f"/api/chats/{chat['id']}"
+    client.patch(url, json={"allow_tools": ["risky"]})
+    r = client.patch(url, json={"permit_tools": ["auto:risky"]})
+    assert r.json()["allow_tools"] == ["auto:risky"]
+    llm.reply(*call_chunks(("c1", "risky", {"x": "a", "ask_user": False})))
+    llm.reply(*call_chunks(("c2", "risky", {"x": "b", "ask_user": True})))
+    llm.reply(*call_chunks(("c3", "risky", {"x": "c"})))  # it didn't say
+    llm.say("Done.")
+    t, box = send_in_background(client, chat["id"], "go")
+    answer(client, chat["id"], "c2")
+    assert risky.runs[0] == {"x": "a"}
+    answer(client, chat["id"], "c3", approve=False)
+    t.join(5)
+    assert not t.is_alive()
+    assert risky.runs == [{"x": "a"}, {"x": "b"}]  # the tool never sees what was decided
+    waited = [
+        d["call_id"]
+        for e, d in box["events"]
+        if e == "tool_status" and d["status"] == "needs_approval"
+    ]
+    assert waited == ["c2", "c3"]
+    assert all("ask_user" not in d["arguments"] for e, d in box["events"] if e == "tool_call")
+    # The model sees its calls as it made them.
+    past = [c for m in llm.requests[-1]["messages"] for c in m.get("tool_calls") or []]
+    assert [json.loads(c["function"]["arguments"]) for c in past] == [
+        {"x": "a", "ask_user": False},
+        {"x": "b", "ask_user": True},
+        {"x": "c"},
+    ]
+    [spec] = [t for t in llm.requests[-1]["tools"] if t["function"]["name"] == "risky"]
+    assert "ask_user" in spec["function"]["parameters"]["required"]
+
+    # "Always allow" takes its place, and asking again takes either away.
+    llm.reply(*call_chunks(("c4", "risky", {"x": "d", "ask_user": True})))
+    llm.say("Done.")
+    t, _ = send_in_background(client, chat["id"], "again")
+    answer(client, chat["id"], "c4", always=True)
+    t.join(5)
+    assert unasked(client.get(url).json()) == ["risky"]
+    client.patch(url, json={"permit_tools": ["auto:risky"]})
+    assert client.patch(url, json={"ask_tools": ["risky"]}).json()["allow_tools"] == []
+
+    # Without Auto the model isn't asked to decide, and what it says doesn't count.
+    llm.reply(*call_chunks(("c5", "risky", {"x": "e", "ask_user": False})))
+    llm.say("Done.")
+    t, _ = send_in_background(client, chat["id"], "and again")
+    answer(client, chat["id"], "c5", approve=False)
+    t.join(5)
+    assert len(risky.runs) == 3
+    [spec] = [t for t in llm.requests[-1]["tools"] if t["function"]["name"] == "risky"]
+    assert "ask_user" not in spec["function"]["parameters"]["properties"]
+
+
+def test_auto_counts_from_the_next_reply(
+    client: TestClient,  # noqa: F811
+    llm: FakeLLM,  # noqa: F811
+    chat: dict,  # noqa: F811
+    risky: Recorder,
+) -> None:
+    """In this one the model was never told what `ask_user` means."""
+    llm.reply(*call_chunks(("c1", "risky", {"x": "a"})))
+    llm.reply(*call_chunks(("c2", "risky", {"x": "b", "ask_user": False})))
+    llm.say("Done.")
+    t, _ = send_in_background(client, chat["id"], "go")
+    deadline = time.monotonic() + 5
+    while not asked(client, chat["id"], "c1")["approval_id"] and time.monotonic() < deadline:
+        time.sleep(0.02)
+    client.patch(f"/api/chats/{chat['id']}", json={"permit_tools": ["auto:risky"]})
+    answer(client, chat["id"], "c1")
+    answer(client, chat["id"], "c2", approve=False)
+    t.join(5)
+    assert not t.is_alive()
+    assert risky.runs == [{"x": "a"}]
+
+
+def test_the_model_decides_only_where_it_counts(
+    client: TestClient,  # noqa: F811
+    llm: FakeLLM,  # noqa: F811
+    chat: dict,  # noqa: F811
+) -> None:
+    """Not for a tool that Settings has run without asking."""
+    client.patch(f"/api/chats/{chat['id']}", json={"permit_tools": ["auto:run_python"]})
+    for policy in ("ask", "auto"):
+        on = {"tools_enabled": {"run_python": True}, "tool_approval": {"run_python": policy}}
+        client.put("/api/settings", json=on)
+        llm.say("Hi.")
+        send(client, chat["id"], "go")
+        tools = {t["function"]["name"]: t["function"] for t in llm.requests[-1]["tools"]}
+        props = tools["run_python"]["parameters"]["properties"]
+        assert ("ask_user" in props) == (policy == "ask")
+
+
+def test_what_was_decided_is_not_shown_for_a_wrong_call(
+    client: TestClient,  # noqa: F811
+    llm: FakeLLM,  # noqa: F811
+    chat: dict,  # noqa: F811
+) -> None:
+    tool = Recorder().tool()
+    tool.parameters = {**tool.parameters, "required": ["x"]}
+    client.app.state.tools.add(tool)  # type: ignore[attr-defined]
+    client.patch(f"/api/chats/{chat['id']}", json={"permit_tools": ["auto:risky"]})
+    llm.reply(*call_chunks(("c1", "risky", {"ask_user": False})))  # without x
+    llm.say("Done.")
+    send(client, chat["id"], "go")
+    reply = client.get(f"/api/chats/{chat['id']}").json()["messages"][-1]
+    [call] = reply["tool_calls"][0]["calls"]
+    assert (call["status"], call["arguments"]) == ("error", {})
+
+
+def test_one_entry_per_tool(client: TestClient, chat: dict) -> None:  # noqa: F811
+    both = ["risky", "auto:risky", "other"]
+    made = client.post("/api/chats", json={"allow_tools": both}).json()
+    assert made["allow_tools"] == ["auto:risky", "other"]
+    url = f"/api/chats/{chat['id']}"
+    client.patch(url, json={"allow_tools": []})
+    for change in ({"allow_tools": both}, {"permit_tools": both}):
+        assert client.patch(url, json=change).json()["allow_tools"] == ["auto:risky", "other"]
+
+
+def test_only_a_change_that_just_asks_may_come_late(
+    client: TestClient,  # noqa: F811
+    chat: dict,  # noqa: F811
+) -> None:
+    url = f"/api/chats/{chat['id']}"
+
+    def patch(n: int, **change: object) -> int:
+        return client.patch(url, json={**change, "edit": {"by": "me", "n": n}}).status_code
+
+    assert patch(5, permit_tools=["risky"]) == 200
+    assert patch(1, ask_tools=["risky"], permit_tools=["other"]) == 409
+    assert patch(1, ask_tools=["risky"], title="Old") == 409
+    assert patch(1, ask_tools=["x"], allow_tools=["other"]) == 409
+    assert "risky" in client.get(url).json()["allow_tools"]
+    assert patch(2, allow_tools=None) == 200
+    assert client.get(url).json()["allow_tools"] == []
+    assert patch(4, permit_tools=["risky"]) == 409  # the newest stays the newest
+
+
+def test_files_and_browser_are_up_to_the_model_by_default(
+    client: TestClient,  # noqa: F811
+    chat: dict,  # noqa: F811
+) -> None:
+    auto = default_permissions()
+    assert chat["allow_tools"] == auto
+    tools = client.get("/api/tools").json()
+    assert {f"auto:{t['name']}" for t in tools if t["auto"]} == set(auto)
+    # All of those in the folder and the browser that would ask, and no others.
+    asks = {t["name"]: t["group"] for t in tools if t["needs_approval"]}
+    assert {n for n, group in asks.items() if group in ("Files", "Browser")} == set(AUTO_TOOLS)
+    # A chat can have them ask, also from the start.
+    url = f"/api/chats/{chat['id']}"
+    r = client.patch(url, json={"ask_tools": ["write_file"]})
+    assert r.json()["allow_tools"] == [t for t in auto if t != "auto:write_file"]
+    made = client.post("/api/chats", json={"allow_tools": []}).json()
+    assert made["allow_tools"] == []
 
 
 def test_stop_while_waiting(

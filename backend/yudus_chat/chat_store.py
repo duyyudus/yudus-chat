@@ -88,6 +88,26 @@ class SideOf:
     quote: str
 
 
+# Tools that change the chat's files, and those that act in the browser: unless the user chooses
+# otherwise, the model decides which of their calls to ask about.
+AUTO_TOOLS = (
+    "write_file",
+    "edit_file",
+    "copy_file",
+    "write_workbook",
+    "edit_workbook",
+    "format_workbook",
+    "write_document",
+    "browser_act",
+    "browser_save",
+)
+
+
+def default_permissions() -> list[str]:
+    """`allow_tools` of a new chat."""
+    return [f"auto:{name}" for name in AUTO_TOOLS]
+
+
 @dataclass(slots=True)
 class Chat:
     id: str
@@ -706,7 +726,7 @@ class SqliteChats:
             id=new_id(),
             created_at=ts,
             updated_at=ts,
-            allow_tools=[],
+            allow_tools=default_permissions(),
             pinned=False,
             active_leaf_id=ids[path[-1].id],
         )

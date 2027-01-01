@@ -766,7 +766,8 @@ function FileToolsCard({
         <div className="mt-0.5 text-[13px] leading-normal text-text-muted">
           In every chat but temporary ones: {tools.map((t) => t.name).join(", ")}. They can only
           reach files in that folder.
-          {asking.length > 0 && ` ${asking.join(" and ")} ask before each change.`}
+          {asking.length > 0 &&
+            ` Whether ${asking.join(", ")} ask before a change is set per chat, in its Tools menu; in a new chat the model decides.`}
         </div>
       </div>
       <Toggle label="Enable the file tools" on={on} onChange={onChange} />

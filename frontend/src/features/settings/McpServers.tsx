@@ -50,7 +50,8 @@ export function McpSection({
           </div>
           <div className="mt-0.5 text-[13px] leading-normal text-text-muted">
             Add tools from stdio or HTTP MCP servers. Paste an mcpServers JSON config or add one by
-            one. Each tool asks before it runs unless you set it to Auto.
+            one. Each tool asks before it runs unless you set it to Don&apos;t ask, or the chat
+            allows it in the Tools menu.
           </div>
         </div>
         <Toggle
@@ -265,7 +266,7 @@ function ServerCard({
   );
 }
 
-/** Ask first, Auto or Off. A null value shows as "Mixed", for tools that differ. */
+/** Ask first, Don’t ask or Off. A null value shows as "Mixed", for tools that differ. */
 function PolicySelect({
   label,
   value,
@@ -288,7 +289,7 @@ function PolicySelect({
         </option>
       )}
       <option value="ask">Ask first</option>
-      <option value="auto">Auto</option>
+      <option value="auto">Don’t ask</option>
       <option value="off">Off</option>
     </select>
   );

@@ -16,7 +16,7 @@ import {
   updateChat,
 } from "@/lib/api";
 import { saveText } from "@/lib/desktop";
-import { chatsKey, queryClient, refreshChatList } from "@/lib/queryClient";
+import { chatsKey, queryClient, toolsKey, refreshChatList } from "@/lib/queryClient";
 import { pathTo } from "./tree";
 import { useSide } from "./side";
 import { fromServer, useChat, type Msg } from "./store";
@@ -29,10 +29,11 @@ export function useSettings() {
 
 export async function saveSettings(patch: Partial<Settings>) {
   queryClient.setQueryData(settingsKey, await putSettings(patch));
-  if (patch.tools_enabled) void queryClient.invalidateQueries({ queryKey: toolsKey });
+  if (patch.tools_enabled || patch.tool_approval)
+    void queryClient.invalidateQueries({ queryKey: toolsKey });
 }
 
-export const toolsKey = ["tools"] as const;
+export { toolsKey };
 
 export const mcpKey = ["mcp-servers"] as const;
 

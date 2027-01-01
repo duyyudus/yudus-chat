@@ -71,6 +71,7 @@ def limited(tools: list[Tool], settings: dict[str, Any]) -> list[Tool]:
             unasked=None,
             always_ask=None,
             needs_approval=False,
+            told_asks=t.needs_approval,
             changes=False,
             reports=False,
         )

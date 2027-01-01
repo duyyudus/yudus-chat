@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from test_more_tools import asked, send_in_background
-from test_tools import call_chunks, chat, client, llm  # noqa: F401 (fixtures)
+from test_tools import call_chunks, chat, client, llm, unasked  # noqa: F401 (fixtures)
 from yudus_chat.generation import tool_guidance
 from yudus_chat.tools import default_registry, question
 from yudus_chat.tools.registry import ArgumentError, CallRunner, ToolContext
@@ -110,7 +110,7 @@ def test_an_answer_goes_to_the_model(client, llm, chat, tmp_path: Path) -> None:
     assert (call["status"], call["meta"]["answer"]) == ("done", "Postgres")
     assert call["meta"]["question"] == "Which database?"
     # Questions are never answered by "always".
-    assert client.get(f"/api/chats/{chat['id']}").json()["allow_tools"] == []
+    assert unasked(client.get(f"/api/chats/{chat['id']}").json()) == []
 
 
 def test_a_skipped_question(client, llm, chat, tmp_path: Path) -> None:  # noqa: F811

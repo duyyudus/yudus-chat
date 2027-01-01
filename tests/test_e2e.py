@@ -25,11 +25,11 @@ import pytest
 from openpyxl import Workbook
 from PIL import Image
 
-from test_tools import make_pdf
+from test_tools import make_pdf, unasked
 from yudus_chat import __version__, desktop, main, workspace
 from yudus_chat.browser.session import ChatBrowser, Download
 from yudus_chat.chat_files import ChatFiles
-from yudus_chat.chat_store import Chats
+from yudus_chat.chat_store import Chats, default_permissions
 from yudus_chat.routes import chats as chat_routes
 from yudus_chat.tools import browser as browser_tools
 from yudus_chat.tools import files as files_tool
@@ -1619,11 +1619,119 @@ def test_a_permission_that_could_not_be_taken_back_is_shown(base_url: str) -> No
         file.click()
         expect(file).to_have_count(0)
         held[0].fulfill(status=500, json={"detail": "No room on the disk"})
-        expect(page.get_by_text("No room on the disk")).to_be_visible()
+        panel = page.get_by_role("complementary", name="Chat settings")
+        expect(panel.get_by_text("No room on the disk")).to_be_visible()
         expect(command).to_be_visible()
         command.click()
         expect(command).to_have_count(0)
-        assert httpx.get(url).json()["allow_tools"] == []
+        assert unasked(httpx.get(url).json()) == []
+
+
+def test_permission_of_a_tool_that_asks_first(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        expect(page.get_by_text("2 models detected")).to_be_visible()
+        menu = open_tools(page)
+        row = menu.get_by_role("menuitemcheckbox", name="write_file")
+        choice = menu.get_by_label("Permission for write_file")
+        expect(choice).to_have_value("auto")  # as all that change the chat's files
+        expect(menu.get_by_label("Permission for browser_act")).to_have_value("auto")
+        expect(menu.get_by_label("Permission for read_file")).to_have_count(0)
+
+        menu.get_by_label("Permission for edit_file").select_option("Manual")
+        menu.get_by_label("Permission for copy_file").select_option("Allowed")
+        row.click()
+        expect(choice).to_have_count(0)  # nothing to choose for a tool that is off
+        row.click()
+        expect(choice).to_have_value("auto")
+        page.keyboard.press("Escape")
+
+        # Chosen before the chat was made.
+        _, url = ask_about_tea(page, base_url)
+
+        others = {t for t in default_permissions() if t != "auto:write_file"}
+        assert "auto:edit_file" not in httpx.get(url).json()["allow_tools"]
+
+        def allowed() -> set[str]:
+            return set(httpx.get(url).json()["allow_tools"]) - others
+
+        assert allowed() == {"auto:write_file", "copy_file"}
+        open_tools(page)
+        for label, entry in (
+            ("Allowed", {"write_file"}),
+            ("Manual", set()),
+            ("Auto", {"auto:write_file"}),
+        ):
+            choice.select_option(label)
+            until(page, lambda entry=entry: allowed() == {"copy_file", *entry})
+        page.reload()
+        open_tools(page)
+        expect(choice).to_have_value("auto")
+        choice.select_option("Allowed")
+        page.keyboard.press("Escape")
+        page.get_by_role("button", name="Chat settings").click()
+        page.get_by_role("button", name="Ask before running write_file").click()
+        until(page, lambda: allowed() == {"copy_file"})
+        page.get_by_role("button", name="Close chat settings").click()
+
+        # All at once, then one of them otherwise.
+        open_tools(page)
+        every = menu.get_by_label("Permission for all tools")
+        expect(every).to_have_value("mixed")
+        names = {t.removeprefix("auto:") for t in default_permissions()}
+
+        def stored() -> set[str]:
+            return set(httpx.get(url).json()["allow_tools"])
+
+        for label, entries in (("Manual", set()), ("Auto", {f"auto:{n}" for n in names})):
+            every.select_option(label)
+            until(page, lambda entries=entries: stored() & {*names, *entries} == entries)
+            expect(every).to_have_value(label.lower())
+            expect(choice).to_have_value(label.lower())
+        every.select_option("Allowed")
+        until(page, lambda: names <= stored())
+        choice.select_option("Manual")
+        expect(every).to_have_value("mixed")
+        page.keyboard.press("Escape")
+
+        # Another chat begins anew.
+        new_chat(page)
+        open_tools(page)
+        expect(choice).to_have_value("auto")
+
+
+def test_permissions_follow_the_main_chat_and_settings(base_url: str) -> None:
+    from playwright.sync_api import expect
+
+    with open_app(base_url) as page:
+        _, url = ask_about_tea(page, base_url)
+        httpx.patch(url, json={"permit_tools": ["write_file"]}).raise_for_status()
+        page.reload()
+        # A side chat has them before its first message, and can take them back for itself.
+        page.get_by_role("article").first.hover()
+        page.get_by_role("button", name="Side chat", exact=True).click()
+        popup = page.get_by_role("dialog", name="Side chat")
+        popup.get_by_role("button", name="Side chat settings").click()
+        file = popup.get_by_role("button", name="Ask before running write_file")
+        file.click()
+        expect(file).to_have_count(0)
+        assert "write_file" in httpx.get(url).json()["allow_tools"]
+        popup.get_by_role("button", name="Close side chat", exact=True).click()
+
+        # The Tools menu follows Settings without a reload.
+        menu = open_tools(page)
+        choice = menu.get_by_label("Permission for browser_act")
+        expect(choice).to_have_value("auto")
+        page.keyboard.press("Escape")
+        page.get_by_role("button", name="Settings", exact=True).click()
+        page.get_by_role("button", name="Tools", exact=True).click()
+        page.get_by_role("switch", name="Ask before clicking and typing").click()
+        page.go_back()
+        open_tools(page)
+        expect(menu.get_by_label("Permission for browser_save")).to_have_value("auto")
+        expect(choice).to_have_count(0)
+        httpx.put(f"{base_url}/api/settings", json={"tool_approval": {}}).raise_for_status()
 
 
 def ask_about_tea(page: Any, base_url: str) -> tuple[Any, str]:
@@ -1749,7 +1857,8 @@ def test_a_new_permission_stays_listed(
         command = page.get_by_role("button", name="Ask before running run_command")
         file = page.get_by_role("button", name="Ask before running write_file")
         command.click()
-        expect(page.get_by_text("No room on the disk")).to_be_visible()
+        panel = page.get_by_role("complementary", name="Chat settings")
+        expect(panel.get_by_text("No room on the disk")).to_be_visible()
         page.get_by_role("button", name="Close chat settings").click()
         until(page, lambda: len(reads) == 1)
         always.click()
@@ -1757,7 +1866,7 @@ def test_a_new_permission_stays_listed(
         page.get_by_role("button", name="Chat settings").click()
         expect(file).to_be_visible()
         [(route, answer)] = reads
-        assert answer.json()["allow_tools"] == ["run_command"]  # from before it was allowed
+        assert unasked(answer.json()) == ["run_command"]  # from before it was allowed
         route.fulfill(response=answer)
         page.wait_for_timeout(200)
         expect(file).to_be_visible()
@@ -1765,7 +1874,7 @@ def test_a_new_permission_stays_listed(
         page.unroute(chat)
         file.click()
         expect(file).to_have_count(0)
-        assert httpx.get(url).json()["allow_tools"] == ["run_command"]
+        assert unasked(httpx.get(url).json()) == ["run_command"]
 
 
 def until(page: Any, done: Any) -> None:
@@ -1885,7 +1994,7 @@ def test_a_permission_whose_answer_was_lost_stays_listed(
         file = page.get_by_role("button", name="Ask before running write_file")
         maybe = page.get_by_text("maybe", exact=True)
         page.wait_for_timeout(500)  # the settings were looked up, too early
-        assert httpx.get(url).json()["allow_tools"] == []
+        assert unasked(httpx.get(url).json()) == []
         expect(file).to_be_visible()
         expect(maybe).to_be_visible()
         if shots := os.environ.get("E2E_RELIABILITY_SCREENSHOTS"):
@@ -1900,7 +2009,7 @@ def test_a_permission_whose_answer_was_lost_stays_listed(
         if then == "saved":
             file.click()
             expect(file).to_have_count(0)
-            assert httpx.get(url).json()["allow_tools"] == []
+            assert unasked(httpx.get(url).json()) == []
 
 
 def test_a_chat_that_was_kept_is_not_called_unsaved(
@@ -1963,7 +2072,7 @@ def test_a_late_always_does_not_undo_asking_again(
         page.get_by_role("button", name=button).click()
         expect(maybe).to_have_count(0)
         assert httpx.post(f"{url}/tool-approval", json=asked[0]).status_code == 409
-        assert httpx.get(url).json()["allow_tools"] == []
+        assert unasked(httpx.get(url).json()) == []
         assert not (work / "notes.txt").exists()
         page.unroute("**/tool-approval")
         page.get_by_role("button", name="Close chat settings").click()
@@ -1976,7 +2085,7 @@ def test_a_late_always_does_not_undo_asking_again(
         assert (work / "notes.txt").read_text() == first
         always.click()  # which counts again
         expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
-        assert httpx.get(url).json()["allow_tools"] == ["write_file"]
+        assert unasked(httpx.get(url).json()) == ["write_file"]
 
 
 @pytest.mark.parametrize("then", ["saved", "not saved"])
@@ -2018,7 +2127,7 @@ def test_a_permission_that_fails_after_its_chat_was_left(
         if then == "saved":
             file.click()
             expect(file).to_have_count(0)
-            assert httpx.get(url).json()["allow_tools"] == []
+            assert unasked(httpx.get(url).json()) == []
 
 
 def test_what_was_not_sent_comes_back(base_url: str) -> None:
@@ -3307,7 +3416,7 @@ def test_a_late_permission_for_a_question_asked_again_stays_listed(
         expect(file).to_be_visible()
         file.click()
         expect(file).to_have_count(0)
-        assert httpx.get(url).json()["allow_tools"] == []
+        assert unasked(httpx.get(url).json()) == []
         first = note.read_text()
         page.get_by_role("button", name="Close chat settings").click()
         box.fill("Write another note")
@@ -3393,7 +3502,7 @@ def test_a_late_answer_to_asking_again_does_not_hide_a_newer_permission(
         always.click()
         expect(page.get_by_role("button", name="Stop generating")).to_have_count(0)
         page.get_by_role("button", name="Chat settings", exact=True).click()
-        assert httpx.get(url).json()["allow_tools"] == ["write_file"]
+        assert unasked(httpx.get(url).json()) == ["write_file"]
         expect(file).to_be_visible()
         [(route, response)] = late
         route.fulfill(response=response)

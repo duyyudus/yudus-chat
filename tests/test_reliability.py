@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 
 from test_chats import COMPLETIONS, LLM, FakeLLM, delta, parse_sse, send, sql, sse_body
 from test_more_tools import answer, asked, send_in_background
-from test_tools import call_chunks
+from test_tools import call_chunks, unasked
 from yudus_chat import atomic, compact, workspace
 from yudus_chat import checkpoints as cp
 from yudus_chat import generation as gm
@@ -218,7 +218,7 @@ def test_an_answer_holds_only_for_the_question_it_was_given_to(
     assert app.post(url, json=old).status_code == 422
     assert waiting(app, cid) == ["c1"]
     assert (work / "a.txt").read_text() == "the user's own work\n"
-    assert app.get(f"/api/chats/{cid}").json()["allow_tools"] == []
+    assert unasked(app.get(f"/api/chats/{cid}").json()) == []
     answer(app, cid, "c1", approve=False)
     t.join(10)
     ids = [d["approval_id"] for e, d in box["events"] if d.get("status") == "needs_approval"]
@@ -2912,7 +2912,7 @@ def test_a_permission_being_saved_is_waited_for(
         time.sleep(0.3)
         assert not read.done()
         go.set()
-        assert read.result(10).json()["allow_tools"] == (["mark"] if works else [])
+        assert unasked(read.result(10).json()) == (["mark"] if works else [])
         assert (allowed.exception(10) is None) is works
     app.post(f"{url}/stop")
     thread.join(10)
@@ -3058,7 +3058,7 @@ def test_settings_that_cannot_be_read_again_are_not_saved(
     store = app.app.state.chats.saved  # type: ignore[attr-defined]
     app.portal.call(change)  # type: ignore[union-attr]
     chat = app.get(f"/api/chats/{cid}").json()
-    assert (chat["title"], chat["allow_tools"]) == ("", [])
+    assert (chat["title"], unasked(chat)) == ("", [])
 
 
 @pytest.mark.parametrize("then", ["kept", "deleted"])
@@ -3146,7 +3146,7 @@ def test_what_is_saved_while_a_chat_is_kept_goes_along(
     if what == "file":
         assert c.get(f"{url}/attachments/{res.json()['id']}").status_code == 200
     else:
-        assert c.get(url).json()["allow_tools"] == ["mark"]
+        assert unasked(c.get(url).json()) == ["mark"]
 
 
 def test_what_a_chat_is_said_to_be_can_be_put_in_order(
@@ -3166,7 +3166,7 @@ def test_what_a_chat_is_said_to_be_can_be_put_in_order(
     body = {**names, "always_id": again["always_id"], "approve": True, "always": True}
     told.append(app.post(f"{url}/tool-approval", json=body).json()["chat"])
     # The question is closed, and in the same moment the permission is there.
-    assert told[-1]["asking"] == [] and told[-1]["allow_tools"] == ["mark"]
+    assert told[-1]["asking"] == [] and unasked(told[-1]) == ["mark"]
     thread.join(10)
     told.append(app.get(url).json())
     assert len({t["as_of"]["run"] for t in told}) == 1
@@ -3187,7 +3187,7 @@ def test_a_late_always_does_not_undo_asking_again(
     assert app.patch(url, json={"ask_tools": ["other"]}).status_code == 200  # not about it
     gen = app.app.state.generations.get(cid)  # type: ignore[attr-defined]
     assert gen.approvals.always_id_of("c1") == late["approval_id"]
-    assert app.patch(url, json=patch).json()["allow_tools"] == []
+    assert unasked(app.patch(url, json=patch).json()) == []
     res = app.post(f"{url}/tool-approval", json=late)
     assert res.status_code == 409 and "ask again" in res.json()["detail"]
     time.sleep(0.2)
@@ -3195,14 +3195,14 @@ def test_a_late_always_does_not_undo_asking_again(
     # Running it once is still up to the user, and so is allowing it from now on.
     assert app.post(f"{url}/tool-approval", json={**late, "always": False}).status_code == 200
     until(lambda: waiting(app, cid) == ["c2"])
-    assert app.get(url).json()["allow_tools"] == []
+    assert unasked(app.get(url).json()) == []
     app.patch(url, json=patch)
     body = {**asked(app, cid, "c2"), "approve": True, "always": True}
     new = gen.approvals.always_id_of("c2")
     res = app.post(f"{url}/tool-approval", json={**body, "always_id": new})
     assert res.status_code == 200
     thread.join(10)
-    assert app.get(url).json()["allow_tools"] == ["mark"] and len(marks) == 2
+    assert unasked(app.get(url).json()) == ["mark"] and len(marks) == 2
     said = [d for e, d in box["events"] if e == "tool_status" and "always_id" in d]
     assert [(d["call_id"], d["status"]) for d in said] == [
         ("c1", "needs_approval"),
@@ -3561,14 +3561,14 @@ def test_always_that_was_not_saved_leaves_the_calls_waiting(
         assert res.status_code == 507 and "still waits" in res.json()["detail"]
     time.sleep(0.2)
     assert not marks and first in waiting(app, cid)
-    assert app.get(f"/api/chats/{cid}").json()["allow_tools"] == []
+    assert unasked(app.get(f"/api/chats/{cid}").json()) == []
     # The same question can be answered again: once, then for all.
     assert app.post(url, json=body).status_code == 200
     second = until(lambda: [c for c in waiting(app, cid) if c != first])[0]
     until(lambda: len(marks) == 1)
     assert answer(app, cid, second, always=True)["tool"] == "mark"
     thread.join(10)
-    assert len(marks) == 3 and app.get(f"/api/chats/{cid}").json()["allow_tools"] == ["mark"]
+    assert len(marks) == 3 and unasked(app.get(f"/api/chats/{cid}").json()) == ["mark"]
 
 
 async def test_a_permission_whose_saving_is_cancelled_is_not_given() -> None:
@@ -3700,7 +3700,7 @@ def test_nothing_else_answers_while_always_is_saved(
         # The permission is saved, so that is what the answer says.
         assert always.result(10).status_code == 200
     thread.join(10)
-    assert app.get(f"/api/chats/{cid}").json()["allow_tools"] == ["mark"]
+    assert unasked(app.get(f"/api/chats/{cid}").json()) == ["mark"]
     assert len(marks) == (1 if other == "skip" else 0)
 
 
@@ -3728,7 +3728,7 @@ def test_always_that_comes_too_late_allows_nothing(
         assert change.result(10).status_code == 200
         assert always.result(10).status_code == 409
     thread.join(10)
-    assert app.get(f"/api/chats/{cid}").json()["allow_tools"] == ["else"]
+    assert unasked(app.get(f"/api/chats/{cid}").json()) == ["else"]
     llm.reply(*call_chunks(("c2", "mark", {"n": 2})))
     thread, _ = send_in_background(app, cid, "again")
     assert until(lambda: waiting(app, cid)) == ["c2"]
@@ -3840,7 +3840,7 @@ def test_taking_back_one_permission_leaves_the_others_taken_back(
     # Two windows that both show all three: each only says what it takes back.
     for tool in order:
         assert app.patch(url, json={"ask_tools": [tool]}).status_code == 200
-    assert app.get(url).json()["allow_tools"] == ["else"]
+    assert unasked(app.get(url).json()) == ["else"]
     go.set()
     assert sorted(until(lambda: len(w := waiting(app, cid)) == 2 and w)) == ["c1", "c2"]
     app.post(f"{url}/stop")

@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import { XIcon } from "@/components/icons";
 import type { ChatMeta, Params } from "@/lib/api";
 import { useSettings } from "./actions";
+import { isAuto } from "./permissions";
 import { useThisChat } from "./store";
 import { useTyped } from "./useTyped";
 import { ChatSkills } from "./ChatSkills";
@@ -104,10 +105,13 @@ export function CommitTextarea({
 /** Per-chat system prompt and sampling. Before the chat exists, edits the draft. */
 export function ChatSettingsPanel({
   about,
+  inherited,
   onClose,
 }: {
   /** For a side chat: the main chat, whose folder it reads in. */
   about?: ChatMeta | null;
+  /** What tools may do before the chat exists, unless its draft has its own. */
+  inherited?: string[];
   onClose: () => void;
 }) {
   const chat = useThisChat((s) => s.chat);
@@ -120,8 +124,9 @@ export function ChatSettingsPanel({
   const [err, setErr] = useState<string | null>(null);
   const promptId = useId();
   const place = useThisChat((s) => s.place);
-  const allowed = chat?.allow_tools ?? [];
-  const unsure = maybeAllowed.filter((t) => !allowed.includes(t));
+  // Those where the model decides are only in the composer's menu: that is how most chats are.
+  const allowed = ((chat ?? draft).allow_tools ?? inherited ?? []).filter((t) => !isAuto(t));
+  const unsure = maybeAllowed.filter((t) => !isAuto(t) && !allowed.includes(t));
 
   const save = async (patch: Parameters<typeof update>[0]) => {
     setErr(null);
@@ -131,6 +136,9 @@ export function ChatSettingsPanel({
       setErr(e instanceof Error ? e.message : String(e));
     }
   };
+
+  // An error is shown by UnsavedSettings.
+  const askFirst = (tools: string[]) => void update({ ask_tools: tools }).catch(() => {});
 
   const commitPrompt = (prompt: string) => {
     if (prompt === (system ?? "")) return;
@@ -211,7 +219,7 @@ export function ChatSettingsPanel({
             Runs without asking in this chat
             <button
               type="button"
-              onClick={() => void save({ allow_tools: null })}
+              onClick={() => askFirst([...allowed, ...unsure])}
               className="text-link hover:underline"
             >
               Ask again for all
@@ -227,7 +235,7 @@ export function ChatSettingsPanel({
                 {unsure.includes(name) && (
                   <span
                     className="font-sans text-text-faint"
-                    data-tip="The answer to “Always allow” was lost. Known once the call is over."
+                    data-tip="Not known yet: there was no answer when it was allowed."
                   >
                     maybe
                   </span>
@@ -236,7 +244,7 @@ export function ChatSettingsPanel({
                   type="button"
                   aria-label={`Ask before running ${name}`}
                   data-tip="Ask before each run again"
-                  onClick={() => void save({ ask_tools: [name] })}
+                  onClick={() => askFirst([name])}
                   className="flex size-5 items-center justify-center rounded text-text-faint hover:bg-surface-2 hover:text-text"
                 >
                   <XIcon size={11} />

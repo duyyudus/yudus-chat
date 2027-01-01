@@ -42,6 +42,7 @@ from ..chat_store import (
     MessageExistsError,
     SideOf,
     WithdrawnError,
+    default_permissions,
     new_id,
     now,
     path_to,
@@ -66,7 +67,7 @@ from ..settle import settled
 from ..tools import question
 from ..tools import skill as skill_tool
 from ..tools.files import lock
-from ..tools.registry import SETTLED
+from ..tools.registry import SETTLED, bare, one_each
 from ..work_dir import FolderError, check_folder, folder_of, has_folder, show_folder
 from .endpoints import model_info
 
@@ -101,13 +102,16 @@ class ChatCreate(BaseModel):
     tools: dict[str, bool] | None = None
     # Skill name → on/off for this chat; skills not listed follow Settings.
     skills: dict[str, bool] | None = Field(default=None, max_length=1000)
+    # As in ChatPatch. If not given: `default_permissions`, and for a side chat its main chat's.
+    allow_tools: list[str] | None = Field(default=None, max_length=1000)
     # The folder on the computer the chat works in (saved chats only).
     work_dir: str | None = Field(default=None, max_length=4096)
 
 
 class EditOrder(BaseModel):
     """Which change of a chat's settings it is, of a client that numbers them. An earlier one that
-    comes after a later one isn't done: the client may have given up on it."""
+    comes after a later one isn't done: the client may have given up on it. Except one that only
+    has tools ask: that is always safe."""
 
     by: str = Field(max_length=64)
     n: int
@@ -124,10 +128,13 @@ class ChatPatch(BaseModel):
     tools: dict[str, bool] | None = None
     # Skill name → on/off; null makes every skill follow Settings.
     skills: dict[str, bool] | None = Field(default=None, max_length=1000)
-    # Tools that run without asking in this chat; null clears the list.
+    # Tools that run without asking in this chat, and as "auto:<name>" those where the model
+    # decides which calls ask; null clears the list.
     allow_tools: list[str] | None = Field(default=None, max_length=1000)
     # Tools to take out of that list, as it is by then: a whole list may be out of date.
     ask_tools: list[str] = Field(default_factory=list, max_length=1000)
+    # Tools to add to it, likewise. One that is in `ask_tools` too asks.
+    permit_tools: list[str] = Field(default_factory=list, max_length=1000)
     active_leaf_id: str | None = None
     # With active_leaf_id: the newest message the client knows. If the chat has a newer one, the
     # choice is out of date (it came late), and the leaf stays.
@@ -329,6 +336,8 @@ async def create_chat(request: Request, body: ChatCreate) -> dict[str, Any]:
         raise HTTPException(409, "There is a chat with this id")
     if "params" in fields:
         fields["params"] = _check_params(fields["params"])
+    if "allow_tools" in fields:
+        fields["allow_tools"] = one_each(fields["allow_tools"] or [])
     if body.work_dir:
         if body.temporary or body.side:
             raise HTTPException(422, "A temporary chat can't work in a folder")
@@ -350,7 +359,9 @@ async def create_chat(request: Request, body: ChatCreate) -> dict[str, Any]:
             if name not in body.model_fields_set:
                 fields[name] = copy.deepcopy(getattr(main, name))
         # What the user allowed in the chat holds next to it too.
-        fields.update(side=SideOf(**body.side.model_dump()), allow_tools=list(main.allow_tools))
+        fields.setdefault("allow_tools", list(main.allow_tools))
+        fields["side"] = SideOf(**body.side.model_dump())
+    fields.setdefault("allow_tools", default_permissions())
     chat = await _chats(request).create(chat_id=body.new_id, temporary=body.temporary, **fields)
     return {**chat.to_json(), "messages": [], "generating": False}
 
@@ -397,6 +408,7 @@ async def update_chat(request: Request, chat_id: str, body: ChatPatch) -> dict[s
     newest = fields.pop("newest_id", None)
     fields.pop("edit", None)
     ask = fields.pop("ask_tools", [])
+    permit = fields.pop("permit_tools", [])
     leaf = fields.get("active_leaf_id")
     if leaf is not None and await store.message(chat_id, leaf) is None:
         raise HTTPException(422, "No such message in this chat")
@@ -405,7 +417,7 @@ async def update_chat(request: Request, chat_id: str, body: ChatPatch) -> dict[s
     if "params" in fields:
         fields["params"] = _check_params(fields["params"]) or {}
     if "allow_tools" in fields:
-        fields["allow_tools"] = list(dict.fromkeys(fields["allow_tools"] or []))
+        fields["allow_tools"] = one_each(fields["allow_tools"] or [])
     for k in ("endpoint_id", "model_id", "pinned"):
         if k in fields and fields[k] is None:
             del fields[k]
@@ -418,18 +430,26 @@ async def update_chat(request: Request, chat_id: str, body: ChatPatch) -> dict[s
     async with gens.permissions(chat_id):
         if edit := body.edit:
             edits = _chats(request).edits.setdefault(chat_id, {})
-            if edit.n < edits.get(edit.by, 0):
+            takes = fields == {"allow_tools": []} or (bool(ask) and not fields)
+            only_asks = takes and not permit
+            if edit.n < edits.get(edit.by, 0) and not only_asks:
                 raise HTTPException(409, "This was changed again since")
-            edits[edit.by] = edit.n
-        if "allow_tools" in fields or ask:
+            edits[edit.by] = max(edit.n, edits.get(edit.by, 0))
+        if "allow_tools" in fields or ask or permit:
             _, latest = await _find(request, chat_id)
             before = latest.allow_tools
             whole = "allow_tools" in fields
-            allowed = [t for t in fields.get("allow_tools", before) if t not in ask]
+            ask, anew = {bare(t) for t in ask}, {bare(t) for t in permit}
+            kept = [t for t in fields.get("allow_tools", before) if bare(t) not in anew]
+            allowed = [t for t in one_each([*kept, *permit]) if bare(t) not in ask]
             fields["allow_tools"] = allowed
+            # Allowed anew: also if the reply asks though it was saved.
+            before = [t for t in before if t not in permit]
             if gen := gens.get(chat_id):
                 for status in gen.approvals.ask_again(
-                    lambda t: t in ask or (whole and t not in allowed)
+                    lambda t: (
+                        t in ask or (whole and t not in allowed) or (t in anew and t not in allowed)
+                    )
                 ):
                     await gen.emit("tool_status", status)
             chat = await gens.permit(chat_id, before, fields["allow_tools"], save)
@@ -1240,7 +1260,7 @@ async def tool_approval(request: Request, chat_id: str, body: ToolApproval) -> d
                 raise HTTPException(409, ANSWERED)
             if (body.always_id or body.approval_id) != approvals.always_id_of(body.call_id):
                 raise HTTPException(409, "This tool was set to ask again since: answer once more")
-            allowed = [*dict.fromkeys([*before, tool])]
+            allowed = [*(t for t in before if bare(t) != tool), tool]
             try:
                 with approvals.hold(body.call_id):
                     saved = await gens.permit(

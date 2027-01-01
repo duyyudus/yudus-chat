@@ -7,5 +7,6 @@ export const queryClient = new QueryClient({
 });
 
 export const chatsKey = ["chats"] as const;
+export const toolsKey = ["tools"] as const;
 
 export const refreshChatList = () => queryClient.invalidateQueries({ queryKey: chatsKey });

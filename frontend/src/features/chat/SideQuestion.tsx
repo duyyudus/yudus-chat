@@ -333,7 +333,11 @@ function Popup({
         </button>
       </div>
       {settingsOpen && (
-        <ChatSettingsPanel about={side.main} onClose={() => setSettingsOpen(false)} />
+        <ChatSettingsPanel
+          about={side.main}
+          inherited={allowed}
+          onClose={() => setSettingsOpen(false)}
+        />
       )}
       <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         <div className="flex flex-col gap-5 text-[14.5px] [--reply-size:15px]">

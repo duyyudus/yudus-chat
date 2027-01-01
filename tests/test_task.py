@@ -13,7 +13,7 @@ import pytest
 from test_git_read import make_repo
 from test_more_tools import answer, asked, send_in_background
 from test_reliability import until
-from test_tools import call_chunks, chat, client, llm, results  # noqa: F401 (fixtures)
+from test_tools import call_chunks, chat, client, llm, results, unasked  # noqa: F401 (fixtures)
 from yudus_chat import checkpoints, helper, side
 from yudus_chat.generation import tool_guidance
 from yudus_chat.tools import default_registry, fetch_page, web_search
@@ -385,10 +385,13 @@ def test_a_report_is_saved(client, llm, chat, results, tmp_path) -> None:  # noq
     )
 
 
-def test_saving_asks_before_the_helper_starts(client, llm, chat, tmp_path) -> None:  # noqa: F811
+@pytest.mark.parametrize("says", [{}, {"ask_user": False}])
+def test_saving_asks_before_the_helper_starts(client, llm, chat, tmp_path, says) -> None:  # noqa: F811
+    """Also if the model says it needn't: that is for `write_file`, which is on Auto here."""
     url = f"/api/chats/{chat['id']}"
     client.patch(url, json={"work_dir": str(tmp_path)})
-    llm.reply(*call_chunks(("c1", "task", SAVE)))
+    assert "auto:write_file" in client.get(url).json()["allow_tools"]
+    llm.reply(*call_chunks(("c1", "task", {**SAVE, **says})))
     llm.say("It is so.")
     llm.say("Saved.")
     t, _ = send_in_background(client, chat["id"], "look it up")
@@ -397,7 +400,7 @@ def test_saving_asks_before_the_helper_starts(client, llm, chat, tmp_path) -> No
     answer(client, chat["id"], "c1", always=True)
     t.join(10)
     assert (tmp_path / "notes/it.md").read_text("utf-8") == "It is so.\n"
-    assert client.get(url).json()["allow_tools"] == ["write_file"]
+    assert unasked(client.get(url).json()) == ["write_file"]
 
 
 def runner_for(tmp_path: Path, approve: Any = None, **kw: Any) -> tuple[CallRunner, list[str]]:

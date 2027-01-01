@@ -27,13 +27,22 @@ import { formatTokens } from "@/lib/models";
 import { attach, isReady, nothing, takeFile, tooMany, type Typed } from "./attach";
 import { matchSkills, slashQuery, type SlashSkill } from "./slash";
 
+/** Whether a tool that asks first does so in this chat. */
+export type ToolPermission = "manual" | "auto" | "allowed";
+
+const PERMISSIONS: { value: ToolPermission; label: string; tip: string }[] = [
+  { value: "manual", label: "Manual", tip: "Asks you before each run" },
+  { value: "auto", label: "Auto", tip: "The model decides which runs to ask you about" },
+  { value: "allowed", label: "Allowed", tip: "Runs without asking in this chat" },
+];
+
 export interface ComposerTool {
   name: string;
   title: string;
   description: string;
   on: boolean;
-  /** Asks before each run. */
-  asks?: boolean;
+  /** For a tool that asks first. */
+  permission?: ToolPermission;
   /** The MCP server it comes from. */
   server?: string | null;
   /** Built-in tools shown under one heading ("Files"). */
@@ -59,6 +68,7 @@ interface Props {
   /** Tools available app-wide, with whether this chat has each on. */
   tools?: ComposerTool[];
   onToggleTools?: (changes: Record<string, boolean>) => void;
+  onPermission?: (tools: string[], to: ToolPermission) => void;
   /** Set when the model is marked as not handling tools: Tools is greyed out in the menu. */
   toolsOffReason?: string;
   /** Whether the model takes images; null when unknown (images are allowed). */
@@ -105,9 +115,11 @@ function roomAbove(
 function ToolSwitches({
   tools,
   onToggle,
+  onPermission,
 }: {
   tools: ComposerTool[];
   onToggle: (changes: Record<string, boolean>) => void;
+  onPermission?: (tools: string[], to: ToolPermission) => void;
 }) {
   // Headings: an MCP server, or a group of built-in tools; null for the other built-in ones.
   const headingOf = (t: ComposerTool) => t.server ?? t.group ?? null;
@@ -132,40 +144,76 @@ function ToolSwitches({
               </div>
             )}
             {group.map((t) => (
-              <button
-                key={t.name}
-                type="button"
-                role="menuitemcheckbox"
-                aria-checked={t.on}
-                data-tip={t.description}
-                data-tip-side="right"
-                onClick={() => onToggle({ [t.name]: !t.on })}
-                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-surface-2"
-              >
-                <span
-                  aria-hidden="true"
-                  className={`flex size-4 shrink-0 items-center justify-center rounded border ${
-                    t.on ? "border-accent bg-accent text-on-accent" : "border-border"
-                  }`}
+              <div key={t.name} className="flex items-center rounded-lg hover:bg-surface-2">
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={t.on}
+                  data-tip={t.description}
+                  data-tip-side="right"
+                  onClick={() => onToggle({ [t.name]: !t.on })}
+                  className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left"
                 >
-                  {t.on && <CheckIcon size={11} strokeWidth={3} />}
-                </span>
-                <span className="flex min-w-0 items-center gap-1.5 font-mono text-[12.5px] text-text">
-                  <span className="truncate">
+                  <span
+                    aria-hidden="true"
+                    className={`flex size-4 shrink-0 items-center justify-center rounded border ${
+                      t.on ? "border-accent bg-accent text-on-accent" : "border-border"
+                    }`}
+                  >
+                    {t.on && <CheckIcon size={11} strokeWidth={3} />}
+                  </span>
+                  <span className="truncate font-mono text-[12.5px] text-text">
                     {t.server ? t.name.slice(t.server.length + 2) || t.name : t.name}
                   </span>
-                  {t.asks && (
-                    <span className="shrink-0 rounded border border-border px-1 font-sans text-[10.5px] text-text-muted">
-                      asks first
-                    </span>
-                  )}
-                </span>
-              </button>
+                </button>
+                {t.permission && t.on && onPermission && (
+                  <PermissionSelect
+                    label={`Permission for ${t.name}`}
+                    value={t.permission}
+                    onChange={(to) => onPermission([t.name], to)}
+                  />
+                )}
+              </div>
             ))}
           </div>
         );
       })}
     </>
+  );
+}
+
+function PermissionSelect({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  /** null: of several tools, which differ. */
+  value: ToolPermission | null;
+  onChange: (to: ToolPermission) => void;
+}) {
+  return (
+    <select
+      aria-label={label}
+      value={value ?? "mixed"}
+      onChange={(e) => onChange(e.target.value as ToolPermission)}
+      data-tip={PERMISSIONS.find((p) => p.value === value)?.tip ?? "Not the same for all"}
+      data-tip-side="right"
+      className={`mr-1.5 h-6 w-[80px] shrink-0 rounded-md border border-border bg-bg px-1 text-[11.5px] ${
+        !value || value === "manual" ? "text-text-muted" : "text-accent-soft"
+      }`}
+    >
+      {value === null && (
+        <option value="mixed" disabled hidden>
+          Mixed
+        </option>
+      )}
+      {PERMISSIONS.map((p) => (
+        <option key={p.value} value={p.value} className="text-text">
+          {p.label}
+        </option>
+      ))}
+    </select>
   );
 }
 
@@ -175,10 +223,11 @@ function AddMenu({
   onAttach,
   tools,
   onToggleTools,
+  onPermission,
   toolsOffReason,
   think,
   onThink,
-}: Pick<Props, "vision" | "onToggleTools" | "toolsOffReason" | "onThink"> & {
+}: Pick<Props, "vision" | "onToggleTools" | "onPermission" | "toolsOffReason" | "onThink"> & {
   onAttach: () => void;
   tools: ComposerTool[];
   think: ThinkMode;
@@ -192,6 +241,9 @@ function AddMenu({
   const toolsRow = useRef<HTMLButtonElement>(null);
   const open = page !== null;
   const count = tools.filter((t) => t.on).length;
+  // Tools that are off get the choice for all too, but don't show in it: theirs isn't on screen.
+  const asking = tools.filter((t) => t.permission);
+  const permissions = new Set(asking.filter((t) => t.on).map((t) => t.permission!));
   const hasTools = !!onToggleTools && tools.length > 0;
   const showTools = page === "tools" && hasTools && !toolsOffReason;
   // "Files, tools and thinking", or what there is of it.
@@ -274,9 +326,24 @@ function AddMenu({
                   Tools
                   <span className="ml-auto text-[12.5px] text-text-faint">{count} on</span>
                 </button>
+                {onPermission && permissions.size > 0 && (
+                  <div className="flex items-center justify-between py-1 pl-2.5 text-[12.5px] text-text-muted">
+                    All that need permission
+                    <PermissionSelect
+                      label="Permission for all tools"
+                      value={permissions.size === 1 ? [...permissions][0]! : null}
+                      onChange={(to) =>
+                        onPermission(
+                          asking.map((t) => t.name),
+                          to,
+                        )
+                      }
+                    />
+                  </div>
+                )}
               </div>
               <div className="min-h-0 overflow-y-auto p-1.5">
-                <ToolSwitches tools={tools} onToggle={onToggleTools} />
+                <ToolSwitches tools={tools} onToggle={onToggleTools} onPermission={onPermission} />
               </div>
             </>
           ) : (
@@ -422,6 +489,7 @@ export function Composer({
   autoFocus,
   tools = [],
   onToggleTools,
+  onPermission,
   toolsOffReason,
   vision = null,
   contextFree = null,
@@ -681,6 +749,7 @@ export function Composer({
           }}
           tools={tools}
           onToggleTools={onToggleTools}
+          onPermission={onPermission}
           toolsOffReason={toolsOffReason}
           think={think}
           onThink={onThink}

@@ -25,6 +25,7 @@ from .. import endpoint_store, mcp_store, model_store, settings_store
 from ..chat_files import load_images, map_images
 from ..chat_store import Attachment, Chat, Chats, Message
 from ..llm.discovery import api_base
+from ..tools.registry import one_each
 from . import mcp
 from .settings import SettingsPatch
 
@@ -269,7 +270,7 @@ async def import_all(request: Request) -> dict[str, Any]:
                     if isinstance(c.get("skills"), dict)
                     else None
                 ),
-                allow_tools=[str(t) for t in c.get("allow_tools") or []],
+                allow_tools=one_each([str(t) for t in c.get("allow_tools") or []]),
                 active_leaf_id=c.get("active_leaf_id"),
                 pinned=c.get("pinned") is True,
             )

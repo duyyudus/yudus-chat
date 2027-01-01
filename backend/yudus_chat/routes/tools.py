@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from .. import settings_store, side
+from ..chat_store import AUTO_TOOLS
 from ..tools import run_command, run_python
 
 router = APIRouter()
@@ -31,6 +32,7 @@ async def list_tools(request: Request) -> list[dict[str, Any]]:
             **t.info(),
             "available": registry.available(t, settings),
             "needs_approval": registry.needs_approval(t, settings),
+            "auto": t.name in AUTO_TOOLS,  # in a new chat
             "in_side": not side.refuses(t),
         }
         for t in registry.all()

@@ -35,11 +35,12 @@ import {
   isRefusal,
   undoReply,
   type Compaction,
+  type ToolInfo,
 } from "@/lib/api";
 import { streamChat, type ChatEvent, type StreamRequest, type Usage } from "@/lib/chatStream";
 import type { PendingFile } from "@/lib/files";
-import { chatsKey, queryClient, refreshChatList } from "@/lib/queryClient";
-import { permissions, type Answer } from "./permissions";
+import { chatsKey, queryClient, refreshChatList, toolsKey } from "@/lib/queryClient";
+import { defaultsOf, permissions, toolOf, type Answer } from "./permissions";
 import { within } from "@/lib/within";
 import { childrenIndex, newestLeaf, pathTo } from "./tree";
 
@@ -138,9 +139,14 @@ export interface Draft {
   tools: ToolSwitches | null;
   /** Skills switched on or off for this chat; others follow Settings. */
   skills?: ToolSwitches | null;
+  /** Tools that run without asking; a side chat without a list has its main chat's. */
+  allow_tools?: string[];
   /** The folder to work in, as the user gave it; a temporary chat can't have one. */
   work_dir?: string | null;
 }
+
+/** Those a chat saves as a whole; who may run without asking changes tool by tool. */
+type Settings = Omit<Draft, "allow_tools">;
 
 export interface ChatState {
   /** Null until the first message creates the chat on the backend. */
@@ -172,8 +178,10 @@ export interface ChatState {
   held: boolean;
   /** The temporary chat is being kept. "unsure": an answer to that was lost, so it may be saved. */
   keepState: "asked" | "unsure" | null;
-  /** Tools that may run without asking: it isn't known (yet) what became of "Always allow". */
+  /** Tools that may run without asking: it isn't known (yet) what became of allowing them. */
   maybeAllowed: string[];
+  /** Why the last change of what tools may do didn't work. */
+  permissionErr: string | null;
   /** Why a new chat can't work in the folder of its draft. */
   folderErr: string | null;
   /** Settings that the backend doesn't have (yet). `chat` has them as the user chose. No reply
@@ -219,10 +227,12 @@ export interface ChatState {
       | "skills"
       | "allow_tools"
       | "ask_tools"
+      | "permit_tools"
       | "pinned"
       | "work_dir"
     >,
   ) => Promise<void>;
+  dropPermissionErr: () => void;
   /** Try to save the `unsaved` settings again, or go back to what the backend has. */
   retrySettings: (discard?: boolean) => void;
   /** Wait until the chat's settings are saved as chosen. Fails if they can't be. */
@@ -243,7 +253,7 @@ export interface Unsent {
 
 /** Settings of a chat that the user changed, until the backend has them. */
 interface Owed {
-  patch: Partial<Draft>;
+  patch: Partial<Settings>;
   /** The requests under way, until they are over. */
   saving: Promise<void> | null;
   error: string | null;
@@ -251,10 +261,19 @@ interface Owed {
 /** Numbers the changes, so that one that comes late can't undo a newer one. */
 const editor = crypto.randomUUID();
 let edits = 0;
+/** Those of permissions are numbered apart: a setting saved later doesn't make one come too late. */
+const permitter = `${editor}/tools`;
 /** What stands between a message and its chat. */
 class NotSaved extends Error {}
 const isSetting = (key: string) =>
   ["system_prompt", "params", "tools", "skills", "work_dir"].includes(key);
+
+/** What a new chat's tools may do, as far as the tools are known. */
+const defaults = () =>
+  defaultsOf(
+    queryClient.getQueriesData<ToolInfo[]>({ queryKey: toolsKey }).findLast(([, t]) => t)?.[1] ??
+      [],
+  );
 
 const emptyDraft = (): Draft => ({ system_prompt: null, params: {}, tools: null });
 
@@ -277,6 +296,7 @@ const blank = () => ({
   held: false,
   keepState: null,
   maybeAllowed: [],
+  permissionErr: null,
 });
 
 /** A passage of a chat, and the message it is from. Without a quote: just going on from there. */
@@ -527,7 +547,7 @@ const chatState =
       wanted: boolean;
       chat: Promise<ChatMeta>;
       /** Settings changed since it was asked for. */
-      changed: () => Partial<Draft>;
+      changed: () => Partial<Settings>;
     }
     let making: Making | null = null;
     /** What a chat made now would be like. */
@@ -535,13 +555,14 @@ const chatState =
       const { temporary, draft } = get();
       if (passage) {
         // All of them, defaults too: what isn't given is taken from the main chat.
-        const { system_prompt, params, tools, skills } = draft;
+        const { system_prompt, params, tools, skills, allow_tools } = draft;
         const side = {
           chat_id: passage.chatId,
           message_id: passage.messageId,
           quote: passage.quote,
         };
-        return { temporary, side, system_prompt, params, tools, skills };
+        const settings = { system_prompt, params, tools, skills };
+        return { temporary, side, ...settings, ...(allow_tools ? { allow_tools } : {}) };
       }
       return {
         temporary,
@@ -549,6 +570,7 @@ const chatState =
         ...(Object.keys(draft.params).length ? { params: draft.params } : {}),
         ...(draft.tools ? { tools: draft.tools } : {}),
         ...(draft.skills ? { skills: draft.skills } : {}),
+        ...(draft.allow_tools ? { allow_tools: draft.allow_tools } : {}),
         ...(draft.work_dir && !temporary ? { work_dir: draft.work_dir } : {}),
       };
     };
@@ -569,14 +591,17 @@ const chatState =
     const owed = new Map<string, Owed>();
     /** The chat with the settings that are still to be saved. */
     const asChosen = (chat: ChatMeta) => ({ ...chat, ...owed.get(chat.id)?.patch }) as ChatMeta;
-    const owe = (chatId: string, patch: Partial<Draft>) => {
+    const owe = (chatId: string, patch: Partial<Settings>) => {
       if (!Object.keys(patch).length) return;
       const late = owed.get(chatId) ?? { patch: {}, saving: null, error: null };
       late.patch = { ...late.patch, ...patch };
       owed.set(chatId, late);
     };
     /** Change a chat's settings. Asked again if there is no answer, which does no harm. */
-    const change = async (chatId: string, patch: Partial<Draft>): Promise<[ChatMeta, number]> => {
+    const change = async (
+      chatId: string,
+      patch: Partial<Settings>,
+    ): Promise<[ChatMeta, number]> => {
       for (let n = 1; ; n++) {
         const asked = permissions.now();
         const numbered = { ...patch, edit: { by: editor, n: ++edits } };
@@ -596,12 +621,14 @@ const chatState =
       const save = async () => {
         try {
           while (owed.get(chatId) === late) {
-            const all: Partial<Draft> = { ...late.patch };
+            const all: Partial<Settings> = { ...late.patch };
             // Going back also asks: it numbers a change, so that no older one can come after it.
             const [said, asked] = await change(chatId, back ? {} : all);
             back = false;
             // Unless it was changed again meanwhile. The backend may write it another way.
-            const left = Object.entries(late.patch).filter(([k, v]) => v !== all[k as keyof Draft]);
+            const left = Object.entries(late.patch).filter(
+              ([k, v]) => v !== all[k as keyof Settings],
+            );
             late.patch = Object.fromEntries(left);
             late.error = null;
             if (!left.length) owed.delete(chatId);
@@ -621,6 +648,14 @@ const chatState =
     };
     /** Wait until the chat has its settings as chosen: a reply uses those it has when it begins. */
     const settled = async (chatId: string, stop: AbortSignal) => {
+      while (permitting.get(chatId)?.size) {
+        try {
+          await within(60_000, () => Promise.all(permitting.get(chatId)!), stop);
+        } catch (e) {
+          if (stop.aborted) throw e;
+          throw new NotSaved(e instanceof ApiError ? e.message : "No answer");
+        }
+      }
       while (owed.has(chatId)) {
         await within(60_000, () => saveOwed(chatId), stop);
         const error = owed.get(chatId)?.error;
@@ -643,6 +678,101 @@ const chatState =
       if (isOpen(chat.id) && !chat.temporary && get().keepState) set({ keepState: null });
       publish();
       return chat;
+    };
+    /** Changes of what tools may do that are on their way, by chat. */
+    const permitting = new Map<string, Set<Promise<void>>>();
+    /** A message waits for it, and if it fails the user is told. */
+    const permitted = (chatId: string, work: Promise<void>): Promise<void> => {
+      const all = permitting.get(chatId) ?? new Set();
+      permitting.set(chatId, all.add(work));
+      if (isOpen(chatId)) set({ permissionErr: null });
+      const over = () => {
+        all.delete(work);
+        if (!all.size && permitting.get(chatId) === all) permitting.delete(chatId);
+      };
+      work.then(over, (e: unknown) => {
+        over();
+        if (!isOpen(chatId)) return;
+        const why = e instanceof ApiError ? `Permission not changed: ${e.message}.` : null;
+        set({ permissionErr: why ?? "No answer when the permission was changed." });
+      });
+      return work;
+    };
+    /** Have tools ask again (null: all). */
+    const askFor = async (chatId: string, tools: string[] | null) => {
+      permissions.withdraw(chatId, tools);
+      const n = ++edits;
+      const what = tools ? { ask_tools: tools } : { allow_tools: null };
+      const patch = { ...what, edit: { by: permitter, n } };
+      const asked = permissions.now();
+      try {
+        const said = await within(15_000, (signal) => updateChat(chatId, patch, signal));
+        permissions.reached(chatId, n);
+        learn(said, asked);
+      } catch (e) {
+        void look(chatId); // it may be saved all the same
+        throw e;
+      }
+    };
+    /** Have tools run without asking. If the answer is lost, this may still get there: a later
+     *  change sees to it that it can't, and tells what is so. */
+    const permit = async (chatId: string, tools: string[]) => {
+      const ask = async (names: string[], n: number) => {
+        const asked = permissions.now();
+        const patch = { permit_tools: names, edit: { by: permitter, n } };
+        const said = await within(15_000, (signal) => updateChat(chatId, patch, signal));
+        permissions.reached(chatId, n);
+        learn(said, asked);
+      };
+      permissions.withdraw(chatId, tools);
+      for (;;) {
+        const grant = permissions.grant(chatId, tools, ++edits);
+        publish();
+        try {
+          await ask(tools, grant.n);
+          return permissions.drop(grant);
+        } catch (e) {
+          if (isNotSaved(e)) {
+            permissions.drop(grant);
+            publish();
+            tools = grant.wanted;
+            if (!tools.length) return;
+            // A change of another tool got there first.
+            if (e instanceof ApiError && e.status === 409) continue;
+            throw e;
+          }
+          const settle = async () => {
+            while (permissions.isOpen(grant)) {
+              try {
+                await ask([], ++edits);
+              } catch (e) {
+                if (e instanceof ApiError && e.status === 404) break; // the chat is gone
+                await sleep(5000);
+              }
+            }
+            permissions.drop(grant);
+            publish();
+          };
+          void settle();
+          if (!grant.wanted.length) return; // what was chosen since counts
+          throw e;
+        }
+      }
+    };
+    /** What tools were to do in a chat that was left while it was being made, and those that were
+     *  changed in the chat itself since. */
+    const leftWith = new Map<string, { allow: string[]; since: string[] }>();
+    /** What was chosen while the chat was being made. Its first message waits for it. */
+    const catchUpPermissions = (chat: ChatMeta, wanted: string[], except: string[] = []) => {
+      const named = [...wanted.map(toolOf), ...except];
+      const less = chat.allow_tools.map(toolOf).filter((t) => !named.includes(t));
+      const more = wanted.filter(
+        (t) => !chat.allow_tools.includes(t) && !except.includes(toolOf(t)),
+      );
+      // Both at once, so that what is chosen from now on counts over either. In this order: asking
+      // is never refused, also if it comes after the other.
+      if (less.length) permitted(chat.id, askFor(chat.id, less)).catch(() => {});
+      if (more.length) permitted(chat.id, permit(chat.id, more)).catch(() => {});
     };
     const looking = new Set<string>();
     /** Look at a chat's settings again. If it isn't open, that is done when it is. */
@@ -1687,12 +1817,16 @@ const chatState =
         const same = made.settings === JSON.stringify(newSettings());
         const fits = made.wanted || (same && !get().streaming);
         if (view !== mine || get().chat || !fits) {
+          const left = leftWith.get(chat.id);
+          if (left && !chat.temporary) catchUpPermissions(chat, left.allow, left.since);
           discard(chat); // if it is temporary: it was left, which is its end
           if (!chat.temporary) void refreshChatList();
           return chat;
         }
         owe(chat.id, made.changed());
+        const wanted = get().draft.allow_tools;
         set({ chat: asChosen(chat), draft: emptyDraft(), prefill: null });
+        if (wanted) catchUpPermissions(chat, wanted);
         // What was given back here, if the message box hasn't taken it yet.
         for (const r of returned) if (r.now && !r.chatId) r.chatId = chat.id;
         offer();
@@ -1709,6 +1843,7 @@ const chatState =
           Object.fromEntries(
             Object.entries(get().draft).filter(
               ([k, v]) =>
+                k !== "allow_tools" &&
                 (k !== "work_dir" || (!settings.temporary && !passage)) &&
                 JSON.stringify(v ?? null) !== JSON.stringify(draft[k as keyof Draft] ?? null),
             ),
@@ -1718,6 +1853,7 @@ const chatState =
       making = made;
       const over = () => {
         if (making === made) making = null;
+        leftWith.delete(made.id);
       };
       made.chat.then(over, over);
       return waitFor(made);
@@ -1832,7 +1968,11 @@ const chatState =
       }
       saveUnsent();
       // Known by now: the chat may be opened from the list before the answer is there.
-      if (making?.from === view && making.wanted) owe(making.id, making.changed());
+      if (making?.from === view && making.wanted) {
+        owe(making.id, making.changed());
+        const allow = get().draft.allow_tools;
+        if (allow) leftWith.set(making.id, { allow, since: [] });
+      }
       get().typed.reading.forEach((r) => r.stop());
       for (const r of returned) r.now = false;
       controller = letGo = halt = null;
@@ -1954,7 +2094,7 @@ const chatState =
         const reply = placeholder(parentId, selection.modelId);
         const before = get().leafId;
         addMsgs(reply);
-        if (owed.has(chat.id)) {
+        if (owed.has(chat.id) || permitting.has(chat.id)) {
           const ctrl = new AbortController();
           sending = ctrl;
           set({ streaming: true, stopping: false, stopFailed: false });
@@ -2051,8 +2191,19 @@ const chatState =
       async update(patch) {
         const chat = get().chat;
         if (!chat) {
+          const { permit_tools: more = [], ask_tools: less = [] } = patch;
+          const main = passage && useChat.getState().chat;
+          const inherited = main && main.id === passage.chatId ? main.allow_tools : defaults();
+          const allow = (had: string[] = inherited) =>
+            patch.allow_tools === null
+              ? []
+              : [...had.filter((t) => !more.map(toolOf).includes(toolOf(t))), ...more].filter(
+                  (t) => !less.map(toolOf).includes(toolOf(t)),
+                );
+          const permits = patch.allow_tools === null || more.length + less.length > 0;
           set((s) => ({
             draft: {
+              allow_tools: permits ? allow(s.draft.allow_tools) : s.draft.allow_tools,
               system_prompt:
                 patch.system_prompt !== undefined ? patch.system_prompt : s.draft.system_prompt,
               params: patch.params !== undefined ? (patch.params ?? {}) : s.draft.params,
@@ -2065,10 +2216,16 @@ const chatState =
           return;
         }
         if (Object.keys(patch).every(isSetting)) {
-          owe(chat.id, patch as Partial<Draft>);
+          owe(chat.id, patch as Partial<Settings>);
           set({ chat: asChosen(chat) });
           return saveOwed(chat.id);
         }
+        if (patch.allow_tools === null) leftWith.delete(chat.id);
+        const changes = [...(patch.permit_tools ?? []), ...(patch.ask_tools ?? [])];
+        leftWith.get(chat.id)?.since.push(...changes.map(toolOf));
+        if (patch.permit_tools) return permitted(chat.id, permit(chat.id, patch.permit_tools));
+        if (patch.ask_tools || patch.allow_tools === null)
+          return permitted(chat.id, askFor(chat.id, patch.ask_tools ?? null));
         const asked = permissions.now();
         try {
           const updated = await within(15_000, (signal) => updateChat(chat.id, patch, signal));
@@ -2103,6 +2260,10 @@ const chatState =
             if (isStill() && e instanceof ApiError) set({ folderErr: e.message });
           },
         );
+      },
+
+      dropPermissionErr() {
+        set({ permissionErr: null });
       },
 
       retrySettings(discard = false) {

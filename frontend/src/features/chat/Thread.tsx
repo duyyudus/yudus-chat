@@ -2,7 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
-import { Composer } from "@/features/composer/Composer";
+import { Composer, type ToolPermission } from "@/features/composer/Composer";
 import { UnsavedSettings } from "./UnsavedSettings";
 import type { Typed } from "@/features/composer/attach";
 import type { ChatMeta, ThinkMode } from "@/lib/api";
@@ -11,6 +11,7 @@ import { findModel, useModels } from "@/lib/models";
 import { chatSkillsQuery, useTools } from "./actions";
 import { changesFiles, contextUsed } from "./derive";
 import { forkFrom } from "./fork";
+import { autoFor, defaultsOf } from "./permissions";
 import { startSide } from "./side";
 import { AssistantReply, UserBubble, type Branch } from "./Messages";
 import { useChat, useChatStore, useThisChat, type Msg, type Selection } from "./store";
@@ -134,7 +135,7 @@ export function ChatComposer({
   selection: Selection | null;
   loadingModels: boolean;
   onAct: () => void;
-  /** Tools that won't ask, before the chat exists. */
+  /** Tools that won't ask, before the chat exists and unless its draft has its own. */
   allowed?: string[];
   placeholder: string;
   temporary?: boolean;
@@ -156,6 +157,7 @@ export function ChatComposer({
   });
   const used = useThisChat((s) => contextUsed(pathTo(s.messages, s.leafId)));
   const { send, stop, update, takeUnsent, type } = useChatStore().getState();
+  const maybeAllowed = useThisChat((s) => s.maybeAllowed);
   const typed = useThisChat((s) => s.typed);
   const place = useThisChat((s) => s.place);
   const onType = useCallback(
@@ -169,7 +171,13 @@ export function ChatComposer({
 
   // Tools for this chat: available app-wide, then this chat's switches over each default.
   const switches = (chat ? chat.tools : draft.tools) ?? {};
-  const allow = chat?.allow_tools ?? allowed ?? [];
+  const allow = [
+    ...((chat ?? draft).allow_tools ?? allowed ?? defaultsOf(toolList ?? [])),
+    ...maybeAllowed,
+  ];
+  // The one that asks least, while it isn't known which holds.
+  const permissionOf = (name: string): ToolPermission =>
+    allow.includes(name) ? "allowed" : allow.includes(autoFor(name)) ? "auto" : "manual";
   // Every chat has a folder, its own or a picked one, except temporary ones.
   const side = about !== undefined;
   const home = side ? about : chat;
@@ -184,7 +192,7 @@ export function ChatComposer({
       title: t.title,
       description: t.description,
       on: switches[t.name] ?? t.default_on,
-      asks: t.needs_approval && !allow.includes(t.name),
+      permission: t.needs_approval ? permissionOf(t.name) : undefined,
       server: t.server,
       group: t.group ?? null,
     }));
@@ -203,6 +211,13 @@ export function ChatComposer({
           inFolder: s.source === "folder",
         }))
     : [];
+  const setPermission = (names: string[], to: ToolPermission) => {
+    const change =
+      to === "manual"
+        ? { ask_tools: names }
+        : { permit_tools: to === "auto" ? names.map(autoFor) : names };
+    void update(change).catch(() => {});
+  };
   const setThink = (mode: ThinkMode) => {
     const next = { ...params };
     if (mode === "auto") delete next.think;
@@ -235,6 +250,7 @@ export function ChatComposer({
         onToggleTools={(changes) =>
           void update({ tools: { ...switches, ...changes } }).catch(() => {})
         }
+        onPermission={setPermission}
         toolsOffReason={
           model?.tools === false
             ? "This model is marked as not handling tools (Settings › Models)"

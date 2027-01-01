@@ -14,7 +14,7 @@ from test_chats import LLM, NO_TOOLS, llm, send  # noqa: F401
 from test_reliability import answer, send_in_background, until, waiting
 from test_tools import call_chunks
 from yudus_chat import workspace
-from yudus_chat.chat_store import Message, fork_title, new_id, now
+from yudus_chat.chat_store import Message, default_permissions, fork_title, new_id, now
 
 SAME = ("role", "content", "reasoning", "tool_calls", "model_id", "created_at")
 
@@ -72,7 +72,7 @@ def test_history_up_to_the_reply(client: TestClient, chat: str, llm) -> None:  #
         "Be brief",
         "m",
     )
-    assert new["allow_tools"] == [] and not new["pinned"]
+    assert new["allow_tools"] == default_permissions() and not new["pinned"]
     assert {k: v for k, v in get(client, chat).items() if k != "as_of"} == {
         k: v for k, v in before.items() if k != "as_of"
     }

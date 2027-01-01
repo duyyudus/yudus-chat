@@ -239,6 +239,11 @@ class FakeDDGS:
         return result
 
 
+def unasked(chat: dict[str, Any]) -> list[str]:
+    """The tools that never ask in a chat, without those where the model decides."""
+    return [t for t in chat["allow_tools"] if not t.startswith("auto:")]
+
+
 @pytest.fixture
 def fake_ddgs(monkeypatch: pytest.MonkeyPatch) -> Iterator[type[FakeDDGS]]:
     import ddgs

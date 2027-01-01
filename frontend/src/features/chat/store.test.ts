@@ -8,7 +8,7 @@ import type { ChatFull, ServerMessage } from "@/lib/api";
 import { guardLeave } from "./actions";
 import { changesFiles } from "./derive";
 import { permissions } from "./permissions";
-import { useChat, siblingsOf } from "./store";
+import { fromServer, useChat, siblingsOf } from "./store";
 import { pathTo } from "./tree";
 
 const sel = { endpointId: "ep1", modelId: "m1" };
@@ -247,6 +247,133 @@ describe("chat store", () => {
     const reply = path()[1]!;
     expect(reply.rounds[0]!.calls[0]).toMatchObject({ status: "done", meta: { result: "2" } });
     expect(reply.content).toBe("It is 2.");
+  });
+
+  /** A chat that is made, and whose permissions are saved, when the test says so. */
+  const slowPermissions = (allow: string[]) => {
+    let made = () => {};
+    let saved = allow;
+    const held: ((status?: number) => void)[] = [];
+    let id = "";
+    const chat = () => meta({ id, allow_tools: [...saved] });
+    const ofChat = (newId: string): Parameters<typeof mockFetch>[0] => ({
+      [`PATCH /api/chats/${(id = newId)}`]: (body) =>
+        new Promise((r) => {
+          const { ask_tools = [], permit_tools = [] } = body as Record<string, string[]>;
+          held.push((status = 200) => {
+            if (status !== 200) return r(Response.json({ detail: "No" }, { status }));
+            const names = [...ask_tools, ...permit_tools].map((t) => t.replace("auto:", ""));
+            saved = saved.filter((t) => !names.includes(t.replace("auto:", "")));
+            saved.push(...permit_tools);
+            r(Response.json(chat()));
+          });
+        }),
+      [`POST /api/chats/${id}/messages`]: () => sse([["done", { finish_reason: "stop" }]]),
+      [`POST /api/chats/${id}/regenerate`]: () => sse([["done", { finish_reason: "stop" }]]),
+      [`GET /api/chats/${id}`]: () => Response.json(chat()),
+    });
+    const handlers: Parameters<typeof mockFetch>[0] = {
+      ...ofChat("c1"),
+      "POST /api/chats": (body) => {
+        Object.assign(handlers, ofChat((body as { new_id: string }).new_id));
+        return new Promise((r) => (made = () => r(Response.json(chat(), { status: 201 }))));
+      },
+      "GET /api/chats/c2": () => Response.json(meta({ id: "c2" })),
+      "GET /api/chats": () => Response.json([]),
+    };
+    const calls = mockFetch(handlers);
+    return {
+      held,
+      id: () => id,
+      make: () => made(),
+      saved: () => saved,
+      patches: () => calls.filter((c) => c.method === "PATCH").map((c) => c.body),
+      asked: (what: string) => calls.some((c) => c.method === "POST" && c.url.endsWith(what)),
+    };
+  };
+
+  it.each([200, 500])(
+    "the first message waits for a permission changed while its chat was made (%i)",
+    async (status) => {
+      const b = slowPermissions(["run_python", "x"]);
+      await state().update({ permit_tools: ["run_python", "x"] });
+      const sending = state().send("go", sel);
+      await vi.waitFor(() => expect(b.asked("/chats")).toBe(true));
+      await state().update({ permit_tools: ["auto:run_python"] });
+      await state().update({ ask_tools: ["x"] });
+      b.make();
+      await vi.waitFor(() => expect(b.held).toHaveLength(2));
+      expect(b.patches()).toMatchObject([
+        { ask_tools: ["x"] },
+        { permit_tools: ["auto:run_python"] },
+      ]);
+      expect(useUi.getState().chatId).toBe(b.id()); // it doesn't wait with that
+      expect(state().maybeAllowed).toEqual(["auto:run_python"]);
+      b.held[1]!();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(b.asked("/messages")).toBe(false);
+      b.held[0]!(status);
+      await sending;
+      expect(b.asked("/messages")).toBe(status === 200);
+      expect(!!state().permissionErr).toBe(status === 500);
+      expect(state().takeUnsent()?.text).toBe(status === 500 ? "go" : undefined);
+    },
+  );
+
+  it("a permission changed while its chat was made counts also if that chat is left", async () => {
+    const b = slowPermissions(["run_python", "x"]);
+    await state().update({ permit_tools: ["run_python", "x"] });
+    const sending = state().send("go", sel);
+    await vi.waitFor(() => expect(b.asked("/chats")).toBe(true));
+    await state().update({ ask_tools: ["run_python"] });
+    await state().open("c2");
+    b.make();
+    await vi.waitFor(() => expect(b.held).toHaveLength(1));
+    expect(b.patches()).toMatchObject([{ ask_tools: ["run_python"] }]);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(b.asked("/messages")).toBe(false);
+    b.held[0]!();
+    await vi.waitFor(() => expect(b.asked("/messages")).toBe(true));
+    await sending;
+    expect(b.saved()).toEqual(["x"]);
+    expect(state().chat!.id).toBe("c2");
+  });
+
+  it("what is chosen in such a chat itself counts over what was chosen before", async () => {
+    const b = slowPermissions(["run_python", "x"]);
+    await state().update({ permit_tools: ["run_python", "x"] });
+    const sending = state().send("go", sel);
+    await vi.waitFor(() => expect(b.asked("/chats")).toBe(true));
+    await state().update({ permit_tools: ["auto:run_python", "auto:x"] });
+    await state().open("c2");
+    await state().open(b.id()); // found in the list before the answer to making it is there
+    const later = state().update({ ask_tools: ["x"] });
+    b.held[0]!();
+    await later;
+    b.make();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(b.patches().slice(1)).toMatchObject([{ permit_tools: ["auto:run_python"] }]);
+    b.held[1]!();
+    await sending;
+    expect(b.saved()).toEqual(["auto:run_python"]);
+  });
+
+  it("a reply that is written again waits for a changed permission", async () => {
+    const b = slowPermissions(["x"]);
+    const messages = [msg("u1", null, "user", "go", 1), msg("a1", "u1", "assistant", "Hi", 2)];
+    useChat.setState({
+      chat: meta({ allow_tools: ["x"] }),
+      messages: Object.fromEntries(messages.map((m) => [m.id, fromServer(m)!])),
+      leafId: "a1",
+    });
+    const change = state().update({ ask_tools: ["x"] });
+    const again = state().regenerate("a1", sel);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(b.asked("/regenerate")).toBe(false);
+    b.held[0]!();
+    await change;
+    await again;
+    expect(b.asked("/regenerate")).toBe(true);
   });
 
   it("marks skipped calls, and calls still waiting when the reply ends", async () => {
@@ -1213,7 +1340,7 @@ describe("chat store", () => {
     await new Promise((r) => setTimeout(r, 10)); // looked up
     expect(shown()).toEqual(["z"]);
     const sent = calls.filter((c) => c.method === "PATCH").map((c) => c.body);
-    expect(sent).toEqual([{ ask_tools: ["x"] }, { ask_tools: ["y"] }]);
+    expect(sent).toMatchObject([{ ask_tools: ["x"] }, { ask_tools: ["y"] }]);
   });
 
   it.each([

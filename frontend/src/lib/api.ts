@@ -334,7 +334,7 @@ export interface ChatMeta {
   tools: ToolSwitches | null;
   /** Skill name → on/off for this chat; skills not listed follow Settings. */
   skills: ToolSwitches | null;
-  /** Tools that run without asking in this chat. */
+  /** Tools that run without asking in this chat; "auto:<name>": the model decides which calls ask. */
   allow_tools: string[];
   active_leaf_id: string | null;
   pinned: boolean;
@@ -377,6 +377,8 @@ export interface ChatPatch {
   allow_tools?: null;
   /** Tools to take out of it, however it is by then. */
   ask_tools?: string[];
+  /** Tools to add to it, likewise. */
+  permit_tools?: string[];
   active_leaf_id?: string;
   /** With active_leaf_id, which counts only if the chat has no message newer than this. */
   newest_id?: string;
@@ -453,6 +455,8 @@ export interface ToolInfo {
   needs_approval: boolean;
   default_on: boolean;
   available: boolean;
+  /** In a new chat the model decides which of its calls ask. */
+  auto?: boolean;
   /** The MCP server the tool comes from; null for built-in tools. */
   server: string | null;
   /** Built-in tools that go together under one heading ("Files"). */
@@ -519,6 +523,7 @@ export const createChat = (
     side?: { chat_id: string; message_id: string; quote: string };
     endpoint_id?: string;
     model_id?: string;
+    allow_tools?: string[];
   } & Pick<ChatPatch, "system_prompt" | "params" | "tools" | "skills" | "work_dir">,
   signal?: AbortSignal,
 ) => apiPost<ChatFull>("/chats", input, { signal });
